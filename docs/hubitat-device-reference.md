@@ -476,6 +476,15 @@ Zigbee IAS contact sensor, model `URC4460BC0-X-R`, firmware `10EF-0001-20160921`
 
 The built-in generic Matter temperature/humidity driver reads endpoint 1 only. An IKEA TIMMERFLOTTE exposes temperature on endpoint 1 and humidity on endpoint 2 (cluster `0x0307`), so with the built-in driver humidity never arrives. Switching the device to the community driver "IKEA TIMMERFLOTTE Matter Temp+Hum+Bat", which reads both endpoints, made humidity arrive at once *(probed firmware not recorded, one TIMMERFLOTTE, device state and attribute events)*.
 
+### Roborock Qrevo 2 Pro (Matter robot vacuum)
+
+- Paired over Matter it is one endpoint (`01`) with clusters `0003,001D,002F,0054,0055,0061,0150` *(probed 2.5.3.140, C-8 Pro, one robot)*.
+- **Service Area (0x0150)** has feature map `0x04` (Maps only: no SelectWhileRunning, no ProgressReporting) and attribute list `00, 01, 02` plus the globals, so it reports `SupportedAreas`, `SupportedMaps` and `SelectedAreas` but not `CurrentArea` or `Progress`. Each area carries a `LocationName` (the room name from the Roborock app), a null floor number and area type, no landmark, and map ID 0; the one map is named after the floor in the Roborock app *(probed 2.5.3.140, C-8 Pro, one robot)*.
+- **RVC Run Mode** offers Idle (0), Cleaning (1) and Mapping (2), tagged 0x4000, 0x4001 and 0x4002. **RVC Clean Mode** offers 9 modes, "Quiet", "Auto" and "Deep Clean" each for "Vacuum Only", "Mop Only" and "Vacuum and Mop" (modes 1 to 9). **RVC Operational State** accepts Pause, Resume and GoHome (`AcceptedCommandList` `0, 3, 0x80`), reports Stopped, Running, Paused, Error, SeekingCharger, Charging and Docked in its `OperationalStateList`, and has a null `PhaseList` and `CurrentPhase` *(probed 2.5.3.140, C-8 Pro, one robot)*.
+- **A room clean reports `Docked` while the robot prepares.** After `SelectAreas` and run mode Cleaning, `OperationalState` went Running, then Docked (0x42) for 3 min while the robot worked at the dock (mop clean mode set), then Running when it left; at the end, run mode Idle and SeekingCharger came together, then Charging. So `Docked` with run mode Cleaning means a job is under way *(probed 2.5.3.140, C-8 Pro, one robot, one run)*.
+- **Dust-bin emptying and mop washing are not reported.** After a job the robot docked, emptied its dust bin and washed its mop while `OperationalState` stayed Charging (0x41), with no other report; the EmptyingDustBin (0x43) and CleaningMop (0x44) states are missing from its `OperationalStateList`. Charging or Docked does not mean the dock has finished *(probed 2.5.3.140, C-8 Pro, one robot, two runs, observed at the dock)*.
+- The built-in "Generic Matter RVC" driver subscribes to Power Source, RVC Run Mode, RVC Clean Mode and RVC Operational State only, not to Service Area, so it has no room selection *(probed 2.5.3.140, C-8 Pro, the hub's Matter log after the driver's configure)*.
+
 ## Android TV / Google TV (Remote protocol v2)
 
 The protocol Google's TV remote app and Home Assistant's `androidtv_remote` integration use: TLS on

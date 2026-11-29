@@ -34,6 +34,7 @@ Vendor and utility driver groups. Each subfolder's own README lists its drivers.
 |---|---|
 | [androidtv/](./androidtv/) | Google TV / Android TV remote control over the LAN (Android TV Remote protocol v2) |
 | [aqara/](./aqara/) |  |
+| [matter/](./matter/) | Matter robot vacuum with room selection (Service Area cluster) |
 | [sinope/](./sinope/) |  |
 | [stelpro/](./stelpro/) |  |
 | [tests/](./tests/) |  |
