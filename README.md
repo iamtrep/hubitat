@@ -25,7 +25,7 @@ Parent-app + child-driver integrations for vendor cloud APIs: Blink home securit
 
 ## Scripts
 
-Off-hub helpers live under `scripts/`: [Hub Global Search](scripts/HubGlobalSearch/README.md), a userscript that adds one search box to the hub admin UI; a Hydro-Québec peak-event script; and Python helpers for log and event capture.
+Off-hub helpers live under `scripts/`: [Hub Global Search](scripts/HubGlobalSearch/README.md), a userscript that adds one search box to the hub admin UI; [Hub Socket Stream](scripts/HubSocketStream/README.md), which prints a hub's live event, log, Zigbee or Z-Wave stream; a Hydro-Québec peak-event script; and Python helpers for log and event capture.
 
 ## Documentation
 
