@@ -347,6 +347,7 @@ private String endpointFromChild(DeviceWrapper cd) {
 void configure() {
     logTrace "configure()"
     state.codeVersion = CODE_VERSION
+    state.remove("pendingDigital")  // left by versions before the digital-type block
     ensureChildren()
 
     int minInterval = intSetting(settings.prefReportingMin, 10)

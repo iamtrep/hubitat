@@ -346,6 +346,7 @@ void logsOff() {
 void configure() {
     logTrace "configure()"
     state.codeVersion = CODE_VERSION
+    state.remove("isDigital")  // left by versions before the digital-type block
 
     List<String> cmds = []
 
