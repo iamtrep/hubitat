@@ -126,7 +126,7 @@ cases:
       - { device: test-iaq-s1, attribute: switch, value: "off" }
       - { device: test-iaq Air, attribute: ventilationStage, value: "1" }
     assert_logs:
-      - { pattern: "turned off by hand: stage 1 stays off for 3 minutes", level: info }
+      - { pattern: "turned off without a hub command: stage 1 stays off for 3 minutes", level: info }
 
   - name: hold-ends-back-on
     setup: *reset

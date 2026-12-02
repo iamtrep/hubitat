@@ -218,7 +218,7 @@ Map mainPage() {
         }
 
         section("Manual Activation", hideable: true, hidden: true) {
-            paragraph "When the fan is turned on with a physical paddle press (not by this app, not by another automation), schedule an automatic off after this many minutes. The timer acts as a <b>minimum run floor</b>: humidity-driven and restriction-driven off requests are deferred until the floor elapses. The human paddle press still cancels it immediately. The hub-side Max Fan Run Time still applies as the upper bound."
+            paragraph "When the fan turns on without a hub command (a wall switch press, or the device on its own), schedule an automatic off after this many minutes. The timer acts as a <b>minimum run floor</b>: humidity-driven and restriction-driven off requests are deferred until the floor elapses. An off at the wall switch still cancels it immediately. The hub-side Max Fan Run Time still applies as the upper bound."
             input "physicalRunTimerEnabled", "bool", title: "Auto-off after physical activation", defaultValue: false, submitOnChange: true
             if (physicalRunTimerEnabled) {
                 input "physicalRunTimerMinutes", "number", title: "Run time after physical activation (minutes)", defaultValue: DEFAULT_PHYSICAL_RUN_TIMER_MINUTES, range: "1..240", required: true
@@ -451,7 +451,7 @@ void fanSwitchHandler(evt) {
             state.fanTurnedOnByApp = false
             state.pendingCommand = null
         } else if (evt.type == "physical") {
-            // Human paddle press with no app activity in flight — arm the run floor.
+            // Physical on (not a hub command) with no app activity in flight — arm the run floor.
             armPhysicalRunFloor()
         }
         // else: external (non-physical) on with no pending command — leave state alone
@@ -496,7 +496,8 @@ void fanSwitchHandler(evt) {
 // What an off event on the fan means when it is not this app's own off.
 // 'reassert': a digital off while humidity is high, the app wants the fan on and is not
 // restricted; 'throttled': the same within gapMs of the last re-assertion; 'release':
-// anything else, including every physical off (a hand at the wall is always honored).
+// anything else, including every physical off (not a hub command: a wall press, or the
+// device turning itself off), which is always honored.
 @CompileStatic
 static String fanOffAction(boolean physical, boolean wanted, boolean high, boolean restricted,
                            Long lastReassertAt, long nowMs, long gapMs) {
@@ -1136,9 +1137,9 @@ void maxFanRunTimeExpired() {
 
 // ==================== Physical-Run Floor ====================
 //
-// When the fan is turned on with a physical paddle press (evt.type == 'physical'),
+// When the fan turns on without a hub command (evt.type == 'physical': a wall press, or the device itself),
 // guarantee a minimum run time before any automation-driven off can take effect.
-// The human paddle press still cancels immediately (fanSwitchHandler 'off' branch
+// A physical off still cancels immediately (fanSwitchHandler 'off' branch
 // clears the floor unconditionally). The Max Fan Run Time safety ceiling
 // (maxFanRunTimeExpired) bypasses the floor.
 //

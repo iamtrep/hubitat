@@ -73,7 +73,7 @@ Map mainPage() {
                 input "stage${n}Off", "number", title: "Off below (ppm)", defaultValue: d.off, required: true, width: 4
                 input "stage${n}Dwell", "number", title: "For (minutes)", defaultValue: d.dwell, range: "1..120", required: true, width: 4
             }
-            input "holdMinutes", "number", title: "After a switch is turned off by hand, leave its stage off for (minutes)",
+            input "holdMinutes", "number", title: "After a switch turns off without a hub command (a wall press, say), leave its stage off for (minutes)",
                   defaultValue: 60, range: "1..1440", required: true
         }
         section("When to manage air") {
@@ -427,7 +427,7 @@ void stageSwitchHandler(evt) {
         long mins = numOr(holdMinutes, 60).longValue()
         st[i] = [s: "held", since: null, heldUntil: now() + mins * (testFast ? 1000L : 60000L)]
         state.stages = st
-        logInfo "${evt.displayName} turned off by hand: stage ${i + 1} stays off for ${mins} minutes"
+        logInfo "${evt.displayName} turned off without a hub command: stage ${i + 1} stays off for ${mins} minutes"
         evaluateAir("manual off")
     } else if (act == "reassert") {
         re[id] = now()

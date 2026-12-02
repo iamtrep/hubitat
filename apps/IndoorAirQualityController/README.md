@@ -32,7 +32,7 @@ Saving creates the Air device and leaves its switch off. Turn the switch on to s
 | On above (ppm) | 625 / 1150 / 1250 / 1350 | Stages 1 to 4. Must rise from stage to stage |
 | Off below (ppm) | 575 / 1050 / 1150 / 1250 | Must be below the stage's own on threshold |
 | For (minutes) | 5 / 6 / 6 / 6 | 1 to 120 minutes |
-| After a switch is turned off by hand, leave its stage off for | 60 minutes | 1 to 1440 minutes |
+| After a switch turns off without a hub command (a wall press, say), leave its stage off for | 60 minutes | 1 to 1440 minutes |
 | Modes | every mode except Away | Modes in which the app manages air |
 | Pause while any of these is on | | Switches |
 | Pause while any of these is off | | Switches |
@@ -60,7 +60,7 @@ The page shows an error while the on thresholds do not rise from stage to stage,
 
 The app turns off only the switches it turned on. A switch that is already on when a stage starts stays on when the stage stops.
 
-When another app or rule turns off a switch of a running stage, the app turns it back on and takes it as its own, at most once per switch every 5 minutes. A physical off holds the stage: the app sends no command to it for the hold time, the stages above it keep working, and when the hold ends the stage turns on again if CO2 is still above its on threshold or a stage above it is still running. A physical off needs a device that reports `physical`.
+When another app or rule turns off a switch of a running stage, the app turns it back on and takes it as its own, at most once per switch every 5 minutes. A physical off holds the stage: the app sends no command to it for the hold time, the stages above it keep working, and when the hold ends the stage turns on again if CO2 is still above its on threshold or a stage above it is still running. A physical off is any off that is not a hub command: a wall press, or the device turning itself off. It needs a driver that reports `physical`.
 
 An off from a dashboard or the device page is digital, so the app turns the switch back on while its stage runs. Use a physical switch press or the pause inputs to stop it.
 
