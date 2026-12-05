@@ -48,7 +48,10 @@ h1{font-size:24px;line-height:1.2;font-weight:600;margin:0;letter-spacing:-.01em
 #progress{height:2px;background:var(--signal);width:0;transition:width .2s}
 #strip{position:relative;padding:4px 18px 0}
 #strip svg{display:block;width:100%;height:92px;touch-action:none;cursor:crosshair;user-select:none}
-#axis{display:flex;justify-content:space-between;color:var(--ink3);font-size:13px;padding-top:2px}
+#axis{display:flex;justify-content:space-between;align-items:center;gap:8px;color:var(--ink3);font-size:13px;padding-top:2px}
+#zoomnav{display:flex;align-items:center;gap:6px}#zoomnav[hidden]{display:none}#daylabel{color:var(--ink);font-weight:600}
+.nav{font:inherit;font-size:13px;color:var(--ink);background:none;border:1px solid var(--line);border-radius:4px;padding:0 8px;cursor:pointer}
+.nav[hidden]{display:none}
 #tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--ground);padding:3px 8px;border-radius:4px;font-size:13px;white-space:nowrap;transform:translate(-50%,-110%);display:none;z-index:3}
 #controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 18px;border-bottom:1px solid var(--line)}
 #q{flex:1 1 280px;min-width:180px;padding:8px 10px;background:var(--panel);border:1px solid var(--line);border-radius:6px}
@@ -131,8 +134,8 @@ mark{background:var(--mark);color:var(--mark-ink);border-radius:2px}
 </header>
 <div id="progress"></div>
 <div id="strip">
-  <svg id="chart" role="img" aria-label="Events over time. Drag to choose a date range."></svg>
-  <div id="axis"><span id="ax0"></span><span id="ax1"></span><span id="ax2"></span></div>
+  <svg id="chart" role="img" aria-label="Events over time. Click a bar for its day, or drag to zoom in."></svg>
+  <div id="axis"><span id="ax0"></span><span id="ax1"></span><span id="zoomnav" hidden><button class="nav" id="dayprev" title="Previous day ([)" aria-label="Previous day">◀</button><span id="daylabel"></span><button class="nav" id="daynext" title="Next day (])" aria-label="Next day">▶</button><button class="nav" id="zoomout">Zoom out</button></span><span id="ax2"></span></div>
   <div id="tip"></div>
 </div>
 <div id="controls">
@@ -185,7 +188,9 @@ mark{background:var(--mark);color:var(--mark-ink);border-radius:2px}
   <ul>
     <li><b>Source</b> and <b>Types</b> work like a spreadsheet filter. Uncheck an item to leave it out. Uncheck
     <b>All</b>, then check one item, to see only that one. Each item shows how many events it has under the other filters.</li>
-    <li>Pick dates, or drag across the bars to choose a range.</li>
+    <li>Click a bar to see its whole day, or drag across the bars to zoom in on any range; the bars then cover only
+    that range, so you can zoom again. With one day shown, ◀ and ▶ move a day. <b>Zoom out</b> goes back a step.
+    The date boxes pick days too.</li>
     <li><b>Event names</b>, at the side, lists names with their counts; check names to see only those. On a narrow screen
     the <b>Names and rules</b> button shows it.</li>
     <li><b>Clear filters</b> resets them all.</li>
@@ -201,6 +206,7 @@ mark{background:var(--mark);color:var(--mark-ink);border-radius:2px}
   <ul>
     <li><kbd>/</kbd> goes to the search box.</li>
     <li><kbd>j</kbd> and <kbd>k</kbd> move to the next and previous event.</li>
+    <li><kbd>[</kbd> and <kbd>]</kbd> show the previous and next day, when one day is shown.</li>
     <li><kbd>Esc</kbd> closes a menu or the details.</li>
   </ul>
 
@@ -282,6 +288,10 @@ function zoneStart(day) {   // the epoch of 00:00 of a yyyy-mm-dd in the hub's z
   }
   return guess;
 }
+// Calendar arithmetic on yyyy-mm-dd; noon UTC keeps it clear of every zone's midnight.
+const addDays = (day, n) => new Date(Date.parse(day + 'T12:00:00Z') + n * 86400000).toISOString().slice(0, 10);
+// The last millisecond of a day in the hub's zone; a daylight-saving day has 23 or 25 hours.
+const dayEnd = day => zoneStart(addDays(day, 1)) - 1;
 
 // ── Loading ──
 const DB = 'hubeventarchive';
@@ -413,6 +423,8 @@ function apply() {
   const untyped = matched.filter(r => picks(S.sources, r.s));
   const base = untyped.filter(r => picks(S.types, r.y || ''));
   S.base = base;     // the strip and the name list show what the other filters leave
+  $('from').value = S.from == null ? '' : dayOf(S.from);
+  $('to').value = S.to == null ? '' : dayOf(S.to);
   const inRange = r => (S.from == null || r.t >= S.from) && (S.to == null || r.t <= S.to);
   const ranged = base.filter(inRange);
   S.view = S.names.size ? ranged.filter(r => S.names.has(r.n)) : ranged;
@@ -629,10 +641,12 @@ function renderChart() {
   c.replaceChildren();
   const rows = S.names.size ? S.base.filter(r => S.names.has(r.n)) : S.base;
   if (!S.rows.length) { geo = null; ['ax0', 'ax1', 'ax2'].forEach(a => $(a).textContent = ''); return; }
-  const t1 = S.rows[0].t, t0 = S.rows[S.rows.length - 1].t, span = Math.max(t1 - t0, 3600000);
+  // The strip shows the chosen range, or every stored event when there is none.
+  const t0 = S.from ?? S.rows[S.rows.length - 1].t, t1 = S.to ?? S.rows[0].t, span = Math.max(t1 - t0, 3600000);
   const n = Math.min(240, Math.max(30, Math.floor(W / 7))), bw = W / n;
   const b = new Array(n).fill(0), notable = new Map();
   for (const r of rows) {
+    if (r.t < t0 || r.t > t1) continue;
     const k = Math.min(n - 1, Math.floor((r.t - t0) / span * n));
     b[k]++;
     if (r.sev === 'critical' || r.sev === 'warning') notable.set(k, notable.get(k) === 'critical' ? 'critical' : r.sev);
@@ -641,10 +655,6 @@ function renderChart() {
   geo = {t0, span, n, W, bw, b};
   const base = svg('line', {x1: 0, x2: W, y1: plot + .5, y2: plot + .5, stroke: 'var(--line)'});
   c.append(base);
-  if (S.from != null || S.to != null) {
-    const x0 = S.from == null ? 0 : (S.from - t0) / span * W, x1 = S.to == null ? W : (S.to - t0) / span * W;
-    c.append(svg('rect', {x: Math.max(0, x0), y: 0, width: Math.max(2, Math.min(W, x1) - Math.max(0, x0)), height: plot, fill: 'var(--signal-soft)'}));
-  }
   b.forEach((v, k) => {
     if (!v) return;
     // Square root, not linear: one burst would flatten every other bar to a stub. Counts are in the tooltip.
@@ -656,9 +666,37 @@ function renderChart() {
     const x = k * bw + bw / 2, fill = 'var(--' + sev + ')';
     c.append(sev === 'critical' ? svg('circle', {cx: x, cy: H - 5, r: 3.5, fill}) : svg('rect', {x: x - 3, y: H - 8, width: 6, height: 6, fill}));
   });
-  $('ax0').textContent = fmtD.format(t0);
-  $('ax1').textContent = S.from != null || S.to != null ? 'Showing ' + fmtDT.format(S.from ?? t0) + ' to ' + fmtDT.format(S.to ?? t1) : 'Drag across the strip to zoom in. Circles mark critical events, squares warnings.';
-  $('ax2').textContent = fmtD.format(t1);
+  const ranged = S.from != null || S.to != null, day = oneDay(), edge = span <= 2 * 86400000 ? fmtDT : fmtD;
+  $('ax0').textContent = day ? '00:00' : edge.format(t0);
+  $('ax2').textContent = day ? '24:00' : edge.format(t1);
+  $('ax1').textContent = ranged ? '' : 'Click a bar for its day, or drag across the strip to zoom in. Circles mark critical events, squares warnings.';
+  $('zoomnav').hidden = !ranged;
+  $('dayprev').hidden = $('daynext').hidden = !day;
+  $('daylabel').textContent = day ? fmtD.format(S.from) : 'Showing ' + fmtDT.format(t0) + ' to ' + fmtDT.format(t1);
+}
+
+// ── Zoom ──
+// Each zoom remembers the range it left, so Zoom out goes back one step; stepping a day replaces the day.
+let zoomStack = [];
+function oneDay() {
+  if (S.from == null || S.to == null) return false;
+  const d = dayOf(S.from);
+  return S.from === zoneStart(d) && S.to === dayEnd(d);
+}
+function setRange(from, to, remember = true) {
+  if (remember) zoomStack.push([S.from, S.to]);
+  S.from = from; S.to = to;
+  apply();
+}
+const showDay = day => setRange(zoneStart(day), dayEnd(day));
+function stepDay(n) {
+  if (!oneDay()) return;
+  const d = addDays(dayOf(S.from), n);
+  setRange(zoneStart(d), dayEnd(d), false);
+}
+function zoomOut() {
+  const prev = zoomStack.pop();
+  setRange(prev ? prev[0] : null, prev ? prev[1] : null, false);
 }
 
 (function chartEvents() {
@@ -680,12 +718,12 @@ function renderChart() {
     if (drag == null || !geo) return;
     const p = pos(e), a = Math.min(drag, p.x), z = Math.max(drag, p.x);
     drag = null;
-    if (z - a < 4) { S.from = S.to = null; $('from').value = $('to').value = ''; }
-    else {
-      S.from = timeAt({x: a, w: p.w}); S.to = timeAt({x: z, w: p.w});
-      $('from').value = dayOf(S.from); $('to').value = dayOf(S.to);
-    }
-    apply();
+    tip.style.display = 'none';   // its time belongs to the strip before the zoom
+    if (z - a < 4) {
+      // A click shows that bar's calendar day, unless that day is already shown.
+      const d = dayOf(timeAt(p));
+      if (!(oneDay() && dayOf(S.from) === d)) showDay(d);
+    } else setRange(Math.round(timeAt({x: a, w: p.w})), Math.round(timeAt({x: z, w: p.w})));
   });
 })();
 
@@ -743,7 +781,7 @@ function readHash() {
 function clearFilters() {
   $('q').value = ''; $('rx').setAttribute('aria-pressed', 'false');
   $('from').value = $('to').value = ''; $('nameq').value = '';
-  S.from = S.to = null; S.names.clear(); S.types = newPick(); S.sources = newPick();
+  S.from = S.to = null; zoomStack = []; S.names.clear(); S.types = newPick(); S.sources = newPick();
   setMatcher();
   apply();
 }
@@ -762,8 +800,11 @@ const openHelp = () => { if (!help.open) help.showModal(); };
 $('helplink').onclick = e => { e.preventDefault(); openHelp(); };
 $('helpclose').onclick = () => help.close();
 help.addEventListener('click', e => { if (e.target === help) help.close(); });
-$('from').onchange = () => { S.from = $('from').value ? zoneStart($('from').value) : null; apply(); };
-$('to').onchange = () => { S.to = $('to').value ? zoneStart($('to').value) + 86399999 : null; apply(); };
+$('from').onchange = () => setRange($('from').value ? zoneStart($('from').value) : null, S.to);
+$('to').onchange = () => setRange(S.from, $('to').value ? dayEnd($('to').value) : null);
+$('dayprev').onclick = () => stepDay(-1);
+$('daynext').onclick = () => stepDay(1);
+$('zoomout').onclick = zoomOut;
 $('clear').onclick = clearFilters;
 $('csv').onclick = exportCsv;
 $('togglef').onclick = () => $('side').classList.toggle('show');
@@ -788,6 +829,7 @@ addEventListener('keydown', e => {
     else if (typing) e.target.blur();
     else select(null);
   }
+  else if (!typing && (e.key === '[' || e.key === ']')) stepDay(e.key === '[' ? -1 : 1);
   else if (!typing && (e.key === 'j' || e.key === 'k')) {
     if (!S.view.length) return;
     const at = S.sel ? S.view.indexOf(S.sel) : -1;

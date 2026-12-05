@@ -63,11 +63,12 @@ The page shows the events stored up to the moment it opened; reload it for newer
 | Element | What it shows |
 |---|---|
 | Title line | The hub's name, how many events are shown, and how far back they go |
-| Bars | How many events fall in each slice of time, under the current filters. Bar height grows with the square root of the count, so a burst doesn't flatten the rest; hover a bar for its exact count. Drag across the bars to show only that period |
+| Bars | How many events fall in each slice of time, under the current filters. Bar height grows with the square root of the count, so a burst doesn't flatten the rest; hover a bar for its exact count. Click a bar to show its whole day, or drag across the bars to zoom in on a period; the bars then cover only that range |
 | Red circle under a bar | That slice holds a critical event |
 | Amber square under a bar | That slice holds a warning, and no critical event |
 | Search box | Words match names, values and descriptions, in any case, and every word must match. `-word` leaves events out, `"two words"` matches a phrase, **Regex** treats the search as a regular expression |
 | **Hub and location**, **All types** | Spreadsheet-style filters on the event's source and type. Uncheck an item to leave it out; uncheck **All**, then check one, to see only that one |
+| ◀ ▶, **Zoom out** (under the bars) | With one day shown, move to the previous or next day. **Zoom out** goes back to the range shown before the last zoom |
 | Dates | Show events from and to these days |
 | **Clear filters**, **Export CSV** | Reset every filter; save the events shown as a CSV file |
 | **Event names** (side) | Every name with its count; check names to see only those. On a narrow screen the **Names and rules** button shows it |
@@ -83,7 +84,7 @@ Labels and colours in the list, and the marks under the bars:
 | ▲ Warning (amber) | `manualReboot`, `manualShutdown`, `spammyDevices` |
 | ■ Notice (blue) | `systemStart`, `update`. Normal events, so they get no mark under the bars |
 
-Keys: `/` goes to the search box, `j` and `k` move to the next and previous event, `Esc` closes a menu or the details. The address holds the filters, so a bookmark brings a view back.
+Keys: `/` goes to the search box, `j` and `k` move to the next and previous event, `[` and `]` show the previous and next day, `Esc` closes a menu or the details. The address holds the filters, so a bookmark brings a view back.
 
 ## Files
 

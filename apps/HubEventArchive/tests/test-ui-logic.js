@@ -39,6 +39,26 @@ t('CSV quoting', () => {
   assert.strictEqual(m.csvCell(null), '');
   assert.strictEqual(m.csvCell(0), '0');
 });
+
+// Day boundaries in the hub's zone, daylight-saving days included.
+const line = start => { const i = html.indexOf(start); assert(i > 0, start); return html.slice(i, html.indexOf('\n', i) + 1); };
+const days = new Function('let fmtT, fmtD, fmtDT, fmtISO;\n' + fn('setZone') + line('const dayOf = ') + fn('zoneStart') +
+  line('const addDays = ') + line('const dayEnd = ') + 'return {setZone, dayOf, zoneStart, addDays, dayEnd};')();
+days.setZone('America/Toronto');
+t('calendar steps across months, years and leap days', () => {
+  assert.strictEqual(days.addDays('2026-12-31', 1), '2027-01-01');
+  assert.strictEqual(days.addDays('2028-03-01', -1), '2028-02-29');
+  assert.strictEqual(days.addDays('2026-11-01', 1), '2026-11-02');
+});
+t('a day runs midnight to midnight, 23 or 25 hours on a daylight-saving day', () => {
+  const len = d => (days.dayEnd(d) + 1 - days.zoneStart(d)) / 3600000;
+  assert.strictEqual(len('2026-12-05'), 24);
+  assert.strictEqual(len('2026-11-01'), 25);   // clocks fall back
+  assert.strictEqual(len('2026-03-08'), 23);   // clocks spring forward
+  assert.strictEqual(days.dayOf(days.dayEnd('2026-11-01')), '2026-11-01');
+  assert.strictEqual(days.dayOf(days.dayEnd('2026-11-01') + 1), '2026-11-02');
+  assert.strictEqual(days.zoneStart('2026-12-05'), Date.parse('2026-12-05T05:00:00Z'));
+});
 const pickSrc = html.slice(html.indexOf('function newPick('), html.indexOf('\nfunction loadRules'));
 const pk = new Function(pickSrc + fn('savePick') + fn('readPick') +
   'return {newPick, picks, pickAll, pickOne, savePick, readPick};')();
