@@ -101,6 +101,9 @@ Map mainPage() {
         }
         section("How much to keep", hideable: true, hidden: true) {
             paragraph capacityText()
+            paragraph "<small>Why several files: an app can't add to a File Manager file, so each save rewrites the newest file whole, and a small file keeps saves quick. " +
+                "Full files are never written again, and the oldest is deleted when a new one starts. More events per file: fewer files, slower saves, " +
+                "and more history dropped at once. Fewer: quicker saves, more files.</small>"
             input name: "rowsPerFile", type: "number", title: "Events per file", defaultValue: DEFAULT_ROWS_PER_FILE, range: "100..10000", required: true, width: 3
             input name: "keepLocationFiles", type: "number", title: "Location files", defaultValue: DEFAULT_KEEP_FILES.location, range: "1..200", required: true, width: 3
             input name: "keepHubFiles", type: "number", title: "Hub files", defaultValue: DEFAULT_KEEP_FILES.hub, range: "1..200", required: true, width: 3

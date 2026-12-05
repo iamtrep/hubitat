@@ -34,6 +34,16 @@ The app turns OAuth on for itself; if it can't, its page says how to do it by ha
 | Also hide names and addresses | off | Applies to events stored from then on: device, app, room and hub names become aliases, and IP and MAC addresses, emails, phone numbers, coordinates and serial numbers are masked |
 | Enable info logging / debug logging | on / off | |
 
+### Why several files
+
+An app can't add a line to a File Manager file: it has to download the whole file and upload it again. Each save, every 5 minutes or after 100 waiting events, rewrites only the newest file of a list, so its size sets what a save costs. A full file is never written again.
+
+- **Saves stay cheap.** A file of 2,000 events is about 200 to 250 KB, and a save that rewrote one took about 14 ms on a C-8 Pro. The default store kept in one file would be about 7 MB, and adding a line to an 8 MB file took 200 to 390 ms on a C-8 Pro or a C-7, at every save.
+- **Old events go a file at a time.** When a list reaches its number of files, starting a new one deletes the oldest. History shrinks in steps of one file, not one event at a time, which would mean rewriting a large file at every save.
+- **A damaged file costs only its own events.** Only the newest file is ever rewritten.
+
+More events per file means fewer files, slower saves, and larger steps when the oldest file is deleted. Fewer events per file means quicker saves and more files. The defaults keep each file small and the total near 60,000 events.
+
 Passwords, tokens and keys are always masked before an event is stored. A secret in a plain value under a harmless name can't be recognized: add that event to **Events to skip**.
 
 The app's page shows how many events each list holds, how far back they go, when the hub's lists were last read, and how many events the settings keep. With **Events to skip** set, it also counts the events left out, in all and per name under **Events to skip**; a name removed from the list loses its count.
