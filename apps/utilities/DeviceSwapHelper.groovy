@@ -4,7 +4,7 @@
 import com.hubitat.app.DeviceWrapper
 import groovy.transform.Field
 
-@Field static final String CODE_VERSION = "0.5.9"
+@Field static final String CODE_VERSION = "0.5.10"
 @Field static final String BASE_URL = "http://127.0.0.1:8080"
 // File Manager file with one line per input each swap or undo changed.
 @Field static final String AUDIT_FILE = "device_swap_audit.txt"
@@ -57,7 +57,7 @@ Map mainPage(Map params = null) {
     state.remove("swapSelections")
     state.remove("showPerInput")
     state.remove("scanCache")
-    // A Swap Apps Device page left open without a check is settled now; an unused one is deleted.
+    // A hub swap shown or sent without a check is settled now; an unused one is deleted.
     nativeFinalize()
     nativeDiscard()
     state.remove("native")
@@ -118,13 +118,19 @@ Map mainPage(Map params = null) {
             input "forceLoopback", "bool",
                 title: "Find apps with the slower loopback method instead of the platform API (for testing)",
                 defaultValue: false, required: false
+            if (swapApiAvailable()) {
+                input "forceLegacySwap", "bool",
+                    title: "Swap through the hub's older Swap Apps Device app instead of Swap Device (for testing)",
+                    defaultValue: false, required: false
+            }
         }
 
         Map lastSwap = state.lastSwap as Map
         if (lastSwap?.method == "native") {
             section("Last Swap") {
-                paragraph "Swap Apps Device swapped ${lastSwap.sourceLabel} (${lastSwap.sourceId}) and ${lastSwap.targetLabel} (${lastSwap.targetId}) in all apps."
-                href "nativeUndoPage", title: "Undo: swap them back", description: "Opens the hub's swap page with the same two devices"
+                paragraph "${hubSwapName([api: lastSwap.api ?: 'app'])} swapped ${lastSwap.sourceLabel} (${lastSwap.sourceId}) and ${lastSwap.targetLabel} (${lastSwap.targetId}) in all apps."
+                href "nativeUndoPage", title: "Undo: swap them back",
+                    description: useSwapApi() ? "Asks for confirmation, then swaps them back" : "Opens the hub's swap page with the same two devices"
             }
         } else if (lastSwap) {
             section("Last Swap") {
@@ -337,7 +343,7 @@ Map previewPage(Map params = null) {
 
         if (unmatched) {
             section("Other Apps Using the Source (${unmatched.size()})") {
-                paragraph "The hub lists these apps as using <b>${sourceDevice.displayName}</b>, but the scan can't read how they reference it, so it can't change it. Open each app and replace the device by hand, or use Swap Apps Device."
+                paragraph "The hub lists these apps as using <b>${sourceDevice.displayName}</b>, but the scan can't read how they reference it, so it can't change it. Open each app and replace the device by hand, or use ${hubSwapName()}."
                 String table = "<table style='border-collapse:collapse;width:100%'>" +
                     "<thead><tr style='background:var(--surface-200)'><th ${td}>App</th><th ${td}>Type</th><th ${td}>Why</th><th ${tdC}>Open</th></tr></thead><tbody>"
                 unmatched.each { Map entry ->
@@ -591,12 +597,12 @@ private Map scanApps(int sourceId, int targetId) {
             // per-mode table). Those stay with the old id and the new device starts blank; others
             // (Room Lighting) rebuild them on save. Which one an app does can't be read from outside.
             String stateWarning = stateHasDeviceRef
-                ? "The app's own data mentions this device's id. If it holds per-device settings, the new device starts without them: check the app after swapping, or use Swap Apps Device"
+                ? "The app's own data mentions this device's id. If it holds per-device settings, the new device starts without them: check the app after swapping, or use ${hubSwapName()}"
                 : null
 
             // Dashboard tiles keep the old device id when only the dashboard's device list changes.
             String tileWarning = appType in TILE_DASHBOARD_TYPES
-                ? "Tiles on this dashboard keep pointing at ${sourceDevice.displayName}; use Swap Apps Device, or re-pick the tiles after swapping"
+                ? "Tiles on this dashboard keep pointing at ${sourceDevice.displayName}; use ${hubSwapName()}, or re-pick the tiles after swapping"
                 : null
 
             // Deeplink straight to the page that holds this input (mainPage if unknown)
@@ -683,7 +689,7 @@ void backgroundScan() {
     try {
         if (!result.error) nativePrepare("swap", sourceId, targetId)
     } catch (Exception e) {
-        logWarn "Swap Apps Device preparation failed: ${e}"
+        logWarn "Hub swap preparation failed: ${e}"
     }
     state.scanCache = [key: key, result: result]
     state.remove("scanRunning")
@@ -1179,20 +1185,85 @@ private void performUndo() {
     state.remove("scanCache")
 }
 
-// ---- Swap Apps Device ----
-// The hub's Swap Apps Device exchanges the two device records (name, network id, driver, room,
-// current states), so every app keeps its device id and reaches the new hardware. This app opens a
-// pending instance, selects both devices on it and frames the hub's page; the user clicks the
-// hub's own swap button. The hub swaps when its page renders after that click, and every later
-// render swaps back. So an instance is framed once, and after that it is only deleted, never fetched.
+// ---- The hub's device swap ----
+// The hub's swap exchanges the two device records (name, network id, driver, room, current
+// states), so every app keeps its device id and reaches the new hardware. Two ways to drive it:
+//
+// - Swap Device (firmware with /hub2/swapDevice): a review returns a token, and a POST carrying
+//   that token swaps. The hub refuses the POST if the devices or their apps changed since the
+//   review, so the token is taken when the preview is built and spent on the confirm click.
+// - Swap Apps Device (older firmware, or forceLegacySwap): this app opens a pending instance of
+//   the built-in app, selects both devices on it and frames the hub's page; the user clicks the
+//   hub's own swap button. The hub swaps when its page renders after that click, and every later
+//   render swaps back. So an instance is framed once, and after that it is only deleted, never fetched.
+
+// True when this firmware has the Swap Device API. A 200 or a 404 is remembered until the
+// firmware changes; any other failure is retried on the next call.
+private boolean swapApiAvailable() {
+    String fw = location.hub.firmwareVersionString
+    Map c = state.swapApi as Map
+    if (c?.fw == fw) return c.ok as boolean
+    Map r = swapApiCall("GET", "/hub2/swapDevice/devices")
+    if (r.status == 200 && r.data instanceof List) {
+        state.swapApi = [fw: fw, ok: true]
+        return true
+    }
+    if (r.status == 404) state.swapApi = [fw: fw, ok: false]
+    else logDebug "Swap Device API check: ${r.status ?: r.error}"
+    return false
+}
+
+private boolean useSwapApi() {
+    return !forceLegacySwap && swapApiAvailable()
+}
+
+// The hub's name for its swap: of the stored swap when given, else of the one this app would use.
+private String hubSwapName(Map n = null) {
+    boolean api = n?.api ? n.api == "hub2" : useSwapApi()
+    return api ? "Swap Device" : "Swap Apps Device"
+}
+
+// One /hub2/swapDevice call: [status, data], data holding the hub's JSON (its `message` on a
+// refusal). A connection failure leaves status 0 and sets `error`.
+private Map swapApiCall(String method, String path, String token = null) {
+    Map r = [status: 0]
+    Map p = [uri: BASE_URL, path: path, timeout: 30]
+    Closure handler = { resp -> r.status = resp.status; r.data = resp.data }
+    try {
+        if (method == "POST") {
+            p.headers = ["X-Hubitat-Swap-Review": token ?: ""]
+            p.body = ""
+            p.requestContentType = "text/plain"
+            httpPost(p, handler)
+        } else {
+            httpGet(p, handler)
+        }
+    } catch (groovyx.net.http.HttpResponseException e) {
+        r.status = e.statusCode
+        try { r.data = e.response?.data } catch (Exception ignored) { }
+    } catch (Exception e) {
+        r.error = e.message ?: e.toString()
+    }
+    return r
+}
+
+private String swapApiMessage(Map r) {
+    String m = (r.data instanceof Map ? (r.data as Map).message : null) as String
+    return m ?: (r.error ?: "HTTP ${r.status}")
+}
+
+private boolean nativeReady(Map n) {
+    return (n?.aid || n?.token) as boolean
+}
 
 // Shown in the preview when the hub accepts both devices.
 // Returns true when the hub's swap is offered.
 private boolean nativeSwapSection(int sourceId, int targetId, Set<String> subscribedAttrs) {
     Map n = nativePrepare("swap", sourceId, targetId)
-    if (!n.aid) {
-        section("Swap Apps Device") {
-            paragraph "<span class='text-color-secondary'>The hub's Swap Apps Device can't do this swap: ${n.reason}. The per-input swap below can still change the inputs that accept ${targetDevice.displayName}.</span>"
+    String name = hubSwapName(n)
+    if (!nativeReady(n)) {
+        section(name) {
+            paragraph "<span class='text-color-secondary'>The hub's ${name} can't do this swap: ${n.reason}. The per-input swap below can still change the inputs that accept ${targetDevice.displayName}.</span>"
         }
         return false
     }
@@ -1206,7 +1277,7 @@ private boolean nativeSwapSection(int sourceId, int targetId, Set<String> subscr
     n.missingAttrs = missing
     state.native = n
 
-    section("Swap everywhere with Swap Apps Device") {
+    section("Swap everywhere with ${name}") {
         List<String> notes = [
             "Every app the hub lists as using ${sourceDevice.displayName} keeps using device ${sourceId}, which takes over the new hardware, however the app references it. No app setting changes.",
             "The name, label, room and driver move with the hardware: device ${sourceId} takes ${targetDevice.displayName}'s, and the old hardware becomes device ${targetId}.",
@@ -1223,22 +1294,31 @@ private boolean nativeSwapSection(int sourceId, int targetId, Set<String> subscr
         // The preferred action: the hub's green, on the href button the hub renders for this page.
         paragraph rawHtml: true, "<style>button.hrefElem[name*='|nativeSwapPage|']{background-color:var(--hubitat-primary-green,#81bc00) !important}" +
             "button.hrefElem[name*='|nativeSwapPage|'],button.hrefElem[name*='|nativeSwapPage|'] *{color:#fff !important}</style>"
-        href "nativeSwapPage", title: "Swap with Swap Apps Device…", description: "Opens the hub's swap page with both devices selected"
+        href "nativeSwapPage", title: "Swap with ${name}…",
+            description: n.api == "hub2" ? "Asks for confirmation, then swaps" : "Opens the hub's swap page with both devices selected"
     }
     return true
 }
 
-// Returns the stored swap for this pair, or opens a new pending instance with both devices
-// selected. Without an `aid`, `reason` says why the hub won't do it.
+// Returns the stored swap for this pair, or prepares a new one: a review token from Swap Device,
+// or a pending Swap Apps Device instance with both devices selected. Without a token or an
+// `aid`, `reason` says why the hub won't do it.
 private Map nativePrepare(String mode, int oldId, int newId) {
     Map n = state.native as Map
     if (n?.framed && !n.result) {
         nativeFinalize()   // a swap shown but never checked is settled and logged first
         n = state.native as Map
     }
-    if (n?.aid && !n.framed && n.mode == mode && (n.oldId as int) == oldId && (n.newId as int) == newId) return n
+    boolean api = useSwapApi()
+    if (nativeReady(n) && !n.framed && n.api == (api ? "hub2" : "app") && n.mode == mode &&
+        (n.oldId as int) == oldId && (n.newId as int) == newId) return n
     nativeDiscard()
-    n = [mode: mode, oldId: oldId, newId: newId]
+    if (api) {
+        n = apiPrepare([api: "hub2", mode: mode, oldId: oldId, newId: newId])
+        state.native = n
+        return n
+    }
+    n = [api: "app", mode: mode, oldId: oldId, newId: newId]
     try {
         Integer aid = openSwapInstance()
         if (aid == null) {
@@ -1255,16 +1335,47 @@ private Map nativePrepare(String mode, int oldId, int newId) {
             if (!why && !swapButtonShown(aid)) why = "the hub did not show its swap button"
             if (why) {
                 nativeDiscard()
-                n = [mode: mode, oldId: oldId, newId: newId, reason: why]
+                n = [api: "app", mode: mode, oldId: oldId, newId: newId, reason: why]
             }
         }
     } catch (Exception e) {
         logWarn "Swap Apps Device: ${e}"
         nativeDiscard()
-        n = [mode: mode, oldId: oldId, newId: newId, reason: e.message ?: e.toString()]
+        n = [api: "app", mode: mode, oldId: oldId, newId: newId, reason: e.message ?: e.toString()]
     }
     state.native = n
     return n
+}
+
+// Asks Swap Device to review the pair. The review changes nothing; its token is kept for the swap.
+private Map apiPrepare(Map n) {
+    Map r = swapApiCall("GET", "/hub2/swapDevice/${n.oldId}/${n.newId}")
+    Map d = (r.data instanceof Map ? r.data : [:]) as Map
+    if (r.status == 200 && d.token) {
+        n.token = d.token as String
+    } else {
+        n.reason = apiRefusal(n.oldId as int, n.newId as int, r)
+    }
+    return n
+}
+
+// The hub answers one message for any device it won't swap, so the device it left out of its
+// list is found and explained here.
+private String apiRefusal(int oldId, int newId, Map r) {
+    String msg = swapApiMessage(r)
+    if (r.status == 409 && msg.contains("eligible")) {
+        Map list = swapApiCall("GET", "/hub2/swapDevice/devices")
+        if (list.data instanceof List) {
+            List<Integer> ids = (list.data as List).collect { (it as Map).id as Integer }
+            if (!ids.contains(oldId)) return refusalReason(oldId, null)
+            if (!ids.contains(newId)) return refusalReason(newId, null)
+        }
+    }
+    if (r.status == 409 && msg.contains("share")) {
+        return "${(targetDevice?.id as Integer) == newId ? targetDevice.displayName : "device ${newId}"} shares no function with " +
+            "${(sourceDevice?.id as Integer) == oldId ? sourceDevice.displayName : "device ${oldId}"} that the hub can swap"
+    }
+    return msg.replaceAll(/\.$/, "")
 }
 
 // The Settings link /installedapp/direct/swapDevice redirects to create, then to the new instance.
@@ -1363,9 +1474,13 @@ private Map fetchDeviceJson(int deviceId) {
     return out
 }
 
-// Deletes the stored pending instance without rendering it.
+// Drops the stored review token, or deletes the stored pending instance without rendering it.
 private void nativeDiscard() {
     Map n = state.native as Map
+    if (n?.token) {
+        n.remove("token")
+        state.native = n
+    }
     if (!n?.aid) return
     try {
         httpGet([uri: BASE_URL, path: "/installedapp/delete/${n.aid}", followRedirects: false, textParser: true, timeout: 15]) { }
@@ -1394,19 +1509,25 @@ Map nativeUndoPage(Map params = null) {
 private Map nativeFramePage(String pageName) {
     Map n = state.native as Map
     boolean undo = n?.mode == "undo"
-    dynamicPage(name: pageName, title: undo ? "Undo with Swap Apps Device" : "Swap with Swap Apps Device", install: false, uninstall: false) {
+    String name = hubSwapName(n)
+    dynamicPage(name: pageName, title: undo ? "Undo with ${name}" : "Swap with ${name}", install: false, uninstall: false) {
         if (n?.framed) {
             section {
-                paragraph "The hub's swap page was already shown. Showing it again could reverse the swap."
+                paragraph n.api == "hub2" ? "This swap was already sent to the hub."
+                    : "The hub's swap page was already shown. Showing it again could reverse the swap."
                 href "nativeCheckPage", title: "Check the result", description: ""
             }
             return
         }
-        if (!n?.aid) {
+        if (!nativeReady(n)) {
             section {
-                paragraph n?.reason ? "The hub's Swap Apps Device can't do this: ${n.reason}." : "Nothing to swap."
+                paragraph n?.reason ? "The hub's ${name} can't do this: ${n.reason}." : "Nothing to swap."
                 href "mainPage", title: "Back to Device Selection", description: ""
             }
+            return
+        }
+        if (n.api == "hub2") {
+            apiConfirmSections(n, undo)
             return
         }
         n.before = deviceRecords([n.oldId as int, n.newId as int])
@@ -1421,6 +1542,47 @@ private Map nativeFramePage(String pageName) {
             href "nativeCheckPage", title: "Check the result", description: "Also opens on its own after the swap, Done or Cancel"
         }
     }
+}
+
+// The Swap Device confirmation. Its link carries a single-use token to the check page, which
+// sends the swap only the first time it sees that token.
+private void apiConfirmSections(Map n, boolean undo) {
+    String oldLabel = deviceLabel(n.oldId as int)
+    String newLabel = deviceLabel(n.newId as int)
+    section(sectionClass: "swap-confirm") {
+        hideDoneButton()
+        if (!undo) {
+            paragraph "<div class='p-message p-component p-message-warn'><div class='p-message-wrapper'><span class='p-message-text'><b>Recommended:</b> <a href='/hub/backup' target='_blank'>Create a local hub backup</a> before executing the swap.</span></div></div>"
+        }
+        paragraph undo
+            ? "The hub will swap ${oldLabel} (ID ${n.oldId}) and ${newLabel} (ID ${n.newId}) back, so the apps use the original hardware again."
+            : "The hub will swap ${oldLabel} (ID ${n.oldId}) and ${newLabel} (ID ${n.newId}): every app that uses device ${n.oldId} reaches the hardware that is ${newLabel} now."
+        paragraph "<span class='text-color-secondary'>If the devices or their apps changed since the preview, the hub refuses the swap and changes nothing.</span>"
+        href "nativeCheckPage", title: undo ? "Swap them back" : "Swap devices", description: "", params: [token: issueConfirmToken("native")]
+        href undo ? "mainPage" : "previewPage", title: "Cancel", description: ""
+    }
+}
+
+private String deviceLabel(int deviceId) {
+    Map d = (fetchDeviceJson(deviceId)?.device ?: [:]) as Map
+    return (d.label ?: d.name ?: "device ${deviceId}") as String
+}
+
+// Spends the review token: records both devices, marks the swap as sent, then posts it. A refusal
+// is kept for nativeFinalize() to report.
+private void apiSwap() {
+    Map n = state.native as Map
+    if (n?.api != "hub2" || !n.token || n.framed) return
+    n.before = deviceRecords([n.oldId as int, n.newId as int])
+    n.framed = true
+    String token = n.remove("token") as String
+    state.native = n
+    Map r = swapApiCall("POST", "/hub2/swapDevice/${n.oldId}/${n.newId}", token)
+    if (r.status != 200) {
+        n.refused = swapApiMessage(r)
+        logWarn "Swap Device refused the swap: ${n.refused}"
+    }
+    state.native = n
 }
 
 // Frames the hub's page without its menu and header. Once the hub shows its result, the script
@@ -1448,15 +1610,18 @@ private String nativeFrameHtml(int aid) {
 </script>"""
 }
 
-// The hub can pass along the params of the link that opened the swap page; they are not used here.
+// A Swap Device confirmation link brings its token here; the hub can also pass along the params
+// of the link that opened the framed swap page, and those carry no token for this action.
 Map nativeCheckPage(Map params = null) {
+    if (consumeConfirmToken("native", params) == "act") apiSwap()
     Map result = nativeFinalize()
-    dynamicPage(name: "nativeCheckPage", title: "Swap Apps Device Result", install: false, uninstall: false, nextPage: "mainPage") {
+    String name = hubSwapName(state.native as Map)
+    dynamicPage(name: "nativeCheckPage", title: "${name} Result", install: false, uninstall: false, nextPage: "mainPage") {
         section {
             href "mainPage", title: "Back to Device Selection", description: ""
         }
         if (!result) {
-            section { paragraph "No Swap Apps Device swap to check." }
+            section { paragraph "No ${name} swap to check." }
             return
         }
         section {
@@ -1485,6 +1650,7 @@ private Map nativeFinalize() {
     Map bOld = (before[oldKey] ?: [:]) as Map, bNew = (before[newKey] ?: [:]) as Map
     Map aOld = (after[oldKey] ?: [:]) as Map, aNew = (after[newKey] ?: [:]) as Map
     boolean undo = n.mode == "undo"
+    String name = hubSwapName(n)
     String outcome = (aOld.dni == bNew.dni && aNew.dni == bOld.dni) ? "swapped" :
         ((aOld.dni == bOld.dni && aNew.dni == bNew.dni) ? "unchanged" : "unclear")
 
@@ -1496,9 +1662,9 @@ private Map nativeFinalize() {
             "Swapped: every app that used device ${oldKey} now reaches the hardware that was ${bNew.label}."
         if (undo) {
             state.remove("lastSwap")
-            state.lastUndo = [[appLabel: "Swap Apps Device", inputName: "all apps", success: true, message: "swapped back"]]
+            state.lastUndo = [[appLabel: name, inputName: "all apps", success: true, message: "swapped back"]]
         } else {
-            state.lastSwap = [method: "native", sourceId: n.oldId, targetId: n.newId,
+            state.lastSwap = [method: "native", api: n.api ?: "app", sourceId: n.oldId, targetId: n.newId,
                               sourceLabel: bOld.label, targetLabel: bNew.label]
             state.remove("lastUndo")
             app.removeSetting("sourceDevice")
@@ -1506,14 +1672,15 @@ private Map nativeFinalize() {
             result.cleanup = nativeCleanup(n, bOld, aOld, aNew)
         }
     } else if (outcome == "unchanged") {
-        result.message = "Nothing changed: the swap was not done."
+        result.message = n.refused ? "Nothing changed: the hub refused the swap (${n.refused}). Go back to the preview to review it again." :
+            "Nothing changed: the swap was not done."
     } else {
         result.message = "The devices changed in an unexpected way; check devices ${oldKey} and ${newKey}."
     }
-    String line = "${new Date().format('yyyy-MM-dd HH:mm:ss z', location.timeZone)} | Swap Apps Device ${undo ? 'undo' : 'swap'} | ${pair} | all apps | " +
-        (outcome == "swapped" ? "ok: network ids exchanged" : "not done: ${outcome}")
+    String detail = outcome == "swapped" ? "ok: network ids exchanged" : "not done: ${outcome}${n.refused ? " (${n.refused})" : ''}"
+    String line = "${new Date().format('yyyy-MM-dd HH:mm:ss z', location.timeZone)} | ${name} ${undo ? 'undo' : 'swap'} | ${pair} | all apps | ${detail}"
     state.auditError = appendAudit([line])
-    logCmd "Swap Apps Device ${undo ? 'undo' : 'swap'} ${pair}: ${outcome}"
+    logCmd "${name} ${undo ? 'undo' : 'swap'} ${pair}: ${outcome}"
 
     n.result = result
     state.native = n

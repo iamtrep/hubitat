@@ -5,7 +5,8 @@
 
 #
 # Device Swap Helper swap test (Mode 2): drives the app's pages over HTTP through a
-# capability block, a per-input swap and its undo, and a Swap Apps Device swap and its undo.
+# capability block, a per-input swap and its undo, and the hub's swap and its undo: through
+# Swap Device where the firmware has it, and through the older Swap Apps Device app.
 #
 # The app is single-instance and keeps an undo record, so the test installs the local source
 # as its own type ("Device Swap Helper Test", writing its own audit file) and never touches
@@ -168,6 +169,21 @@ def save_devices(aid, inputs, multiple):
                ("url", f"{BASE}/installedapp/configure/{aid}/mainPage"), ("_cancellable", "false")]
     return post_form("/installedapp/update/json", fields)
 
+def save_bool(aid, name, value):
+    """Saves one bool setting on an app's main page with Done; other settings are kept."""
+    fields = [("_action_update", "Done"), ("formAction", "update"), ("id", str(aid)), ("version", "1"),
+              ("currentPage", "mainPage"), ("pageBreadcrumbs", "[]"), (f"{name}.type", "bool"),
+              (f"settings[{name}]", "true" if value else "false"),
+              ("referrer", f"{BASE}/installedapp/list"),
+              ("url", f"{BASE}/installedapp/configure/{aid}/mainPage"), ("_cancellable", "false")]
+    return post_form("/installedapp/update/json", fields)
+
+def swap_api_available():
+    try:
+        return isinstance(get_json("/hub2/swapDevice/devices"), list)
+    except urllib.error.HTTPError:
+        return False
+
 def press(aid, button, current="mainPage"):
     post_form("/installedapp/btn", {"id": str(aid), "name": button, f"settings[{button}]": "clicked",
                                     f"{button}.type": "button", "currentPage": current})
@@ -242,9 +258,16 @@ def make_device(label, driver_id):
     return int(m.group(1))
 
 def run_native(aid, page_name, label):
-    """Does what the framed swap page and its script do: render, click, render, delete."""
+    """Swap Device: follows the confirm link. Swap Apps Device: does what the framed swap page
+    and its script do: render, click, render, delete."""
     cp = page(aid, page_name)
     n = app_state(aid).get("native") or {}
+    if n.get("api") == "hub2":
+        token = href_token(cp, "nativeCheckPage")
+        if not (n.get("token") and token):
+            fail(f"{label}: no Swap Device confirmation ({n.get('reason') or page_text(cp)[:200]})")
+            return None
+        return page_text(click_href(aid, page_name, "nativeCheckPage", token))
     if not n.get("aid"):
         fail(f"{label}: the app opened no swap page ({n.get('reason') or page_text(cp)[:200]})")
         return None
@@ -329,20 +352,42 @@ try:
     check("the probe subscribes to the source again", probe_subscribed_to(src))
     check("the undo is in the audit log", any("| undo |" in l and "| ok:" in l for l in audit_lines()), audit_lines()[-1:])
 
-    # ── Swap Apps Device ─────────────────────────────────────────────
-    section("Swap Apps Device swap and undo")
-    dni_src, dni_sw = device(src).get("deviceNetworkId"), device(sw).get("deviceNetworkId")
-    save_devices(sut, {"sourceDevice": ("capability.*", [src]), "targetDevice": ("capability.*", [sw])}, False)
-    page(sut)
-    cp = wait_for_scan(sut)
-    check("the preview offers Swap Apps Device", "Swap everywhere with Swap Apps Device" in page_text(cp), page_text(cp)[:300])
-    text = run_native(sut, "nativeSwapPage", "swap")
-    if text is not None:
+    # ── The hub's swap ───────────────────────────────────────────────
+    paths = [("Swap Device", False), ("Swap Apps Device", True)] if swap_api_available() else [("Swap Apps Device", False)]
+    for name, force_legacy in paths:
+        section(f"{name} swap and undo")
+        save_bool(sut, "forceLegacySwap", force_legacy)
+        dni_src, dni_sw = device(src).get("deviceNetworkId"), device(sw).get("deviceNetworkId")
+        save_devices(sut, {"sourceDevice": ("capability.*", [src]), "targetDevice": ("capability.*", [sw])}, False)
+        page(sut)
+        press(sut, "refreshScan", "previewPage")
+        cp = wait_for_scan(sut)
+        check(f"the preview offers {name}", f"Swap everywhere with {name}" in page_text(cp), page_text(cp)[:300])
+        if name == "Swap Device":
+            # A change to the apps after the review: the hub refuses the swap and nothing moves.
+            page(sut, "nativeSwapPage")
+            token = href_token(page(sut, "nativeSwapPage"), "nativeCheckPage")
+            save_devices(probe, {"sw": ("capability.switch", [src, sw])}, True)
+            text = page_text(click_href(sut, "nativeSwapPage", "nativeCheckPage", token))
+            save_devices(probe, {"sw": ("capability.switch", [src])}, True)
+            check("a swap reviewed before the apps changed is refused", "the hub refused the swap" in text, text[:300])
+            check("the refused swap moved nothing", device(src).get("deviceNetworkId") == dni_src)
+            check("the refusal is in the audit log", any(f"{name} swap" in l and "not done: unchanged" in l for l in audit_lines()))
+            press(sut, "refreshScan", "previewPage")
+            wait_for_scan(sut)
+        text = run_native(sut, "nativeSwapPage", "swap")
+        if text is None:
+            continue
         check("the check page reports the swap", "Swapped:" in text, text[:300])
         check("the network ids moved between the two ids",
               device(src).get("deviceNetworkId") == dni_sw and device(sw).get("deviceNetworkId") == dni_src)
         check("the probe keeps device id", probe_ids() == [src])
-        check("the swap is in the audit log", any("Swap Apps Device swap" in l and "ok:" in l for l in audit_lines()))
+        check("the swap is in the audit log", any(f"{name} swap" in l and "ok:" in l for l in audit_lines()))
+        if name == "Swap Device":
+            token = (app_state(sut).get("confirmUsed"))
+            again = page_text(click_href(sut, "nativeSwapPage", "nativeCheckPage", token))
+            check("reusing the confirm link does not swap again",
+                  device(src).get("deviceNetworkId") == dni_sw and "Swapped:" in again, again[:200])
         main = page_text(page(sut))
         check("the main page offers the undo", "Undo: swap them back" in main, main[:300])
         text = run_native(sut, "nativeUndoPage", "undo")
@@ -350,7 +395,7 @@ try:
             check("the check page reports the undo", "Swapped back" in text, text[:300])
             check("the network ids are back",
                   device(src).get("deviceNetworkId") == dni_src and device(sw).get("deviceNetworkId") == dni_sw)
-            check("the undo is in the audit log", any("Swap Apps Device undo" in l and "ok:" in l for l in audit_lines()))
+            check("the undo is in the audit log", any(f"{name} undo" in l and "ok:" in l for l in audit_lines()))
 except SetupError as e:
     print(f"{RED}Setup error: {e}{RESET}")
     setup_error = True

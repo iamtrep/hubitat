@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT
 
 # Device Swap Helper
 
-A Hubitat Elevation app that replaces a device in every app that uses it, for example when a failed sensor is replaced by a new one. It lists the apps the hub reports as using the old device, then swaps through the hub's own **Swap Apps Device**, or input by input for swaps the hub won't do.
+A Hubitat Elevation app that replaces a device in every app that uses it, for example when a failed sensor is replaced by a new one. It lists the apps the hub reports as using the old device, then swaps through the hub's own swap (**Swap Device**, or **Swap Apps Device** on older firmware), or input by input for swaps the hub won't do.
 
 ## Using it
 
@@ -15,15 +15,15 @@ A Hubitat Elevation app that replaces a device in every app that uses it, for ex
 
 A local hub backup before swapping is recommended. The confirmation page links to it.
 
-## Swap Apps Device
+## The hub's swap
 
-When the hub can swap the pair, the preview offers **Swap with Swap Apps Device…**, which opens the hub's own page with both devices selected. The hub exchanges the two devices:
+When the hub can swap the pair, the preview offers it first. On firmware with **Swap Device** in Settings, **Swap with Swap Device…** asks for confirmation, then the hub swaps; if the devices or their apps changed since the preview, the hub refuses and nothing changes. On older firmware, **Swap with Swap Apps Device…** opens the hub's own page with both devices selected, and you click its swap button. Either way the hub exchanges the two devices:
 
 - every app keeps using the source's device id, which now belongs to the new hardware, so no app setting changes;
 - the name, label, room and driver move with the hardware, and the old hardware takes the target's id;
 - event history stays with the device id.
 
-The preview warns when apps already use the target (they move to the old hardware) and when apps subscribe to attributes the target doesn't report. **Undo** opens the hub's swap page again with the same two devices.
+The preview warns when apps already use the target (they move to the old hardware) and when apps subscribe to attributes the target doesn't report. **Undo** swaps the same two devices back.
 
 ## Per-input swap
 
