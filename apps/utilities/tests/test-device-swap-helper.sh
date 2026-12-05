@@ -188,18 +188,21 @@ def press(aid, button, current="mainPage"):
     post_form("/installedapp/btn", {"id": str(aid), "name": button, f"settings[{button}]": "clicked",
                                     f"{button}.type": "button", "currentPage": current})
 
-def click_href(aid, src, dst, token):
-    """Follows an href the way the UI does, carrying the link's token param."""
+def click_href(aid, src, dst, link):
+    """Follows an href the way the UI does, carrying the link's token param. link is (name, token)
+    from href_link()."""
+    name, token = link if isinstance(link, tuple) else ("name", link)
     fields = [("id", str(aid)), ("version", "1"), ("formAction", "update"), ("currentPage", src),
-              ("pageBreadcrumbs", '["mainPage"]'), (f"_action_href_name|{dst}|0", ""),
-              (f"params_for_action_href_name|{dst}|0", json.dumps({"token": token}))]
+              ("pageBreadcrumbs", '["mainPage"]'), (f"_action_href_{name}|{dst}|0", ""),
+              (f"params_for_action_href_{name}|{dst}|0", json.dumps({"token": token}))]
     return post_form("/installedapp/update/json", fields).get("configPage") or {}
 
-def href_token(cp, dst):
+def href_link(cp, dst):
+    """(name, token) of the href to dst that carries a token, or None."""
     for sec in cp.get("sections", []):
         for b in sec.get("body", []):
-            if b.get("element") == "href" and b.get("page") == dst and b.get("params"):
-                return b["params"].get("token")
+            if b.get("element") == "href" and b.get("page") == dst and (b.get("params") or {}).get("token"):
+                return (b.get("name") or "name", b["params"]["token"])
     return None
 
 def wait_for_scan(aid, budget=60):
@@ -263,11 +266,11 @@ def run_native(aid, page_name, label):
     cp = page(aid, page_name)
     n = app_state(aid).get("native") or {}
     if n.get("api") == "hub2":
-        token = href_token(cp, "nativeCheckPage")
-        if not (n.get("token") and token):
+        link = href_link(cp, "nativeCheckPage")
+        if not (n.get("token") and link):
             fail(f"{label}: no Swap Device confirmation ({n.get('reason') or page_text(cp)[:200]})")
             return None
-        return page_text(click_href(aid, page_name, "nativeCheckPage", token))
+        return page_text(click_href(aid, page_name, "nativeCheckPage", link))
     if not n.get("aid"):
         fail(f"{label}: the app opened no swap page ({n.get('reason') or page_text(cp)[:200]})")
         return None
@@ -336,18 +339,21 @@ try:
     cp = wait_for_scan(sut)
     check("the row has a checkbox", f"btnSwapSel:{key}" in page_html(cp), page_text(cp)[:300])
     check("the row starts selected", (app_state(sut).get("swapSelections") or {}).get(key) != "off")
-    token = href_token(page(sut, "confirmSwapPage"), "resultsPage")
-    check("the confirm page offers the swap", token is not None)
-    result = page_text(click_href(sut, "confirmSwapPage", "resultsPage", token))
+    link = href_link(page(sut, "confirmSwapPage"), "resultsPage")
+    check("the confirm page offers the swap", link is not None)
+    result = page_text(click_href(sut, "confirmSwapPage", "resultsPage", link))
     check("the result reports the swap verified", "Verified: input now" in result, result[:300])
     check("the probe now holds the replacement", probe_ids() == [sw], probe_ids())
     check("the probe subscribes to the replacement", probe_subscribed_to(sw))
     swaps = lambda: [l for l in audit_lines() if f"{SRC} ({src}) -> {SW} ({sw})" in l and "| swap |" in l]
     check("the swap is in the audit log", len(swaps()) == 1 and "| ok:" in swaps()[0], audit_lines()[-1:])
-    again = page_text(click_href(sut, "confirmSwapPage", "resultsPage", token))
+    again = page_text(click_href(sut, "confirmSwapPage", "resultsPage", link))
     check("reusing the confirm link shows the results without swapping again",
           "Verified: input now" in again and probe_ids() == [sw] and len(swaps()) == 1, again[:200])
-    press(sut, "undoLastSwap")
+    check("the main page offers the undo", "Undo: put the inputs back" in page_text(page(sut)))
+    link = href_link(page(sut, "undoConfirmPage"), "mainPage")
+    check("the undo asks for confirmation", link is not None)
+    click_href(sut, "undoConfirmPage", "mainPage", link)
     check("undo puts the source back", probe_ids() == [src], probe_ids())
     check("the probe subscribes to the source again", probe_subscribed_to(src))
     check("the undo is in the audit log", any("| undo |" in l and "| ok:" in l for l in audit_lines()), audit_lines()[-1:])
@@ -366,9 +372,9 @@ try:
         if name == "Swap Device":
             # A change to the apps after the review: the hub refuses the swap and nothing moves.
             page(sut, "nativeSwapPage")
-            token = href_token(page(sut, "nativeSwapPage"), "nativeCheckPage")
+            link = href_link(page(sut, "nativeSwapPage"), "nativeCheckPage")
             save_devices(probe, {"sw": ("capability.switch", [src, sw])}, True)
-            text = page_text(click_href(sut, "nativeSwapPage", "nativeCheckPage", token))
+            text = page_text(click_href(sut, "nativeSwapPage", "nativeCheckPage", link))
             save_devices(probe, {"sw": ("capability.switch", [src])}, True)
             check("a swap reviewed before the apps changed is refused", "the hub refused the swap" in text, text[:300])
             check("the refused swap moved nothing", device(src).get("deviceNetworkId") == dni_src)
@@ -384,8 +390,7 @@ try:
         check("the probe keeps device id", probe_ids() == [src])
         check("the swap is in the audit log", any(f"{name} swap" in l and "ok:" in l for l in audit_lines()))
         if name == "Swap Device":
-            token = (app_state(sut).get("confirmUsed"))
-            again = page_text(click_href(sut, "nativeSwapPage", "nativeCheckPage", token))
+            again = page_text(click_href(sut, "nativeSwapPage", "nativeCheckPage", (link[0], app_state(sut).get("confirmUsed"))))
             check("reusing the confirm link does not swap again",
                   device(src).get("deviceNetworkId") == dni_sw and "Swapped:" in again, again[:200])
         main = page_text(page(sut))

@@ -4,7 +4,7 @@
 import com.hubitat.app.DeviceWrapper
 import groovy.transform.Field
 
-@Field static final String CODE_VERSION = "0.5.10"
+@Field static final String CODE_VERSION = "0.5.11"
 @Field static final String BASE_URL = "http://127.0.0.1:8080"
 // File Manager file with one line per input each swap or undo changed.
 @Field static final String AUDIT_FILE = "device_swap_audit.txt"
@@ -40,6 +40,7 @@ definition(
 
 preferences {
     page(name: "mainPage")
+    page(name: "undoConfirmPage")
     page(name: "previewPage")
     page(name: "confirmSwapPage")
     page(name: "resultsPage")
@@ -51,6 +52,8 @@ preferences {
 // ---- Page 1: Device Selection ----
 
 Map mainPage(Map params = null) {
+    // An undo confirmed on undoConfirmPage arrives here with its single-use token.
+    if (consumeConfirmToken("undo", params) == "act") performUndo()
     // Clear scan/results state when returning to main page
     state.remove("pendingScan")
     state.remove("swapResults")
@@ -63,54 +66,42 @@ Map mainPage(Map params = null) {
     state.remove("native")
 
     dynamicPage(name: "mainPage", title: "", install: true, uninstall: true) {
-        section("Device Selection") {
-            input "sourceDevice", "capability.*",
-                title: "Device to replace (source)",
-                required: false, multiple: false, submitOnChange: true
-            input "targetDevice", "capability.*",
-                title: "Replacement device (target)",
-                required: false, multiple: false, submitOnChange: true
-        }
-
-        // Show device capabilities once selected
-        if (sourceDevice || targetDevice) {
-            section("Device Capabilities") {
-                if (sourceDevice) {
-                    List<String> srcCaps = sourceDevice.getCapabilities().collect { it.name as String }.sort()
-                    paragraph "<b>Source:</b> ${sourceDevice.displayName}<br/>${srcCaps.join(', ')}"
-                }
-                if (targetDevice) {
-                    List<String> tgtCaps = targetDevice.getCapabilities().collect { it.name as String }.sort()
-                    paragraph "<b>Target:</b> ${targetDevice.displayName}<br/>${tgtCaps.join(', ')}"
-                }
-                if (sourceDevice && targetDevice) {
-                    List<String> srcCaps = sourceDevice.getCapabilities().collect { it.name as String }
-                    List<String> tgtCaps = targetDevice.getCapabilities().collect { it.name as String }
-                    List<String> missing = (srcCaps - tgtCaps).sort()
-                    List<String> extra = (tgtCaps - srcCaps).sort()
-                    if (missing) {
-                        paragraph "<span style='color:var(--hubitat-warning-color, #8a5a00)'>Target is missing: ${missing.join(', ')}</span>"
-                    }
-                    if (extra) {
-                        paragraph "<span class='text-color-secondary'>Target has extra: ${extra.join(', ')}</span>"
-                    }
-                    if (!missing && !extra) {
-                        paragraph "<span style='color:var(--hubitat-success-color, #356700)'>Capabilities match</span>"
-                    }
-                }
+        Map lastSwap = state.lastSwap as Map
+        List<Map> lastUndo = state.lastUndo as List<Map>
+        if (lastSwap || lastUndo) section {
+            if (lastSwap?.method == "native") {
+                paragraph rawHtml: true, msgBox("info", "Last swap",
+                    "${hubSwapName([api: lastSwap.api ?: 'app'])} swapped ${lastSwap.sourceLabel} (${lastSwap.sourceId}) and ${lastSwap.targetLabel} (${lastSwap.targetId}) in all apps.")
+                href "nativeUndoPage", title: "Undo: swap them back",
+                    description: useSwapApi() ? "Asks for confirmation, then swaps them back" : "Opens the hub's swap page with the same two devices"
+            } else if (lastSwap) {
+                int successCount = (lastSwap.results as List)?.count { (it as Map).success } ?: 0
+                paragraph rawHtml: true, msgBox("info", "Last swap",
+                    "Replaced ${lastSwap.sourceLabel ?: 'device ' + lastSwap.sourceId} with ${lastSwap.targetLabel ?: 'device ' + lastSwap.targetId} in ${plural(successCount, 'app input')}.")
+                href "undoConfirmPage", title: "Undo: put the inputs back",
+                    description: "Asks for confirmation, then gives each input its devices from before the swap"
+            }
+            if (lastUndo) {
+                boolean allOk = lastUndo.every { (it as Map).success }
+                paragraph rawHtml: true, msgBox(allOk ? "success" : "warn", allOk ? "Undone" : "Undo incomplete",
+                    "<ul>" + lastUndo.collect { Map r -> "<li>${r.success ? tone('success', '&#10003;') : tone('danger', '&#10007;')} ${r.appLabel}: ${r.inputName}: ${r.message}</li>" }.join("") + "</ul>")
             }
         }
 
-        // Show navigation to preview when both devices are selected
-        if (sourceDevice && targetDevice) {
-            if (sourceDevice.id == targetDevice.id) {
-                section {
-                    paragraph "<span style='color:var(--hubitat-validation-color, #d32f2f)'>Source and target are the same device. Please select different devices.</span>"
-                }
-            } else {
-                section {
-                    href "previewPage", title: "Scan & Preview Swap", description: "Find all apps using ${sourceDevice.displayName} and preview changes"
-                }
+        section("Devices") {
+            input "sourceDevice", "capability.*",
+                title: "Device to replace",
+                required: false, multiple: false, submitOnChange: true
+            input "targetDevice", "capability.*",
+                title: "Replacement device",
+                required: false, multiple: false, submitOnChange: true
+            if (sourceDevice || targetDevice) paragraph rawHtml: true, pairHtml(sourceDevice, targetDevice)
+        }
+
+        if (sourceDevice && targetDevice && sourceDevice.id != targetDevice.id) {
+            section {
+                href name: "dshGoScan", page: "previewPage", title: "Find apps and preview the swap",
+                    description: "Lists every app that uses ${sourceDevice.displayName} and how each swap would go"
             }
         }
 
@@ -122,33 +113,6 @@ Map mainPage(Map params = null) {
                 input "forceLegacySwap", "bool",
                     title: "Swap through the hub's older Swap Apps Device app instead of Swap Device (for testing)",
                     defaultValue: false, required: false
-            }
-        }
-
-        Map lastSwap = state.lastSwap as Map
-        if (lastSwap?.method == "native") {
-            section("Last Swap") {
-                paragraph "${hubSwapName([api: lastSwap.api ?: 'app'])} swapped ${lastSwap.sourceLabel} (${lastSwap.sourceId}) and ${lastSwap.targetLabel} (${lastSwap.targetId}) in all apps."
-                href "nativeUndoPage", title: "Undo: swap them back",
-                    description: useSwapApi() ? "Asks for confirmation, then swaps them back" : "Opens the hub's swap page with the same two devices"
-            }
-        } else if (lastSwap) {
-            section("Last Swap") {
-                String summary = "Swapped device ${lastSwap.sourceId} → ${lastSwap.targetId}"
-                int successCount = (lastSwap.results as List)?.count { (it as Map).success } ?: 0
-                summary += " (${successCount} app${successCount == 1 ? '' : 's'} updated)"
-                paragraph summary
-                input "undoLastSwap", "button", title: "Undo Last Swap"
-            }
-        }
-
-        List<Map> lastUndo = state.lastUndo as List<Map>
-        if (lastUndo) {
-            section("Last Undo") {
-                lastUndo.each { Map r ->
-                    String icon = (r.success as boolean) ? "<span style='color:var(--hubitat-success-color, #356700)'>&#10003;</span>" : "<span style='color:var(--hubitat-validation-color, #d32f2f)'>&#10007;</span>"
-                    paragraph "${icon} ${r.appLabel}: ${r.inputName}: ${r.message}"
-                }
             }
         }
 
@@ -165,9 +129,32 @@ Map mainPage(Map params = null) {
                     defaultValue: false
             }
         }
-        section("") {
-            paragraph "<a href='/local/${AUDIT_FILE}' target='_blank'>Audit log</a> of every swap and undo (File Manager: ${AUDIT_FILE})"
-            paragraph "Version ${CODE_VERSION}"
+        section {
+            paragraph rawHtml: true, pageCss() + "<div class='dsh-note'>Version ${CODE_VERSION} · <a href='/local/${AUDIT_FILE}' target='_blank'>Audit log</a> of every swap and undo (File Manager: ${AUDIT_FILE})</div>"
+        }
+    }
+}
+
+// Confirms an undo of the last per-input swap. Its Undo link carries a single-use token to the
+// main page, which undoes only the first time it sees that token.
+Map undoConfirmPage(Map params = null) {
+    Map lastSwap = state.lastSwap as Map
+    List<Map> rows = ((lastSwap?.results ?: []) as List<Map>).findAll { (it as Map).success }
+    dynamicPage(name: "undoConfirmPage", title: "Undo the last swap?") {
+        section(sectionClass: "swap-confirm") {
+            hideDoneButton()
+            if (!lastSwap || lastSwap.method == "native" || !rows) {
+                paragraph rawHtml: true, pageCss() + "Nothing to undo."
+                href "mainPage", title: "Back to the devices", description: ""
+                return
+            }
+            paragraph rawHtml: true, pageCss() + "Each of these inputs gets back the devices it held before the swap. " +
+                "An input that changed since then is left alone and reported." +
+                "<ul>" + rows.collect { Map r -> "<li>${r.appLabel}: ${r.inputName}</li>" }.join("") + "</ul>" +
+                "<div class='dsh-note'>Each app's settings are saved, so each one runs its updated().</div>"
+            href name: "dshGoUndo", page: "mainPage", title: "Undo", description: "", width: 4,
+                params: [token: issueConfirmToken("undo")]
+            href name: "dshCancelUndo", page: "mainPage", title: "Cancel", description: "", width: 4
         }
     }
 }
@@ -182,15 +169,16 @@ Map previewPage(Map params = null) {
     if (scanning) startScan(sourceDevice.id as int, targetDevice.id as int)
     dynamicPage(name: "previewPage", title: "Preview", refreshInterval: scanning ? 2 : -1) {
         section {
-            href "mainPage", title: "Back to Device Selection", description: ""
-            input "refreshScan", "button", title: "Refresh Scan"
+            paragraph rawHtml: true, pageCss()
+            href "mainPage", title: "Back to the devices", description: "", width: 8
+            input "refreshScan", "button", title: "Scan again", width: 4, inputClass: "app-ui-button"
         }
         if (!sourceDevice || !targetDevice) {
-            section { paragraph "Please select both a source and target device." }
+            section { paragraph "Select both devices first." }
             return
         }
         if (sourceDevice.id == targetDevice.id) {
-            section { paragraph "<span style='color:var(--hubitat-validation-color, #d32f2f)'>Source and target are the same device. Please go back and select different devices.</span>" }
+            section { paragraph rawHtml: true, msgBox("error", "Same device twice", "Go back and pick a different replacement.") }
             return
         }
 
@@ -198,23 +186,20 @@ Map previewPage(Map params = null) {
         int targetId = targetDevice.id as int
 
         section {
-            paragraph deviceSummary("Source", sourceDevice)
-            paragraph deviceSummary("Target", targetDevice)
-            List<String> missingCaps = (capabilityNames(sourceDevice) - capabilityNames(targetDevice)).sort()
-            if (missingCaps) paragraph "<span style='color:var(--hubitat-warning-color, #8a5a00)'>${targetDevice.displayName} lacks ${missingCaps.join(', ')}</span>"
+            paragraph rawHtml: true, pairHtml(sourceDevice, targetDevice)
         }
 
         if (scanning) {
-            section { paragraph "<b>Scan in progress, please wait…</b> Reading the apps that use ${sourceDevice.displayName}; this page updates by itself." }
+            section { paragraph rawHtml: true, msgBox("info", "Scan in progress", "Reading the apps that use ${sourceDevice.displayName}; this page updates by itself.") }
             return
         }
         Map scan = ((state.scanCache as Map)?.result ?: [:]) as Map
         if (scan.error) {
-            section { paragraph "<span style='color:var(--hubitat-validation-color, #d32f2f)'>${scan.error}</span>" }
+            section { paragraph rawHtml: true, msgBox("error", "Scan failed", scan.error as String) }
             return
         }
         if (scan.loopbackReason) {
-            section { paragraph "<span style='color:var(--hubitat-warning-color, #8a5a00)'>Using the slower loopback method (${scan.loopbackReason}). Mobile dashboards are not shown.</span>" }
+            section { paragraph rawHtml: true, msgBox("warn", "Slower scan", "Using the loopback method (${scan.loopbackReason}). Mobile dashboards are not shown.") }
         }
         List<Map> swappable = (scan.swappable ?: []) as List<Map>
         List<Map> manual = (scan.manual ?: []) as List<Map>
@@ -222,11 +207,11 @@ Map previewPage(Map params = null) {
         List<Map> dashboards = (scan.dashboards ?: []) as List<Map>
         Set<String> allSubscribedAttrs = ((scan.allSubscribedAttrs ?: []) as List<String>) as Set<String>
         section {
-            paragraph "<span class='text-color-secondary'>Scanned ${scan.appCount} app(s) in ${String.format('%.1f', ((scan.ms ?: 0) as long) / 1000.0)} s. Refresh Scan to re-read them.</span>"
+            paragraph rawHtml: true, "<div class='dsh-note'>Scanned ${plural(scan.appCount as int, 'app')} in ${String.format('%.1f', ((scan.ms ?: 0) as long) / 1000.0)} s.</div>"
         }
         if (!swappable && !manual && !unmatched && !dashboards) {
-            section("Results") {
-                paragraph "No apps reference this device. Nothing to swap."
+            section {
+                paragraph rawHtml: true, msgBox("info", "Nothing to swap", "No app uses ${sourceDevice.displayName}.")
             }
             state.pendingScan = []
             return
@@ -235,20 +220,16 @@ Map previewPage(Map params = null) {
         // When the hub's swap can do it, the per-input swap is folded behind a button: it can leave
         // per-device settings behind (Mode Switches), and the hub's swap cannot.
         boolean nativeOk = nativeSwapSection(sourceId, targetId, allSubscribedAttrs)
-        if (nativeOk && !state.showPerInput && (swappable || manual || unmatched || dashboards)) {
+        if (nativeOk && !state.showPerInput) {
             usageSection(swappable, manual, unmatched, dashboards)
             section("Or swap only some apps") {
                 paragraph "The per-input swap changes the device in selected app inputs only. It is for swapping in some apps and not others. " +
                     "It can't reach inputs on sub-pages, and an app that keeps per-device settings in its own data may lose them."
-                input "showPerInput", "button", title: "Show the per-input swap"
+                input "showPerInput", "button", title: "Show the per-input swap", inputClass: "app-ui-button"
             }
             state.pendingScan = []
             return
         }
-
-        // Display results
-        String td = "style='border:1px solid var(--surface-border);padding:4px 8px'"
-        String tdC = "style='border:1px solid var(--surface-border);padding:4px 8px;text-align:center'"
 
         if (swappable) {
             // Initialize selection state for new scans
@@ -270,105 +251,62 @@ Map previewPage(Map params = null) {
             String X = "<i class='he-checkbox-checked'></i>"
             String O = "<i class='he-checkbox-unchecked'></i>"
 
-            section("Auto-Swap Eligible — on mainPage (${swappable.size()})") {
-                String table = "<style>.mdl-data-table tbody tr:hover{background-color:inherit} .swap-tbl td,.swap-tbl th {padding:8px;text-align:left;font-size:14px}</style>" +
-                    "<div style='overflow-x:auto'><table class='mdl-data-table swap-tbl' style='border:2px solid black;width:100%'>" +
-                    "<thead><tr style='border-bottom:2px solid black'>" +
-                    "<th style='text-align:center;border-right:2px solid black'><strong>Swap</strong></th>" +
-                    "<th><strong>App</strong></th><th><strong>Type</strong></th><th><strong>Page</strong></th><th><strong>Input</strong></th><th><strong>Capability</strong></th><th><strong>Subscriptions</strong></th><th><strong>Warnings</strong></th>" +
-                    "</tr></thead><tbody>"
-                swappable.eachWithIndex { Map entry, int idx ->
+            section("Swap per app input (${swappable.size()})") {
+                List<List<String>> rows = swappable.collect { Map entry ->
                     List<String> entryWarnings = []
-                    if (entry.capBlock) entryWarnings << "<span style='color:var(--hubitat-validation-color, #d32f2f)'>Can't swap: ${entry.capBlock}</span>".toString()
-                    if (entry.capWarning) entryWarnings << (entry.capWarning as String)
-                    if (entry.targetWarning) entryWarnings << (entry.targetWarning as String)
-                    if (entry.singleSelectWarning) entryWarnings << (entry.singleSelectWarning as String)
-                    if (entry.stateWarning) entryWarnings << (entry.stateWarning as String)
-                    if (entry.tileWarning) entryWarnings << (entry.tileWarning as String)
-                    String warningCell = entryWarnings ? "<span style='color:var(--hubitat-warning-color, #8a5a00)'>${entryWarnings.join('<br>')}</span>" : "<span style='color:var(--hubitat-success-color, #356700)'>&#10003;</span>"
+                    if (entry.capBlock) entryWarnings << tone("danger", "Can't swap: ${entry.capBlock}")
+                    [entry.capWarning, entry.targetWarning, entry.singleSelectWarning, entry.stateWarning, entry.tileWarning].each {
+                        if (it) entryWarnings << tone("warning", it)
+                    }
                     List<String> attrs = (entry.subscribedAttrs ?: []) as List<String>
-                    String subsCell = attrs ? attrs.join(", ") : "<span class='text-color-secondary'>-</span>"
                     boolean selected = state.swapSelections[selKey(entry)] != "off"
-                    String swapCell = entry.capBlock ? "<span class='text-color-secondary'>-</span>" : buttonLink("btnSwapSel:${selKey(entry)}", selected ? X : O)
-                    table += "<tr>" +
-                        "<td style='text-align:center;border-right:2px solid black'>${swapCell}</td>" +
-                        "<td><a href='/installedapp/configure/${entry.appId}' target='_blank'>${entry.appLabel}</a></td>" +
-                        "<td>${entry.appType}</td>" +
-                        "<td><a href='${entry.pageDeepLink}' target='_blank'>${entry.homePage ?: 'mainPage'}</a></td>" +
-                        "<td>${entry.inputName}</td>" +
-                        "<td>${entry.inputType}</td>" +
-                        "<td>${subsCell}</td>" +
-                        "<td>${warningCell}</td>" +
-                        "</tr>"
+                    [entry.capBlock ? muted("-") : buttonLink("btnSwapSel:${selKey(entry)}", selected ? X : O),
+                     appLink(entry), entry.appType as String,
+                     "<a href='${entry.pageDeepLink}' target='_blank'>main page</a>",
+                     entry.inputName as String, entry.inputType as String,
+                     attrs ? attrs.join(", ") : muted("-"),
+                     entryWarnings ? entryWarnings.join("<br>") : tone("success", "&#10003;")] as List<String>
                 }
-                table += "</tbody></table></div>"
-                paragraph table
+                paragraph rawHtml: true, dshTable(["Swap", "App", "Type", "Page", "Input", "Capability", "Subscriptions", "Warnings"], rows, [0])
             }
         }
 
         if (manual) {
-            section("Manual Edit Required (${manual.size()})") {
-                paragraph "These inputs live on sub-pages or in app state that the auto-swap can't safely write to. Use the <b>Edit</b> deeplink to open the right page directly — set the input to <b>${targetDevice.displayName}</b> (ID ${targetId}) and remove <b>${sourceDevice.displayName}</b> (ID ${sourceId})."
-                String table = "<table style='border-collapse:collapse;width:100%'>" +
-                    "<thead><tr style='background:var(--surface-200)'>" +
-                    "<th ${td}>App</th><th ${td}>Type</th><th ${td}>Page</th><th ${td}>Input</th><th ${td}>Capability</th><th ${td}>Current Devices</th><th ${td}>Subscriptions</th><th ${td}>Reason</th><th ${tdC}>Edit</th>" +
-                    "</tr></thead><tbody>"
-                manual.each { Map entry ->
+            section("Change by hand (${manual.size()})") {
+                paragraph "These inputs live on sub-pages or in app state that the per-input swap can't safely write to. Use <b>Edit</b> to open the right page: set the input to <b>${targetDevice.displayName}</b> (ID ${targetId}) and remove <b>${sourceDevice.displayName}</b> (ID ${sourceId})."
+                List<List<String>> rows = manual.collect { Map entry ->
                     List<String> attrs = (entry.subscribedAttrs ?: []) as List<String>
-                    String subsCell = attrs ? attrs.join(", ") : "<span class='text-color-secondary'>-</span>"
                     List currentIds = (entry.currentDeviceIds ?: []) as List
                     String currentCell = currentIds ? currentIds.collect { id ->
-                        ((id as int) == sourceId)
-                            ? "<b style='color:var(--hubitat-validation-color, #d32f2f)'>${id}</b>"
-                            : id.toString()
-                    }.join(", ") : "<span class='text-color-secondary'>-</span>"
-                    String pageLabel = (entry.homePage ?: '(unknown)') as String
-                    String editBtn = "<a href='${entry.pageDeepLink}' target='_blank' class='p-button p-button-sm p-button-outlined no-underline'>Edit &rarr;</a>"
-                    table += "<tr>" +
-                        "<td ${td}><a href='/installedapp/configure/${entry.appId}' target='_blank'>${entry.appLabel}</a></td>" +
-                        "<td ${td}>${entry.appType}</td>" +
-                        "<td ${td}>${pageLabel}</td>" +
-                        "<td ${td}>${entry.inputName}</td>" +
-                        "<td ${td}>${entry.inputType}</td>" +
-                        "<td ${td}>${currentCell}</td>" +
-                        "<td ${td}>${subsCell}</td>" +
-                        "<td ${td}>${entry.reason}</td>" +
-                        "<td ${tdC}>${editBtn}</td>" +
-                        "</tr>"
+                        ((id as int) == sourceId) ? "<b>${tone('danger', id)}</b>" : id.toString()
+                    }.join(", ") : muted("-")
+                    [appLink(entry), entry.appType as String, (entry.homePage ?: '(unknown)') as String, entry.inputName as String,
+                     entry.inputType as String, currentCell, attrs ? attrs.join(", ") : muted("-"), entry.reason as String,
+                     "<a href='${entry.pageDeepLink}' target='_blank' class='p-button p-button-sm p-button-outlined no-underline'>Edit &rarr;</a>"] as List<String>
                 }
-                table += "</tbody></table>"
-                paragraph table
+                paragraph rawHtml: true, dshTable(["App", "Type", "Page", "Input", "Capability", "Current devices", "Subscriptions", "Reason", "Edit"], rows, [8])
             }
         }
 
         if (unmatched) {
-            section("Other Apps Using the Source (${unmatched.size()})") {
+            section("Other apps using ${sourceDevice.displayName} (${unmatched.size()})") {
                 paragraph "The hub lists these apps as using <b>${sourceDevice.displayName}</b>, but the scan can't read how they reference it, so it can't change it. Open each app and replace the device by hand, or use ${hubSwapName()}."
-                String table = "<table style='border-collapse:collapse;width:100%'>" +
-                    "<thead><tr style='background:var(--surface-200)'><th ${td}>App</th><th ${td}>Type</th><th ${td}>Why</th><th ${tdC}>Open</th></tr></thead><tbody>"
-                unmatched.each { Map entry ->
-                    table += "<tr><td ${td}>${entry.appLabel}</td><td ${td}>${entry.appType}</td><td ${td}>${entry.reason}</td>" +
-                        "<td ${tdC}><a href='/installedapp/configure/${entry.appId}' target='_blank'>Open &rarr;</a></td></tr>"
+                List<List<String>> rows = unmatched.collect { Map entry ->
+                    [entry.appLabel as String, entry.appType as String, entry.reason as String,
+                     "<a href='/installedapp/configure/${entry.appId}' target='_blank'>Open &rarr;</a>"] as List<String>
                 }
-                table += "</tbody></table>"
-                paragraph table
+                paragraph rawHtml: true, dshTable(["App", "Type", "Why", "Open"], rows, [3])
             }
         }
 
         if (dashboards) {
-            section("Mobile Dashboards (${dashboards.size()})") {
+            section("Mobile dashboards (${dashboards.size()})") {
                 String links = dashboards.sort { it.label }.collect { Map d ->
                     "<a href='/installedapp/configure/${d.id}' target='_blank'>${d.label}</a>"
                 }.join(", ")
                 paragraph "Showing ${sourceDevice.displayName}: ${links}"
                 paragraph dashboardAdvice(sourceDevice.getRoomName(), targetDevice.getRoomName(),
                                           targetDevice.displayName as String, targetId as Long)
-            }
-        }
-
-        if (!swappable && !manual && !unmatched && !dashboards) {
-            section("Results") {
-                paragraph "No device inputs found containing the source device."
             }
         }
 
@@ -383,7 +321,8 @@ Map previewPage(Map params = null) {
             }
             if (selectedCount > 0) {
                 section {
-                    href "confirmSwapPage", title: "Swap…", description: "Review the swap of ${sourceDevice.displayName} → ${targetDevice.displayName} in ${selectedCount} of ${swappable.size()} app(s)"
+                    href name: "dshGoReview", page: "confirmSwapPage", title: "Review the swap…",
+                        description: "Replace ${sourceDevice.displayName} with ${targetDevice.displayName} in ${selectedCount} of ${plural(swappable.size(), 'input')}"
                 }
             }
         } else {
@@ -444,19 +383,14 @@ private String capabilityRefusal(String capType) {
     return "${targetDevice.displayName} doesn't have ${capType.split(',').join(' or ')}, which this input needs"
 }
 
-private String deviceSummary(String role, DeviceWrapper device) {
-    return "<b>${role}:</b> <a href='/device/edit/${device.id}' target='_blank'>${device.displayName}</a> (ID ${device.id}), " +
-        "driver ${device.getTypeName()}<br/><span class='text-color-secondary'>${capabilityNames(device).join(', ')}</span>"
-}
-
 // Read-only list of every app using the source and where it holds it, shown when the per-input
 // swap is folded away: the usage information stays visible whichever swap the user picks.
 private void usageSection(List<Map> swappable, List<Map> manual, List<Map> unmatched, List<Map> dashboards) {
-    String td = "style='border:1px solid var(--surface-border);padding:4px 8px'"
     List<List<String>> rows = []
     swappable.each { Map e ->
         List<String> w = [e.capBlock ? "Can't swap: ${e.capBlock}" : null, e.capWarning, e.targetWarning, e.stateWarning, e.tileWarning].findAll { it } as List<String>
-        rows << [appLink(e), e.appType, "input ${e.inputName} (main page)", ((e.subscribedAttrs ?: []) as List).join(", "), w.join("<br>")] as List<String>
+        rows << [appLink(e), e.appType, "input ${e.inputName} (main page)", ((e.subscribedAttrs ?: []) as List).join(", "),
+                 w ? tone("warning", w.join("<br>")) : ""] as List<String>
     }
     manual.each { Map e ->
         rows << [appLink(e), e.appType, "input ${e.inputName} (${e.homePage ?: 'page unknown'})", ((e.subscribedAttrs ?: []) as List).join(", "), e.reason] as List<String>
@@ -468,11 +402,7 @@ private void usageSection(List<Map> swappable, List<Map> manual, List<Map> unmat
         rows << ["<a href='/installedapp/configure/${d.id}' target='_blank'>${d.label}</a>", "Mobile dashboard", "lists devices by room", "", ""] as List<String>
     }
     section("Apps using ${sourceDevice.displayName} (${rows.size()})") {
-        String table = "<table style='border-collapse:collapse;width:100%'><thead><tr style='background:var(--surface-200)'>" +
-            "<th ${td}>App</th><th ${td}>Type</th><th ${td}>Where</th><th ${td}>Subscribes to</th><th ${td}>Notes</th></tr></thead><tbody>" +
-            rows.collect { List<String> r -> "<tr>" + r.collect { "<td ${td}>${it ?: ''}</td>" }.join("") + "</tr>" }.join("") +
-            "</tbody></table>"
-        paragraph table
+        paragraph rawHtml: true, dshTable(["App", "Type", "Where", "Subscribes to", "Notes"], rows)
     }
 }
 
@@ -634,12 +564,12 @@ private Map scanApps(int sourceId, int targetId) {
                 swappable << entry
             } else {
                 entry.reason = homePage
-                    ? "Input lives on sub-page '${homePage}' — auto-swap not supported; use deeplink"
+                    ? "On sub-page ${homePage}, which the per-input swap can't write; use Edit"
                     : (appRef.disabled
                         ? "The app is disabled, so its page shows no inputs; enable it to swap automatically, or edit it by hand"
                         : (wizard
                             ? "This app keeps its devices on wizard pages the scan can't open; edit the device in the app"
-                            : "Input not on any discoverable page (dynamic render path) — open the app to edit"))
+                            : "The scan can't find the page that holds this input; open the app to change it"))
                 manual << entry
             }
         }
@@ -705,54 +635,56 @@ Map confirmSwapPage(Map params = null) {
         section(sectionClass: "swap-confirm") {
             hideDoneButton()
             if (!pending) {
-                paragraph "Nothing to swap. Go back and select at least one app."
-            } else {
-                paragraph "<div class='p-message p-component p-message-warn'><div class='p-message-wrapper'><span class='p-message-text'><b>Recommended:</b> <a href='/hub/backup' target='_blank'>Create a local hub backup</a> before executing the swap.</span></div></div>"
-                paragraph "${sourceDevice.displayName} (ID ${sourceDevice.id}) will be replaced by ${targetDevice.displayName} (ID ${targetDevice.id}) in:"
-                pending.each { Map e -> paragraph "${e.appLabel}: ${e.inputName}" }
-                paragraph "Each app's settings are saved, so each one runs its updated()."
-                href "resultsPage", title: "Swap in ${pending.size()} input(s)", params: [token: issueConfirmToken("swap")]
+                paragraph rawHtml: true, pageCss() + "Nothing to swap. Go back and select at least one app."
+                href "previewPage", title: "Back to the preview", description: ""
+                return
             }
-            href "previewPage", title: "Cancel"
+            paragraph rawHtml: true, pageCss() + backupBox()
+            paragraph rawHtml: true, "${sourceDevice.displayName} (ID ${sourceDevice.id}) will be replaced by ${targetDevice.displayName} (ID ${targetDevice.id}) in:" +
+                "<ul>" + pending.collect { Map e -> "<li>${e.appLabel}: ${e.inputName}</li>" }.join("") + "</ul>" +
+                "<div class='dsh-note'>Each app's settings are saved, so each one runs its updated().</div>"
+            href name: "dshGoSwapInputs", page: "resultsPage", title: "Swap in ${plural(pending.size(), 'input')}", description: "", width: 4,
+                params: [token: issueConfirmToken("swap")]
+            href name: "dshCancelSwap", page: "previewPage", title: "Cancel", description: "", width: 4
         }
     }
+}
+
+private String backupBox() {
+    return msgBox("warn", "Back up first", "<a href='/hub/backup' target='_blank'>Create a local hub backup</a> before you swap.")
 }
 
 Map resultsPage(Map params) {
     String result = consumeConfirmToken("swap", params)
     if (result == "act") executeSwap()
-    dynamicPage(name: "resultsPage", title: "Swap Results", nextPage: "mainPage") {
-        section {
-            href "mainPage", title: "Back to Device Selection", description: ""
-        }
+    dynamicPage(name: "resultsPage", title: "Swap result", nextPage: "mainPage") {
         List<Map> results = (state.swapResults ?: []) as List<Map>
         if (result == "stale" || !results) {
-            section { paragraph result == "stale" ? "Nothing swapped: this link was already used." : "Nothing to swap." }
+            section {
+                paragraph rawHtml: true, pageCss() + msgBox("info", "Nothing swapped", result == "stale" ? "This link was already used." : "Nothing was selected.")
+                href "mainPage", title: "Back to the devices", description: ""
+            }
             return
         }
-        String td = "style='border:1px solid var(--surface-border);padding:4px 8px'"
-        String tdC = "style='border:1px solid var(--surface-border);padding:4px 8px;text-align:center'"
-        section("Results") {
-            String table = "<table style='border-collapse:collapse;width:100%'>" +
-                "<thead><tr style='background:var(--surface-200)'>" +
-                "<th ${td}>App</th><th ${td}>Input</th><th ${td}>Status</th><th ${td}>Details</th>" +
-                "</tr></thead><tbody>"
-            results.each { Map r ->
-                String statusIcon = (r.success as boolean) ? "<span style='color:var(--hubitat-success-color, #356700)'>&#10003;</span>" : "<span style='color:var(--hubitat-validation-color, #d32f2f)'>&#10007;</span>"
-                table += "<tr>" +
-                    "<td ${td}><a href='/installedapp/configure/${r.appId}' target='_blank'>${r.appLabel}</a></td>" +
-                    "<td ${td}>${r.inputName}</td>" +
-                    "<td ${tdC}>${statusIcon}</td>" +
-                    "<td ${td}>${r.message}</td>" +
-                    "</tr>"
+        int ok = results.count { (it as Map).success } as int
+        section {
+            paragraph rawHtml: true, pageCss() + (ok == results.size()
+                ? msgBox("success", "Swapped in ${plural(ok, 'input')}", "Each app was saved, then checked.")
+                : msgBox(ok ? "warn" : "error", "Swapped in ${ok} of ${plural(results.size(), 'input')}", "See the details below. Undo is on the main page."))
+            List<List<String>> rows = results.collect { Map r ->
+                ["<a href='/installedapp/configure/${r.appId}' target='_blank'>${r.appLabel}</a>", r.inputName as String,
+                 (r.success as boolean) ? tone("success", "&#10003;") : tone("danger", "&#10007;"), r.message as String] as List<String>
             }
-            table += "</tbody></table>"
-            paragraph table
-            paragraph state.auditError
-                ? "<span style='color:var(--hubitat-warning-color, #8a5a00)'>Not written to the <a href='/local/${AUDIT_FILE}' target='_blank'>audit log</a>: ${state.auditError}</span>"
-                : "Written to the <a href='/local/${AUDIT_FILE}' target='_blank'>audit log</a>."
+            paragraph rawHtml: true, dshTable(["App", "Input", "Status", "Details"], rows, [2])
+            paragraph rawHtml: true, auditNote()
+            href "mainPage", title: "Back to the devices", description: ""
         }
     }
+}
+
+private String auditNote() {
+    String link = "<a href='/local/${AUDIT_FILE}' target='_blank'>audit log</a>"
+    return state.auditError ? tone("warning", "Not written to the ${link}: ${state.auditError}") : "<div class='dsh-note'>Written to the ${link}.</div>"
 }
 
 private List<Map> selectedPending() {
@@ -801,6 +733,114 @@ private void executeSwap() {
     }
     state.remove("pendingScan")
     state.swapResults = results
+}
+
+// ---- Page styling ----
+// Built on the hub's theme tokens and classes (hub-text-*, p-message, p-tag), so the pages follow
+// its light and dark themes. Firmware before 2.5.3 has neither: the fallback after each token and
+// the :root:not([data-hubitat-theme]) rules keep the light look there. Action links named dshGo*
+// take the hub's primary button colours: dark green with white text in dark, brand green in light,
+// with dark text there, since the hub's white on that green is 2.3:1.
+
+private String pageCss() {
+    String go = "#formApp button.hrefElem[name^='_action_href_dshGo']"
+    return """<style>
+#formApp .mdl-cell:has(> style:only-child){display:none}
+#formApp .dsh-scroll{overflow-x:auto}
+#formApp table.dsh-tbl{border-collapse:collapse;width:100%;font-size:14px}
+#formApp .dsh-tbl th,#formApp .dsh-tbl td{border:1px solid var(--surface-border,#ddd);padding:6px 8px;text-align:left;vertical-align:top}
+#formApp .dsh-tbl th{background:var(--surface-200,#eee);font-weight:600}
+#formApp .dsh-tbl .dsh-c{text-align:center}
+#formApp .dsh-pair{display:flex;gap:12px;align-items:stretch;margin:4px 0}
+#formApp .dsh-dev{flex:1 1 0;min-width:0;border:1px solid var(--surface-border,#ddd);border-radius:6px;padding:10px 12px;overflow-wrap:anywhere}
+#formApp .dsh-arrow{align-self:center;color:var(--text-color-secondary,#666);font-size:1.25rem}
+#formApp .dsh-role{font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:var(--text-color-secondary,#666)}
+#formApp .dsh-chips{display:flex;flex-wrap:wrap;gap:4px;margin-top:8px}
+#formApp .dsh-chip{font-size:12px;line-height:1.5;padding:0 8px;border-radius:10px;background:var(--surface-200,#eee);color:var(--text-color,#212121)}
+#formApp .dsh-chip.dsh-warn{font-weight:600;background:var(--hubitat-warning-background,#ffecb3);color:var(--hubitat-warning-color,#8a5a00)}
+#formApp .dsh-msg .p-message-wrapper{display:flex;gap:12px;align-items:flex-start;padding:12px 16px}
+#formApp .dsh-msg .p-message-icon{font-size:1.25rem;line-height:1.4}
+#formApp .dsh-msg .p-message-text{min-width:0;overflow-wrap:anywhere}
+#formApp .dsh-msg ul{margin:6px 0 0;padding-left:20px}
+#formApp .dsh-msg :is(.hub-text-success,.hub-text-warning,.hub-text-danger){color:inherit !important}
+#formApp .dsh-note{font-size:13px;color:var(--text-color-secondary,#666)}
+#formApp .mdl-cell:has(> button.hrefElem[name^='_action_href_dshCancel']){padding-left:8px;box-sizing:border-box}
+${go}{background:var(--hubitat-brand-background,#81bc00) !important}
+${go},${go} *{color:#1e1e1e !important}
+:root[data-hubitat-theme=dark] ${go}{background:var(--hubitat-green-button-background,#006000) !important}
+:root[data-hubitat-theme=dark] ${go},:root[data-hubitat-theme=dark] ${go} *{color:#fff !important}
+:root:not([data-hubitat-theme]) #formApp .hub-text-success{color:#356700}
+:root:not([data-hubitat-theme]) #formApp .hub-text-warning{color:#8a5a00}
+:root:not([data-hubitat-theme]) #formApp .hub-text-danger{color:#d32f2f}
+@media (max-width:37.5rem){#formApp .dsh-pair{flex-direction:column}#formApp .dsh-arrow{transform:rotate(90deg);align-self:flex-start;margin-left:12px}}
+</style>"""
+}
+
+// Text in a hub status colour: success, warning or danger.
+private String tone(String kind, Object text) {
+    return "<span class='hub-text-${kind}'>${text}</span>"
+}
+
+private String muted(Object text) {
+    return "<span class='text-color-secondary'>${text}</span>"
+}
+
+private String plural(int n, String noun) {
+    return "${n} ${noun}${n == 1 ? '' : 's'}"
+}
+
+// A hub message box. tone: success, info, warn or error.
+private String msgBox(String tone, String title, String body = null) {
+    String icon = [success: "pi-check-circle", info: "pi-info-circle", warn: "pi-exclamation-triangle", error: "pi-times-circle"][tone]
+    return "<div class='p-message p-component p-message-${tone} dsh-msg'><div class='p-message-wrapper'>" +
+        "<span class='p-message-icon pi ${icon}' aria-hidden='true'></span><div class='p-message-text'>" +
+        (title ? "<div class='font-semibold'>${title}</div>" : "") +
+        (body ? "<div${title ? " class='mt-1'" : ''}>${body}</div>" : "") +
+        "</div></div></div>"
+}
+
+// A table that follows the theme and scrolls sideways on a narrow screen. `centered` lists the
+// column indexes to centre.
+private String dshTable(List<String> headers, List<List<String>> rows, List<Integer> centered = []) {
+    StringBuilder sb = new StringBuilder("<div class='dsh-scroll'><table class='dsh-tbl'><thead><tr>")
+    headers.eachWithIndex { String h, int i -> sb << "<th${i in centered ? " class='dsh-c'" : ''}>${h}</th>" }
+    sb << "</tr></thead><tbody>"
+    rows.each { List<String> r ->
+        sb << "<tr>"
+        r.eachWithIndex { Object c, int i -> sb << "<td${i in centered ? " class='dsh-c'" : ''}>${c ?: ''}</td>" }
+        sb << "</tr>"
+    }
+    return sb.append("</tbody></table></div>").toString()
+}
+
+// The two devices side by side: name, id, driver and capabilities; the capabilities the
+// replacement lacks are flagged on it.
+private String pairHtml(DeviceWrapper src, DeviceWrapper tgt) {
+    if (src && tgt && src.id == tgt.id) {
+        return msgBox("error", "Same device twice", "Pick a different replacement.")
+    }
+    List<String> srcCaps = src ? capabilityNames(src) : []
+    List<String> tgtCaps = tgt ? capabilityNames(tgt) : []
+    List<String> missing = (src && tgt) ? (srcCaps - tgtCaps).sort() : []
+    Closure box = { String role, DeviceWrapper d, List<String> caps, List<String> lacks ->
+        if (!d) return "<div class='dsh-dev'><div class='dsh-role'>${role}</div>${muted('Not selected')}</div>"
+        String chips = caps.collect { "<span class='dsh-chip'>${it}</span>" }.join("") +
+            lacks.collect { "<span class='dsh-chip dsh-warn'>no ${it}</span>" }.join("")
+        return "<div class='dsh-dev'><div class='dsh-role'>${role}</div>" +
+            "<div class='font-semibold'><a href='/device/edit/${d.id}' target='_blank'>${d.displayName}</a></div>" +
+            "<div class='dsh-note'>ID ${d.id} · ${d.getTypeName()}</div>" +
+            (chips ? "<div class='dsh-chips'>${chips}</div>" : "") + "</div>"
+    }
+    String verdict = ""
+    if (src && tgt) {
+        List<String> extra = (tgtCaps - srcCaps).sort()
+        verdict = missing ? tone("warning", "${tgt.displayName} lacks ${missing.join(', ')}") :
+            (extra ? muted("Capabilities match; ${tgt.displayName} also has ${extra.join(', ')}") : tone("success", "Capabilities match"))
+        verdict = "<div class='mt-2'>${verdict}</div>"
+    }
+    return "<div class='dsh-pair'>" + box("Device to replace", src, srcCaps, []) +
+        "<div class='dsh-arrow' aria-hidden='true'><i class='pi pi-arrow-right'></i></div>" +
+        box("Replacement", tgt, tgtCaps - missing, missing) + "</div>" + verdict
 }
 
 private void hideDoneButton() {
@@ -1263,7 +1303,8 @@ private boolean nativeSwapSection(int sourceId, int targetId, Set<String> subscr
     String name = hubSwapName(n)
     if (!nativeReady(n)) {
         section(name) {
-            paragraph "<span class='text-color-secondary'>The hub's ${name} can't do this swap: ${n.reason}. The per-input swap below can still change the inputs that accept ${targetDevice.displayName}.</span>"
+            paragraph rawHtml: true, msgBox("info", "${name} isn't available for this pair",
+                "The hub's ${name} can't do this swap: ${n.reason}. The per-input swap below can still change the inputs that accept ${targetDevice.displayName}.")
         }
         return false
     }
@@ -1278,23 +1319,24 @@ private boolean nativeSwapSection(int sourceId, int targetId, Set<String> subscr
     state.native = n
 
     section("Swap everywhere with ${name}") {
-        List<String> notes = [
-            "Every app the hub lists as using ${sourceDevice.displayName} keeps using device ${sourceId}, which takes over the new hardware, however the app references it. No app setting changes.",
-            "The name, label, room and driver move with the hardware: device ${sourceId} takes ${targetDevice.displayName}'s, and the old hardware becomes device ${targetId}.",
-            "Event history stays with the device id."
-        ]
+        List<String> cautions = []
         if (onTarget) {
-            notes << "<span style='color:var(--hubitat-warning-color, #8a5a00)'>Apps that use ${targetDevice.displayName} now will move to the old hardware: " +
-                onTarget.collect { Map a -> "<a href='/installedapp/configure/${a.id}' target='_blank'>${a.label}</a>" }.join(", ") + "</span>"
+            cautions << "Apps that use ${targetDevice.displayName} now will move to the old hardware: " +
+                onTarget.collect { Map a -> "<a href='/installedapp/configure/${a.id}' target='_blank'>${a.label}</a>" }.join(", ")
         }
         if (missing) {
-            notes << "<span style='color:var(--hubitat-warning-color, #8a5a00)'>Apps subscribe to ${missing.join(', ')}, which ${targetDevice.displayName} doesn't report.</span>"
+            cautions << "Apps subscribe to ${missing.join(', ')}, which ${targetDevice.displayName} doesn't report."
         }
-        paragraph "<ul>" + notes.collect { "<li>${it}</li>" }.join("") + "</ul>"
-        // The preferred action: the hub's green, on the href button the hub renders for this page.
-        paragraph rawHtml: true, "<style>button.hrefElem[name*='|nativeSwapPage|']{background-color:var(--hubitat-primary-green,#81bc00) !important}" +
-            "button.hrefElem[name*='|nativeSwapPage|'],button.hrefElem[name*='|nativeSwapPage|'] *{color:#fff !important}</style>"
-        href "nativeSwapPage", title: "Swap with ${name}…",
+        String lead = "${name} swaps ${sourceDevice.displayName} in every app that uses it, however the app references it."
+        paragraph rawHtml: true, cautions
+            ? msgBox("warn", "Ready to swap everywhere, with cautions", lead + "<ul>" + cautions.collect { "<li>${it}</li>" }.join("") + "</ul>")
+            : msgBox("success", "Ready to swap everywhere", lead)
+        paragraph rawHtml: true, "<ul class='m-0'>" + [
+            "Every app keeps using device ${sourceId}, which takes over the new hardware. No app setting changes.",
+            "The name, label, room and driver move with the hardware: device ${sourceId} takes ${targetDevice.displayName}'s, and the old hardware becomes device ${targetId}.",
+            "Event history stays with the device id."
+        ].collect { "<li>${it}</li>" }.join("") + "</ul>"
+        href name: "dshGoHubSwap", page: "nativeSwapPage", title: "Swap with ${name}…",
             description: n.api == "hub2" ? "Asks for confirmation, then swaps" : "Opens the hub's swap page with both devices selected"
     }
     return true
@@ -1513,16 +1555,16 @@ private Map nativeFramePage(String pageName) {
     dynamicPage(name: pageName, title: undo ? "Undo with ${name}" : "Swap with ${name}", install: false, uninstall: false) {
         if (n?.framed) {
             section {
-                paragraph n.api == "hub2" ? "This swap was already sent to the hub."
-                    : "The hub's swap page was already shown. Showing it again could reverse the swap."
+                paragraph rawHtml: true, pageCss() + msgBox("info", n.api == "hub2" ? "This swap was already sent to the hub."
+                    : "The hub's swap page was already shown", n.api == "hub2" ? null : "Showing it again could reverse the swap.")
                 href "nativeCheckPage", title: "Check the result", description: ""
             }
             return
         }
         if (!nativeReady(n)) {
             section {
-                paragraph n?.reason ? "The hub's ${name} can't do this: ${n.reason}." : "Nothing to swap."
-                href "mainPage", title: "Back to Device Selection", description: ""
+                paragraph rawHtml: true, pageCss() + (n?.reason ? msgBox("error", "${name} can't do this", "${n.reason}.") : "Nothing to swap.")
+                href "mainPage", title: "Back to the devices", description: ""
             }
             return
         }
@@ -1535,9 +1577,9 @@ private Map nativeFramePage(String pageName) {
         state.native = n
         section(sectionClass: "swap-confirm") {
             hideDoneButton()
-            paragraph undo
+            paragraph rawHtml: true, pageCss() + (undo
                 ? "Both devices are selected so the hub swaps them back. Click the hub's swap button below to undo the swap."
-                : "Both devices are selected. Click the hub's swap button below to swap them in every app."
+                : "Both devices are selected. Click the hub's swap button below to swap them in every app.")
             paragraph rawHtml: true, nativeFrameHtml(n.aid as int)
             href "nativeCheckPage", title: "Check the result", description: "Also opens on its own after the swap, Done or Cancel"
         }
@@ -1551,15 +1593,14 @@ private void apiConfirmSections(Map n, boolean undo) {
     String newLabel = deviceLabel(n.newId as int)
     section(sectionClass: "swap-confirm") {
         hideDoneButton()
-        if (!undo) {
-            paragraph "<div class='p-message p-component p-message-warn'><div class='p-message-wrapper'><span class='p-message-text'><b>Recommended:</b> <a href='/hub/backup' target='_blank'>Create a local hub backup</a> before executing the swap.</span></div></div>"
-        }
-        paragraph undo
+        paragraph rawHtml: true, pageCss() + (undo ? "" : backupBox())
+        paragraph rawHtml: true, (undo
             ? "The hub will swap ${oldLabel} (ID ${n.oldId}) and ${newLabel} (ID ${n.newId}) back, so the apps use the original hardware again."
-            : "The hub will swap ${oldLabel} (ID ${n.oldId}) and ${newLabel} (ID ${n.newId}): every app that uses device ${n.oldId} reaches the hardware that is ${newLabel} now."
-        paragraph "<span class='text-color-secondary'>If the devices or their apps changed since the preview, the hub refuses the swap and changes nothing.</span>"
-        href "nativeCheckPage", title: undo ? "Swap them back" : "Swap devices", description: "", params: [token: issueConfirmToken("native")]
-        href undo ? "mainPage" : "previewPage", title: "Cancel", description: ""
+            : "The hub will swap ${oldLabel} (ID ${n.oldId}) and ${newLabel} (ID ${n.newId}): every app that uses device ${n.oldId} reaches the hardware that is ${newLabel} now.") +
+            "<div class='dsh-note mt-2'>If the devices or their apps changed since the preview, the hub refuses the swap and changes nothing.</div>"
+        href name: "dshGoHubConfirm", page: "nativeCheckPage", title: undo ? "Swap them back" : "Swap devices", description: "", width: 4,
+            params: [token: issueConfirmToken("native")]
+        href name: "dshCancelHub", page: undo ? "mainPage" : "previewPage", title: "Cancel", description: "", width: 4
     }
 }
 
@@ -1616,21 +1657,21 @@ Map nativeCheckPage(Map params = null) {
     if (consumeConfirmToken("native", params) == "act") apiSwap()
     Map result = nativeFinalize()
     String name = hubSwapName(state.native as Map)
-    dynamicPage(name: "nativeCheckPage", title: "${name} Result", install: false, uninstall: false, nextPage: "mainPage") {
-        section {
-            href "mainPage", title: "Back to Device Selection", description: ""
-        }
+    dynamicPage(name: "nativeCheckPage", title: "${name} result", install: false, uninstall: false, nextPage: "mainPage") {
         if (!result) {
-            section { paragraph "No ${name} swap to check." }
+            section {
+                paragraph rawHtml: true, pageCss() + "No ${name} swap to check."
+                href "mainPage", title: "Back to the devices", description: ""
+            }
             return
         }
         section {
-            String color = result.outcome == "swapped" ? "var(--hubitat-success-color, #356700)" : (result.outcome == "unchanged" ? "var(--text-color-secondary)" : "var(--hubitat-validation-color, #d32f2f)")
-            paragraph "<span style='color:${color}'>${result.message}</span>"
-            ((result.cleanup ?: []) as List).each { String line -> paragraph line }
-            paragraph state.auditError
-                ? "<span style='color:var(--hubitat-warning-color, #8a5a00)'>Not written to the <a href='/local/${AUDIT_FILE}' target='_blank'>audit log</a>: ${state.auditError}</span>"
-                : "Written to the <a href='/local/${AUDIT_FILE}' target='_blank'>audit log</a>."
+            List look = [swapped: ["success", "Done"], unchanged: ["info", "Nothing changed"]][result.outcome] ?: ["error", "Check the devices"]
+            paragraph rawHtml: true, pageCss() + msgBox(look[0] as String, look[1] as String, result.message as String)
+            List cleanup = (result.cleanup ?: []) as List
+            if (cleanup) paragraph rawHtml: true, "<div class='font-semibold'>Next steps</div><ul class='mt-1'>" + cleanup.collect { "<li>${it}</li>" }.join("") + "</ul>"
+            paragraph rawHtml: true, auditNote()
+            href "mainPage", title: "Back to the devices", description: ""
         }
     }
 }
@@ -1696,12 +1737,12 @@ private List<String> nativeCleanup(Map n, Map bOld, Map aOld, Map aNew) {
         "<a href='/device/edit/${n.newId}' target='_blank'>Open it</a> to remove it or reuse it."
     List onTarget = (n.onTarget ?: []) as List
     if (onTarget) {
-        lines << "<span style='color:var(--hubitat-warning-color, #8a5a00)'>These apps used the replacement before the swap and now use the old hardware: " +
-            onTarget.collect { a -> "<a href='/installedapp/configure/${(a as Map).id}' target='_blank'>${(a as Map).label}</a>" }.join(", ") + "</span>"
+        lines << tone("warning", "These apps used the replacement before the swap and now use the old hardware: " +
+            onTarget.collect { a -> "<a href='/installedapp/configure/${(a as Map).id}' target='_blank'>${(a as Map).label}</a>" }.join(", "))
     }
     List missing = (n.missingAttrs ?: []) as List
     if (missing) {
-        lines << "<span style='color:var(--hubitat-warning-color, #8a5a00)'>Apps subscribe to ${missing.join(', ')}, which the new hardware doesn't report.</span>"
+        lines << tone("warning", "Apps subscribe to ${missing.join(', ')}, which the new hardware doesn't report.")
     }
     return lines
 }

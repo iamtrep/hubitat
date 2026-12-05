@@ -9,11 +9,11 @@ A Hubitat Elevation app that replaces a device in every app that uses it, for ex
 
 ## Using it
 
-1. Pick the **device to replace** (source) and the **replacement device** (target). The page compares their capabilities and lists any the target lacks.
-2. **Scan & Preview Swap** reads every app that uses the source. The page updates by itself while it scans.
+1. Pick the **device to replace** and the **replacement device**. The page shows them side by side and flags the capabilities the replacement lacks.
+2. **Find apps and preview the swap** reads every app that uses the device to replace. The page updates by itself while it scans.
 3. Choose how to swap (below), confirm, and read the results.
 
-A local hub backup before swapping is recommended. The confirmation page links to it.
+A local hub backup before swapping is recommended. The confirmation page links to it. The pages follow the hub's light and dark themes.
 
 ## The hub's swap
 
@@ -29,12 +29,12 @@ The preview warns when apps already use the target (they move to the old hardwar
 
 For swaps the hub won't do, or to change only some apps, the per-input swap writes the target into the selected app inputs and saves each app, so each app runs its `updated()`. The preview sorts what it found:
 
-- **Auto-swap eligible**: inputs on an app's main page. Inputs with a warning, such as a missing capability, start unselected.
-- **Manual edit required**: inputs on sub-pages or in app state. An **Edit** link opens the page that holds the input.
+- **Swap per app input**: inputs on an app's main page. Inputs with a warning, such as a missing capability, start unselected.
+- **Change by hand**: inputs on sub-pages or in app state. An **Edit** link opens the page that holds the input.
 - **Other apps using the source**: apps the hub lists but whose reference the scan can't read, such as rules kept in their own documents. Change these by hand.
 - **Mobile dashboards** showing the source.
 
-**Undo Last Swap** puts the source back in the inputs the last swap changed. Every swap and undo appends one line per input to `device_swap_audit.txt` in File Manager, linked at the bottom of the app's page.
+**Undo: put the inputs back**, on the main page, asks for confirmation, then puts the source back in the inputs the last swap changed. Every swap and undo appends one line per input to `device_swap_audit.txt` in File Manager, linked at the bottom of the app's page.
 
 ## Installation
 
