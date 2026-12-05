@@ -31,8 +31,8 @@ const consts = (src.match(/const ZWAVE_PER_CRIT=[^;]+;/) || [])[0];
 assert(consts, 'threshold consts not found in HTML');
 const harness = consts + '\n' +
   ['zwPerRate', 'zwPerTxt', 'zwProblemNodes', 'zbWeakNeighbors', 'zbStaleNeighbors', 'lqiBandColor', 'zwMeshStats', 'zbMeshDetails',
-   'hexBytesReversed', 'isOwnPan', 'neighborPans', 'neighborPanCount', 'chRanges'].map(extractFn).join('\n') +
-  '\nmodule.exports = { zwPerRate, zwPerTxt, zwProblemNodes, zbWeakNeighbors, zbStaleNeighbors, lqiBandColor, zwMeshStats, zbMeshDetails, isOwnPan, neighborPans, neighborPanCount, chRanges };';
+   'hexBytesReversed', 'isOwnPan', 'neighborPans', 'neighborPanCount', 'chRanges', 'hmPeerRows'].map(extractFn).join('\n') +
+  '\nmodule.exports = { zwPerRate, zwPerTxt, zwProblemNodes, zbWeakNeighbors, zbStaleNeighbors, lqiBandColor, zwMeshStats, zbMeshDetails, isOwnPan, neighborPans, neighborPanCount, chRanges, hmPeerRows };';
 const tmp = path.join(os.tmpdir(), 'hd_net_' + process.pid + '.js');
 fs.writeFileSync(tmp, harness);
 const N = require(tmp);
@@ -191,6 +191,22 @@ t('chRanges: collapses consecutive channels', () => {
   assert.strictEqual(N.chRanges([7, 8, 9, 10]), '7–10');
   assert.strictEqual(N.chRanges([12, 13]), '12, 13');
   assert.strictEqual(N.chRanges([1]), '1');
+});
+
+t('hmPeerRows: joins each peer to its mDNS record by hubUID', () => {
+  const peers = [{ name: 'Barn', hubId: 'u-1', offline: false }, { name: 'Loft', hubId: 'u-2' }, { name: 'Shed', hubId: 'u-3' }];
+  const eps = [{ serviceType: '_hubitat._tcp.local.', hubUID: 'u-1', hubModel: 'C-7', firmware: '2.5.3.136', hubMeshEnabled: true, hubMeshProtocol: '1.0' },
+    { serviceType: '_hubitat._tcp.local.', hubUID: 'u-2', hubModel: 'C-8 Pro', firmware: '2.5.3.144', hubMeshEnabled: false, hubMeshProtocol: '1.0' },
+    { serviceType: '_hap._tcp.local.', name: 'Bridge' }];
+  const r = N.hmPeerRows(peers, eps, '2.5.3.144');
+  assert.deepStrictEqual(r.map(x => [x.model, x.firmware, x.meshOn, x.fwDiffers]), [['C-7', '2.5.3.136', true, true], ['C-8 Pro', '2.5.3.144', false, false], [null, null, null, null]]);
+  assert.strictEqual(r[0].name, 'Barn'); assert.strictEqual(r[0].offline, false); assert.strictEqual(r[1].meshProtocol, '1.0');
+  assert.strictEqual(peers[0].model, undefined, 'input not mutated');
+});
+t('hmPeerRows: no mDNS data or no own firmware', () => {
+  assert.deepStrictEqual(N.hmPeerRows([{ name: 'A', hubId: 'x' }], null, '2.5.3.144')[0].firmware, null);
+  assert.strictEqual(N.hmPeerRows([{ hubId: 'u' }], [{ hubUID: 'u', firmware: '2.5.3.1' }], '')[0].fwDiffers, null);
+  assert.deepStrictEqual(N.hmPeerRows(null, [], 'x'), []);
 });
 
 console.log(`\n${pass}/${pass + fail} passed${fail ? `, ${fail} failed` : ''}`);

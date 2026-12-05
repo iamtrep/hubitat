@@ -26,7 +26,7 @@ const cst = n => { const m = src.match(new RegExp('const ' + n + '=\\{[^;]*\\};'
 const REL_T = ['REL_T', 'REL_GO', 'REL_TG'].map(cst).join('\n');
 const tmp = path.join(os.tmpdir(), 'hd_rel_' + process.pid + '.js');
 fs.writeFileSync(tmp, 'let relQ=[];const Obf={enabled:false,nm:s=>Obf.enabled?"alias-"+String(s).length:s,scrub:s=>s};\n' +
-  'const h=s=>String(s??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");const hp=(p,l)=>"[HP "+p+"]";const mc=(l,v)=>"["+l+"="+v+"]";const fdt=x=>"T"+x;\n' + REL_T + '\n' + ['relLabel', 'relLinks', 'relName', 'relTitle', 'relSub', 'relSummary', 'relCard', 'fago'].map(extractFn).join('\n') + '\nmodule.exports = { relSummary, relLabel, relLinks, relName, relTitle, relSub, relCard, Obf, REL_GO, REL_TG };');
+  'const h=s=>String(s??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");const hp=(p,l)=>"[HP "+p+"]";const mc=(l,v)=>"["+l+"="+v+"]";const fdt=x=>"T"+x;\n' + REL_T + '\n' + ['relLabel', 'relLinks', 'relName', 'relTitle', 'relSub', 'relMetric', 'relSummary', 'relCard', 'fago'].map(extractFn).join('\n') + '\nmodule.exports = { relSummary, relLabel, relLinks, relName, relTitle, relSub, relCard, Obf, REL_GO, REL_TG };');
 const { relSummary, relLabel, relLinks, relName, relTitle, relSub, relCard, Obf, REL_GO, REL_TG } = require(tmp);
 process.on('exit', () => { try { fs.unlinkSync(tmp); } catch (e) {} });
 
@@ -185,6 +185,37 @@ t('row links are separated by a middle dot', () => {
 t('links carry aria-labels naming target and finding', () => {
   const c = card({ findings: [{ findingType: 'silentDevice', deviceId: 1, deviceName: 'Hall "Sensor"', severity: 'critical', protocol: 'Zigbee' }] });
   assert.ok(c.includes('aria-label="Devices: Hall &quot;Sensor&quot;"') && c.includes('aria-label="Device page: Hall &quot;Sensor&quot;"'));
+});
+
+// missingDevices (2.5.3.144 shape, invented names): one metric per input still holding a deleted device.
+const missing = { findingType: 'missingDevices', appId: 41, appName: 'Porch Lights', title: 'Porch Lights uses missing devices', severity: 'critical',
+  metrics: [{ label: 'switches', value: 'Old Porch (Lamp) (device #812) \u00b7 Generic Zigbee Switch' }, { label: 'sensor', value: 'Gone Motion (device #813) \u00b7 Virtual Motion' }] };
+t('missingDevices: labelled, every selection listed with device name and id', () => {
+  assert.strictEqual(relLabel('missingDevices'), 'Missing device');
+  const s = relSummary({ appFindings: [missing] });
+  assert.strictEqual(s.top[0].metric, 'switches: Old Porch (Lamp) (#812); sensor: Gone Motion (#813)');
+  assert.strictEqual(relTitle(s.top[0], []).meta, s.top[0].metric);
+  assert.ok(card({ appFindings: [missing] }).includes('switches: Old Porch (Lamp) (#812)'));
+});
+t('missingDevices obfuscated: deleted device names are aliased, an unparsed value is dropped', () => {
+  Obf.enabled = true;
+  try {
+    const odd = Object.assign({}, missing, { metrics: [{ label: 'switches', value: 'Secret Name, no id' }] });
+    assert.strictEqual(relSummary({ appFindings: [missing] }).top[0].metric, 'switches: alias-16 (#812); sensor: alias-11 (#813)');
+    assert.strictEqual(relSummary({ appFindings: [odd] }).top[0].metric, 'switches: ?');
+    assert.ok(!card({ appFindings: [missing] }).includes('Old Porch'));
+  } finally { Obf.enabled = false; }
+});
+t('other app findings keep no metric on the row', () => {
+  const s = relSummary({ appFindings: [{ findingType: 'missingSubscriptions', appId: 3, appName: 'R', title: 'R has no trigger', metrics: [{ label: 'Event subscriptions', value: 'None' }] }] });
+  assert.strictEqual(relTitle(s.top[0], []).meta, '');
+});
+t('Zigbee traffic and nearby-network findings: labels and targets', () => {
+  assert.strictEqual(relLabel('hubZigbeeTraffic'), 'Zigbee traffic');
+  assert.strictEqual(relLabel('zigbeePossibleInterference'), 'Nearby Zigbee network');
+  assert.deepStrictEqual(goOf({ type: 'hubZigbeeTraffic' }).map(x => x[1] + '/' + x[4]), ['radio-capture/zigbee', 'network/']);
+  assert.ok(relLinks({ type: 'hubZigbeeTraffic' }).some(x => x.href === '/alerts'));
+  assert.deepStrictEqual(goOf({ type: 'zigbeePossibleInterference' }).map(x => x[2]), ['nc-zigbee']);
 });
 
 console.log(`\n${pass}/${pass + fail} passed${fail ? `, ${fail} failed` : ''}`);

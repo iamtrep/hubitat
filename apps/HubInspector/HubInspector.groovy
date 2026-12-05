@@ -17,7 +17,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 
-@Field static final String CODE_VERSION = "6.4.3"
+@Field static final String CODE_VERSION = "6.4.4"
 
 // API endpoint paths (all relative to HUB_BASE)
 @Field static final String HUB_BASE = "http://127.0.0.1:8080"
@@ -1448,6 +1448,7 @@ Map getNetworkData(Map shared = [:]) {
     }
     return [
         uptimeSeconds: uptimeSeconds,
+        hubFirmware: getHubFirmwareVersion(),
         network: networkData.network ?: null,
         zwave: networkData.zwave ? [
             enabled: networkData.zwave.enabled, healthy: networkData.zwave.healthy,
@@ -2564,13 +2565,22 @@ Map fetchMdns() {
     ((resp.serviceTypes as List) ?: []).each { Map st ->
         String svc = (st.serviceType as String) ?: ""
         ((st.endpoints as List) ?: []).each { Map ep ->
-            endpoints << [
+            Map row = [
                 serviceType: svc,
                 name: ep.name, server: ep.server,
                 ip: ep.ip4Address, port: ep.port, mac: ep.macAddress,
                 model: ep.model, manufacturer: ep.manufacturer,
                 lastUpdated: ep.lastUpdated
             ]
+            // A Hubitat hub's own record (2.5.3+): hubUID matches the Hub Mesh hubId; hubVersion is the model.
+            if (ep.hubUID) {
+                row.hubUID = ep.hubUID
+                row.hubModel = ep.hubVersion
+                row.firmware = ep.platformVersion
+                row.hubMeshEnabled = ep.hubMeshEnabled == null ? null : ep.hubMeshEnabled.toString() == "true"
+                row.hubMeshProtocol = ep.hubMeshProtocol
+            }
+            endpoints << row
         }
     }
     return [

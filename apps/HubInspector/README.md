@@ -8,7 +8,7 @@ SPDX-License-Identifier: MIT
 A comprehensive diagnostic dashboard for Hubitat Elevation hubs. Provides real-time and historical visibility into devices, apps, network health, performance, and configuration — all in a single web UI served directly from your hub.
 
 <!-- AUTO:hubinspector-version -->
-**Current version:** 6.4.3
+**Current version:** 6.4.4
 <!-- /AUTO -->
 
 ---
@@ -413,11 +413,11 @@ Enabled / installed flags, network state, fabric ID, device count, and per-inter
 
 ### Hub Mesh
 
-Enabled status, shared/linked device and variable counts. A collapsible peer-hub table (**Linked Hubs**) lists each peer's name, IP, online status, and shared device/variable counts. A second collapsible, filterable **Shared / Linked Resources** table unifies the actual shared and linked resources with Kind (Device/Variable), Direction (Shared/Linked), Name, Peer hub, Type, and the apps using each.
+Enabled status, shared/linked device and variable counts. A collapsible peer-hub table (**Linked Hubs**) lists each peer's name, IP, online status, and shared device/variable counts. On firmware 2.5.3 and later it also shows each peer's model and firmware, marks firmware that differs from this hub's, and shows whether Hub Mesh is on at that hub (**Hub Mesh There**), all read from the hub's own mDNS announcement. The Copy for Forum text includes the same three columns. A second collapsible, filterable **Shared / Linked Resources** table unifies the actual shared and linked resources with Kind (Device/Variable), Direction (Shared/Linked), Name, Peer hub, Type, and the apps using each.
 
 ### mDNS Discovery
 
-Lists devices visible to the hub via mDNS / Bonjour / Avahi (`/hub/mdnsDevices/json`). Sortable + filterable table with Service (e.g. `airplay._tcp`, `hap._tcp`, `lutron._tcp`), Name, IP (clickable HTTP link), Port, MAC, Server, Model, Last Updated. Useful for confirming HomeKit/AirPlay/Lutron/Chromecast devices are reachable.
+Lists devices visible to the hub via mDNS / Bonjour / Avahi (`/hub/mdnsDevices/json`). Sortable + filterable table with Service (e.g. `airplay._tcp`, `hap._tcp`, `lutron._tcp`), Name, IP (clickable HTTP link), Port, MAC, Server, Model (with the firmware for a Hubitat hub), Last Updated. Useful for confirming HomeKit/AirPlay/Lutron/Chromecast devices are reachable.
 
 ---
 
@@ -425,7 +425,7 @@ Lists devices visible to the hub via mDNS / Bonjour / Avahi (`/hub/mdnsDevices/j
 
 **Alerts** — All active platform and calculated alerts plus messages from `/hub/messages` (info-severity, blue). Shows a green checkmark when there are none.
 
-**Troubleshooting Center** (firmware 2.5.3 and later) — The findings from the hub's own Troubleshooting Center page (`/hub/reliability`): devices that went silent, low batteries, offline devices, weak Zigbee links, and rules with no trigger. The card shows the number of critical and warning findings, how many devices the hub monitors, a count for each kind of finding, and up to 10 findings, critical first, with links to the device or app page. Each finding also links to the part of Hub Inspector that shows more about it, such as the Devices list, Radio Capture, the Network tab or Performance, with the filter filled in; a Radio Capture link never starts a capture. It also links to the hub's page, where you can snooze a finding or exclude a device. Hub Inspector reads the findings and changes nothing. The hub runs a scan for each read, so Hub Inspector reuses a result for 5 minutes. These findings are not counted in Alerts or the browser tab icon. The Copy for Forum text adds one line with the counts, and no names. The hub rates batteries below 20% as a warning and below 10% as critical, so its battery findings can differ from the Devices tab, which flags 20% and below. On earlier firmware the card does not appear and Hub Inspector sends no request.
+**Troubleshooting Center** (firmware 2.5.3 and later) — The findings from the hub's own Troubleshooting Center page (`/hub/reliability`): devices that went silent, low batteries, offline devices, weak Zigbee links, nearby Zigbee networks, Zigbee traffic, rules with no trigger, and apps that still hold a deleted device. For an app holding a deleted device, the row lists each input and the device it held, by name and id; with name obfuscation on, the device name is replaced by its alias. The card shows the number of critical and warning findings, how many devices the hub monitors, a count for each kind of finding, and up to 10 findings, critical first, with links to the device or app page. Each finding also links to the part of Hub Inspector that shows more about it, such as the Devices list, Radio Capture, the Network tab or Performance, with the filter filled in; a Radio Capture link never starts a capture. It also links to the hub's page, where you can snooze a finding or exclude a device. Hub Inspector reads the findings and changes nothing. The hub runs a scan for each read, so Hub Inspector reuses a result for 5 minutes. These findings are not counted in Alerts or the browser tab icon. The Copy for Forum text adds one line with the counts, and no names. The hub rates batteries below 20% as a warning and below 10% as critical, so its battery findings can differ from the Devices tab, which flags 20% and below. On earlier firmware the card does not appear and Hub Inspector sends no request.
 
 **System Resources** — Free OS memory, CPU load (5-min avg), **Processors** (count, from `/hub/cpuInfo`), **Load Avg (1m)** (from `/hub/cpuInfo`), **Hub Load Threshold** (% from `/hub/advanced/getExcessiveLoadThreshold` — the level Hubitat itself considers "excessive"), Java heap usage (total/free/direct), temperature (°C and °F), and database size. Free memory, CPU load and temperature each get a bar showing the current reading against the range since the last restart and the warning and critical thresholds; temperature also lists its 30-day range. The other readings share one line, with the database size's 30-day range. Values are color-coded against configured thresholds. The card header shows when these values were read; **Refresh** reads them again. Nothing refreshes in the background.
 

@@ -221,7 +221,7 @@ table[data-sortable] th[data-dir] .arr{opacity:1}
 </div>
 <script>
 // ===== VERSION =====
-const CODE_VERSION = "6.4.3";
+const CODE_VERSION = "6.4.4";
 
 // ===== CONFIG & MOCKS =====
 const WORKBENCH = false; // Set to true for local development without a hub
@@ -1551,11 +1551,11 @@ function alertRow(a,text){
   const body=a.href?'<a class="live-only" href="'+a.href+'" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">'+h(text)+' ↗</a><span class="report-only">'+h(text)+'</span>':h(text);
   return'<div class="alert a-'+sev+'">'+icon+' '+body+helpBtn(a.help||(a.key?'pa.'+a.key:''))+'</div>'}
 // Troubleshooting Center (firmware 2.5.3+): pure summary of the raw payload. null = absent, {available:false} = read failed.
-const REL_T={silentDevice:'Silent device',lowBattery:'Low battery',offline:'Offline',missingIp:'No IP address',networkOffline:'Network offline',matterSubscription:'Matter subscription',hubLoad:'Hub load',hubMemory:'Hub memory',hubScheduler:'Hub scheduler',hubCloud:'Hub cloud connection',hubThread:'Thread network',zwaveRadioUnhealthy:'Z-Wave radio',zigbeeRadioUnhealthy:'Zigbee radio',zwaveFailed:'Failed Z-Wave node',zwaveWeakSignal:'Weak Z-Wave signal',zwaveRouteChanges:'Z-Wave route changes',zigbeeInactive:'Inactive Zigbee device',zigbeeWeakLink:'Weak Zigbee link',missingSubscriptions:'Rule with no trigger',overdueSchedule:'Overdue rule schedule'};
+const REL_T={silentDevice:'Silent device',lowBattery:'Low battery',offline:'Offline',missingIp:'No IP address',networkOffline:'Network offline',matterSubscription:'Matter subscription',hubLoad:'Hub load',hubMemory:'Hub memory',hubScheduler:'Hub scheduler',hubCloud:'Hub cloud connection',hubThread:'Thread network',zwaveRadioUnhealthy:'Z-Wave radio',zigbeeRadioUnhealthy:'Zigbee radio',zwaveFailed:'Failed Z-Wave node',zwaveWeakSignal:'Weak Z-Wave signal',zwaveRouteChanges:'Z-Wave route changes',zigbeeInactive:'Inactive Zigbee device',zigbeeWeakLink:'Weak Zigbee link',zigbeePossibleInterference:'Nearby Zigbee network',hubZigbeeTraffic:'Zigbee traffic',missingSubscriptions:'Rule with no trigger',overdueSchedule:'Overdue rule schedule',missingDevices:'Missing device'};
 function relLabel(t){return REL_T[t]||t}
 // Hub Inspector targets per finding type (keys of REL_GO). Hub-page links come first in relLinks; unknown types get those only.
 const REL_GO={dev:['Devices','devices','devTbl',1],rcz:['Radio capture','radio-capture','','zigbee'],rcw:['Radio capture','radio-capture','','zwave'],rcm:['Radio capture','radio-capture','','matter'],nzb:['Zigbee network','network','nc-zigbee'],nzw:['Z-Wave mesh','network','zwMeshTbl',1],nmt:['Matter devices','network','matterDevTbl',1],nmd:['mDNS','network','mdnsTbl'],perf:['Performance','performance'],mem:['Resource history','health','memChart'],cc:['Cloud calls','performance','cloudCallsTbl'],app:['App runtime','performance','appStatsTbl',1]};
-const REL_TG={silentDevice:'dev,rc',lowBattery:'dev',offline:'dev',zigbeeWeakLink:'rcz,nzb',zigbeeInactive:'nzb',zigbeeRadioUnhealthy:'nzb',zwaveFailed:'nzw',zwaveWeakSignal:'nzw',zwaveRouteChanges:'nzw',zwaveRadioUnhealthy:'nzw',matterSubscription:'nmt,rcm',hubThread:'nmt,rcm',missingIp:'nmd',networkOffline:'nmd',hubLoad:'perf,mem',hubMemory:'perf,mem',hubCloud:'cc',missingSubscriptions:'app',overdueSchedule:'app'};
+const REL_TG={silentDevice:'dev,rc',lowBattery:'dev',offline:'dev',zigbeeWeakLink:'rcz,nzb',zigbeeInactive:'nzb',zigbeeRadioUnhealthy:'nzb',zigbeePossibleInterference:'nzb',hubZigbeeTraffic:'rcz,nzb',zwaveFailed:'nzw',zwaveWeakSignal:'nzw',zwaveRouteChanges:'nzw',zwaveRadioUnhealthy:'nzw',matterSubscription:'nmt,rcm',hubThread:'nmt,rcm',missingIp:'nmd',networkOffline:'nmd',hubLoad:'perf,mem',hubMemory:'perf,mem',hubCloud:'cc',missingSubscriptions:'app',overdueSchedule:'app'};
 // One finding -> its links: {label,href} for hub pages, {label,go:{tab,id,q,sub}} for Hub Inspector targets (q=1: filter fills with the name).
 function relLinks(f){const l=[];if(f.deviceId!=null)l.push({label:'Device page',href:'/device/edit/'+f.deviceId});
   if(f.appId!=null){const a=String(f.appId).replace(/^APP-/,'');l.push({label:'App page',href:'/installedapp/configure/'+a},{label:'App status',href:'/installedapp/status/'+a})}
@@ -1565,9 +1565,9 @@ function relLinks(f){const l=[];if(f.deviceId!=null)l.push({label:'Device page',
   return l}
 // Name to fill into a filter: the Devices row for a device id (generalFindings carry only a title), else the finding's own name.
 function relName(f,rows){const r=f.deviceId!=null&&(rows||[]).find(x=>x.id==f.deviceId);return r?(r.label||r.name||''):(f.name||'')}
-// Row title: app findings show the app name (hub title as tooltip); with obfuscation on a device finding shows the Devices-tab alias plus its key metric, never the hub's title.
+// Row title: app findings show the app name (hub title as tooltip; a missing-device finding adds its selections); with obfuscation on a device finding shows the Devices-tab alias plus its key metric, never the hub's title.
 function relTitle(f,rows){const nm=relName(f,rows);
-  if(f.appId!=null&&f.name)return{text:Obf.nm(f.name),tip:Obf.enabled||f.title===f.name?'':f.title};
+  if(f.appId!=null&&f.name)return{text:Obf.nm(f.name),meta:f.type==='missingDevices'?f.metric:'',tip:Obf.enabled||f.title===f.name?'':f.title};
   if(Obf.enabled&&f.deviceId!=null&&nm&&f.title!==f.name)return{text:Obf.nm(nm),meta:f.metric,tip:''};
   return{text:Obf.nm(f.title),tip:''}}
 function relSub(f){return f.hrs!=null?'last heard '+fago(Date.now()-f.hrs*3600000):f.sub}
@@ -1586,13 +1586,19 @@ async function relGo(g,f){
   const fi=g.q&&q?await wait('flt_'+g.id):null;
   if(fi){const dt=fi.closest('details');if(dt)dt.open=true;relFill(fi,Obf.nm(q))}
   const el=g.id&&await wait(g.id);if(el)el.scrollIntoView({block:'start'})}
+// Key metric of a finding. missingDevices lists every selection; its value is "<device name> (device #<id>) · <driver>",
+// and the device is deleted, so its name is in no Devices row for scrub() to find: alias it here, or drop it.
+function relMetric(f){const M=(Array.isArray(f.metrics)?f.metrics:[]).filter(x=>x);
+  if(f.findingType==='missingDevices')return M.map(x=>{const p=String(x.value??'').match(/^(.*) \(device #(\d+)\)/);
+    return (x.label?x.label+': ':'')+(p?Obf.nm(p[1])+' (#'+p[2]+')':Obf.enabled?'?':String(x.value??''))}).join('; ');
+  const m=M.find(x=>!/threshold/i.test(x.label));return m?m.label+': '+m.value:''}
 function relSummary(rel){
   if(!rel)return null;if(rel.unavailable)return{available:false};
   const L=x=>Array.isArray(x)?x:[],byType={};let critical=0,warning=0;
   const all=[...L(rel.findings),...L(rel.generalFindings),...L(rel.appFindings)].map(f=>{
-    const sev=f.severity==='critical'?'critical':'warning',t=f.findingType||'other',m=L(f.metrics).find(x=>x&&!/threshold/i.test(x.label));
+    const sev=f.severity==='critical'?'critical':'warning',t=f.findingType||'other';
     if(sev==='critical')critical++;else warning++;byType[t]=(byType[t]||0)+1;
-    return{severity:sev,type:t,title:f.title||f.deviceName||f.appName||relLabel(t),sub:f.subtitle||f.protocol||'',hrs:f.hoursSilent,metric:m?m.label+': '+m.value:'',deviceId:f.deviceId,appId:f.appId,name:f.deviceName||f.appName||'',proto:f.protocol||f.subtitle||''}});
+    return{severity:sev,type:t,title:f.title||f.deviceName||f.appName||relLabel(t),sub:f.subtitle||f.protocol||'',hrs:f.hoursSilent,metric:relMetric(f),deviceId:f.deviceId,appId:f.appId,name:f.deviceName||f.appName||'',proto:f.protocol||f.subtitle||''}});
   all.sort((a,b)=>(a.severity==='critical'?0:1)-(b.severity==='critical'?0:1));
   return{available:true,critical,warning,total:all.length,byType,top:all.slice(0,10),monitored:rel.monitoredDeviceCount,generatedAt:rel.generatedAtMs}}
 let relQ=[];   // Hub Inspector link targets of the rendered card, indexed by data-rg
@@ -1743,7 +1749,8 @@ function assembleForumData(r){
     storage: hlth.storage||null,
     radioStates: net.radioHealth&&net.radioHealth.supported?radioStates(net):null,
     networkData: { network: net.network||{}, zwave: zw, zigbee: zb, hubMesh: net.hubMesh||null, matter: net.matter||null,
-                   security: net.security||null, ntpServer: net.ntpServer },
+                   security: net.security||null, ntpServer: net.ntpServer, hubFirmware: net.hubFirmware||null,
+                   mdnsHubs: ((net.mdns&&net.mdns.endpoints)||[]).filter(e=>e&&e.hubUID) },
     zwaveMesh: (zw&&zw.mesh)||null,
     ghostNodes: (zw&&zw.ghostNodes)||[],
     zigbeeMesh: (zb&&zb.mesh) ? {...zb.mesh, neighbors: zb.mesh.neighborDetails||[], routesParsed: zb.mesh.routeDetails||[]} : null,
@@ -2044,17 +2051,18 @@ function forumMarkdownBody(d){
   // /api/network ships hubMesh.peers (reshaped: name/ip/offline/deviceCount/varCount); fall back to
   // the raw hubList shape for safety.
   if(hubMeshRaw&&(hubMeshRaw.peers||hubMeshRaw.hubList)){
-    const peers=hubMeshRaw.peers||hubMeshRaw.hubList||[];
+    const peers=hmPeerRows(hubMeshRaw.peers||hubMeshRaw.hubList||[],networkData.mdnsHubs,networkData.hubFirmware);
     if(peers.length){
       L('');L('### Hub Mesh');
-      L(showNet?'| Hub | IP | Status | Devices | Vars |':'| Hub | Status | Devices | Vars |');
-      L(showNet?'|---|---|---|---:|---:|':'|---|---|---:|---:|');
+      L(showNet?'| Hub | IP | Status | Model | Firmware | Hub Mesh there | Devices | Vars |':'| Hub | Status | Model | Firmware | Hub Mesh there | Devices | Vars |');
+      L(showNet?'|---|---|---|---|---|---|---:|---:|':'|---|---|---|---|---|---:|---:|');
       peers.forEach(hub=>{
         const status=hub.offline?'Offline':'Online';
         const ip=hub.ip||hub.ipAddress||'';
         const devs=hub.deviceCount!=null?hub.deviceCount:(hub.deviceIds?hub.deviceIds.length:0);
         const vars=hub.varCount!=null?hub.varCount:(hub.hubVarNames?hub.hubVarNames.length:0);
-        L(showNet?`| ${Obf.nm(hub.name)} | ${ip} | ${status} | ${devs} | ${vars} |`:`| ${Obf.nm(hub.name)} | ${status} | ${devs} | ${vars} |`);
+        const hw=hub.model||'-',fw=hub.firmware||'-',mesh=hub.meshOn==null?'-':hub.meshOn?'On':'Off';
+        L(showNet?`| ${Obf.nm(hub.name)} | ${ip} | ${status} | ${hw} | ${fw} | ${mesh} | ${devs} | ${vars} |`:`| ${Obf.nm(hub.name)} | ${status} | ${hw} | ${fw} | ${mesh} | ${devs} | ${vars} |`);
       });
     }
   }
@@ -3185,6 +3193,12 @@ async function rCode(){const P='p-code';loading(P);try{
 }catch(e){err(P,e,rCode)}}
 
 // ===== TAB: NETWORK =====
+// Hub Mesh peers joined to their own mDNS record (2.5.3+, hubUID = hubId): model, firmware, and whether
+// Hub Mesh is on at that hub. fwDiffers compares with this hub's firmware; null when either is unknown.
+function hmPeerRows(peers,endpoints,ownFw){const byId={};(endpoints||[]).forEach(e=>{if(e&&e.hubUID)byId[e.hubUID]=e});
+  return (peers||[]).map(p=>{const e=byId[p.hubId]||{};
+    return Object.assign({},p,{model:e.hubModel||null,firmware:e.firmware||null,meshOn:e.hubMeshEnabled??null,meshProtocol:e.hubMeshProtocol||null,
+      fwDiffers:e.firmware&&ownFw?e.firmware!==ownFw:null})})}
 async function rNetwork(){const P='p-network';loading(P);try{
   const d=await api('network');let o='';
   zbMeshDetails(d.zigbee);zwMeshStats(d.zwave);
@@ -3431,13 +3445,17 @@ async function rNetwork(){const P='p-network';loading(P);try{
   if(ZWT)zwTopoBind(ZWT);
   // Hub Mesh peer table
   if(d.hubMesh&&d.hubMesh.peers&&d.hubMesh.peers.length){
+    const hmRows=hmPeerRows(d.hubMesh.peers,d.mdns&&d.mdns.endpoints,d.hubFirmware);
     tbl('hmPeerTbl',[
       {l:'Name', f:'name', r:r=>r.ip?'<a href="http://'+h(r.ip)+'/" target="_blank" rel="noopener">'+h(r.name||r.ip)+'</a>':h(r.name||'-')},
       {l:'IP', f:'ip', r:r=>r.ip?'<span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px">'+h(r.ip)+'</span>':'-'},
       {l:'Status', f:'offline', r:r=>r.offline?'<span class="badge b-crit">Offline</span>':'<span class="badge b-ok">Online</span>'},
+      {l:'Model', f:'model', r:r=>h(r.model||'-')},
+      {l:'Firmware', f:'firmware', r:r=>r.firmware?h(r.firmware)+(r.fwDiffers?' <span class="muted" title="This hub runs '+h(d.hubFirmware)+'">(differs)</span>':''):'-'},
+      {l:'Hub Mesh There', f:'meshOn', r:r=>r.meshOn==null?'-':(r.meshOn?'<span class="badge b-ok">On</span>':'<span class="badge b-warn" title="That hub advertises Hub Mesh as off">Off</span>')+(r.meshProtocol?' <span class="muted">v'+h(r.meshProtocol)+'</span>':'')},
       {l:'Shared Devices', f:'deviceCount', t:'n', r:r=>r.deviceCount!=null?r.deviceCount:0},
       {l:'Shared Variables', f:'varCount', t:'n', r:r=>r.varCount!=null?r.varCount:0}
-    ], d.hubMesh.peers, {sc:0, sd:'asc', collapse:1, collapseLabel:'Linked Hubs'});
+    ], hmRows, {sc:0, sd:'asc', collapse:1, collapseLabel:'Linked Hubs'});
   }
   // Hub Mesh shared/linked resources — one unified table for devices + variables, with Direction
   // and Peer columns to disambiguate flow. Peer name resolves via hubId for linked devices and
@@ -3502,7 +3520,7 @@ async function rNetwork(){const P='p-network';loading(P);try{
       {l:'Port',f:'port',t:'n',r:r=>r.port!=null?r.port:'-'},
       {l:'MAC',f:'mac',r:r=>h(r.mac||'-')},
       {l:'Server',f:'server',r:r=>h((r.server||'').replace(/\.local\.$/,'')||'-')},
-      {l:'Model',f:'model',r:r=>h(r.model||r.manufacturer||'-')},
+      {l:'Model',f:'model',r:r=>h(r.model||r.hubModel||r.manufacturer||'-')+(r.firmware?' <span class="muted">'+h(r.firmware)+'</span>':'')},
       {l:'Last Updated',f:'lastUpdated',r:r=>h(r.lastUpdated||'-')}
     ],d.mdns.endpoints,{sc:0,sd:'asc',filter:true,collapse:1,collapseLabel:'mDNS Endpoints'});
   }

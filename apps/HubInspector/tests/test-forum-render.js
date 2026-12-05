@@ -22,7 +22,7 @@ function extractFn(name) {
   return src.slice(s, i);
 }
 const HELPERS = ['makeObf', 'assembleForumData', 'buildForumMarkdown', 'forumMarkdownBody', 'composeAlerts', 'flattenRadioDevices',
-  'fmem', 'ftemp', 'tScale', 'tSym', 'c2u', 'splitGhostNodes', 'zbWeakNeighbors', 'zbStaleNeighbors', 'zbMeshDetails', 'zwPerRate', 'zwPerTxt', 'zwProblemNodes', 'zwMeshStats', 'noTags', 'isNewer', 'relSummary', 'relLabel', 'radioStates', 'isPrivateIpv4'];
+  'fmem', 'ftemp', 'tScale', 'tSym', 'c2u', 'splitGhostNodes', 'zbWeakNeighbors', 'zbStaleNeighbors', 'zbMeshDetails', 'zwPerRate', 'zwPerTxt', 'zwProblemNodes', 'zwMeshStats', 'noTags', 'isNewer', 'relMetric', 'relSummary', 'relLabel', 'hmPeerRows', 'radioStates', 'isPrivateIpv4'];
 const CD = (src.match(/const CD=\{[^;]*\};/) || [])[0];
 assert(CD, 'CD const not found');
 const THRESHOLDS = (src.match(/const ZWAVE_PER_CRIT=[^;]+;/) || [])[0];
@@ -78,7 +78,9 @@ const r = {
       enabled: true, healthy: true, networkState: 'ONLINE', channel: 11, powerLevel: 8, deviceCount: 111,
       mesh: { neighbors: 16, avgLqi: 251, minLqi: 239, maxLqi: 255, neighborDetails: [{ shortId: 'A1', lqi: 251, age: 1 }] }
     },
-    hubMesh: { enabled: true, peers: [{ name: 'Hub B', ip: '192.0.2.30', offline: false, deviceCount: 5, varCount: 1 }] },
+    hubMesh: { enabled: true, peers: [{ name: 'Hub B', hubId: 'uid-b', ip: '192.0.2.30', offline: false, deviceCount: 5, varCount: 1 }] },
+    hubFirmware: '2.5.3.144',
+    mdns: { endpoints: [{ serviceType: '_hubitat._tcp.local.', hubUID: 'uid-b', hubModel: 'C-7', firmware: '2.5.3.136', hubMeshEnabled: true, hubMeshProtocol: '1.0' }] },
     matter: { enabled: true, installed: true, devices: [{}, {}, {}, {}, {}], networkState: 'Online', fabricId: '12FC7CD609B9D214' }
   },
   health: {
@@ -148,7 +150,7 @@ has('### Matter');
 if (!md.includes('12FC7CD609B9D214')) { pass++; console.log('  ok   Matter fabric left out by default'); } else { fail++; console.log('  FAIL Matter fabric printed by default'); }
 // Hub Mesh — the bug the baseline caught (reshaped peers vs raw hubList)
 has('### Hub Mesh');
-has('| Hub B | Online | 5 | 1 |', 'hub mesh peer row, no IP column by default');
+has('| Hub B | Online | C-7 | 2.5.3.136 | On | 5 | 1 |', 'hub mesh peer row with model, firmware and mesh state from mDNS; no IP column by default');
 // Performance
 has('### Performance');
 has('**Device Runtime:** 4h 40m 56s (5.1% busy)');
@@ -344,7 +346,7 @@ has2('### Matter', 'Matter still renders');
     && off.includes('| Local Hostname Redirect | Off |') && off.includes('| Hubitat Cloud | Enabled |') && off.includes('| NTP Server | set (hidden) |'), 'access settings as counts and states');
   check(!/192\.168\.2\.5|192\.168\.1\.0\/24/.test(on), 'opt-in still never prints Limited Access entries');
   check(on.includes('| IP Address | 192.168.1.20 |') && on.includes('| WiFi SSID  | HomeNet |') && on.includes('| NTP Server | time.example.org |')
-    && on.includes('**Fabric:** 12FC7CD609B9D214') && on.includes('| Hub B | 192.0.2.30 | Online | 5 | 1 |') && on.includes('Device at 192.168.1.44'), 'opt-in: addresses and names shown');
+    && on.includes('**Fabric:** 12FC7CD609B9D214') && on.includes('| Hub B | 192.0.2.30 | Online | C-7 | 2.5.3.136 | On | 5 | 1 |') && on.includes('Device at 192.168.1.44'), 'opt-in: addresses and names shown');
 }
 
 console.log(`\n${pass}/${pass + fail} passed${fail ? `, ${fail} failed` : ''}`);
