@@ -92,8 +92,6 @@ Keys: `/` goes to the search box, `j` and `k` move to the next and previous even
 |---|---|
 | `HubEventArchive.groovy` | The app |
 | `hubeventarchive-ui.html` | The page, served by the app from File Manager |
-| `tests/test-masking.groovy` | Masking and exclude-list tests, run off the hub |
-| `tests/test-ui-logic.js` | Tests of the page's query parsing, severity, CSV cells and filter picks, run with Node |
 
 In File Manager the events are in files named `hubeventarchive-<token>-hub-<n>.jsonl` and `hubeventarchive-<token>-location-<n>.jsonl`, one event per line.
 
