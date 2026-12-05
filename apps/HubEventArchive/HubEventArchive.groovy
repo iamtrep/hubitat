@@ -90,6 +90,10 @@ Map mainPage() {
             if (oauth) {
                 paragraph rawHtml: true, "<a class='p-button bg-hubitat-primary-green no-underline' style='color:#10202a !important;font-weight:600' target='_blank' " +
                     "href='${getFullLocalApiServerUrl()}/ui?access_token=${state.accessToken}'>Open the event archive</a>"
+                if (settings.allowCloud) {
+                    paragraph rawHtml: true, "<a target='_blank' href='${getFullApiServerUrl()}/ui?access_token=${state.accessToken}'>" +
+                        "Open it through the Hubitat cloud</a> <small>(works away from home; keep this link private)</small>"
+                }
             } else {
                 paragraph rawHtml: true, "<div class='p-message p-message-warn p-2'>The archive page needs OAuth, and it could not be turned on. " +
                     "In Apps Code, open Hub & Location Event Archive, click OAuth, then Enable OAuth in App, then Update. Events are still being kept.</div>"
@@ -118,6 +122,11 @@ Map mainPage() {
             paragraph "Passwords, tokens and keys are always masked before an event is stored. A secret in a plain value under a harmless name can't be recognized, so add that event to Events to skip."
             input name: "hidePrivate", type: "bool", title: "Also hide names and addresses in events stored from now on", defaultValue: false
             paragraph "<small>Replaces device, app, room and hub names with aliases, and masks IP and MAC addresses, emails, phone numbers, coordinates and serial numbers.</small>"
+        }
+        section("Access from away", hideable: true, hidden: !settings.allowCloud) {
+            input name: "allowCloud", type: "bool", title: "Allow opening the archive through the Hubitat cloud", defaultValue: false
+            paragraph "<small>Off, the app refuses every request that comes through the cloud, so the access token works only on your network. " +
+                "On, anyone with the cloud link, which holds the token, can read the stored events from anywhere.</small>"
         }
         section("Maintenance and logging", hideable: true, hidden: true) {
             input name: "btnPoll", type: "button", title: "Read the hub's lists now", width: 4
@@ -673,7 +682,15 @@ private boolean deleteQuietly(String name) {
 
 // ── Page and data ─────────────────────────────────────────────────────
 
+// The cloud relay serves every app endpoint; requests through it are refused unless the setting allows them.
+private Map cloudRefused() {
+    if ((request?.requestSource as String) != "cloud" || settings.allowCloud) return null
+    return render(status: 403, contentType: "text/plain", data: "Access through the Hubitat cloud is off in the app's settings.")
+}
+
 Map serveUI() {
+    Map refused = cloudRefused()
+    if (refused) return refused
     String html = null
     try {
         html = readFile(UI_FILE)
@@ -687,7 +704,8 @@ Map serveUI() {
             "<code>${UI_FILE}</code> to the hub's File Manager and check the hub logs.</body></html>")
     }
     if (!html.contains("const CODE_VERSION = '${CODE_VERSION}'")) syncUI()
-    return render(status: 200, contentType: "text/html",
+    // gzip: the cloud relay carries at most about 128 KB, and a browser asks for gzip.
+    return render(status: 200, contentType: "text/html", gzipContent: true,
         data: html.replace('${access_token}', state.accessToken as String).replace('${ui_theme}', hubTheme()))
 }
 
@@ -732,6 +750,8 @@ void syncUICallback(resp, data) {
 }
 
 Map apiIndex() {
+    Map refused = cloudRefused()
+    if (refused) return refused
     int cap = rowsCap()
     Map streams = ((state.streams ?: [:]) as Map).collectEntries { String s, Map st ->
         List<Map> files = (st.files ?: []) as List<Map>
@@ -745,6 +765,8 @@ Map apiIndex() {
 }
 
 Map apiFile() {
+    Map refused = cloudRefused()
+    if (refused) return refused
     String s = params.stream as String
     Map st = LIST_PATHS.containsKey(s) ? ((state.streams as Map)[s] as Map) : null
     Integer n = (params.n as String)?.isInteger() ? (params.n as Integer) : null
@@ -753,7 +775,7 @@ Map apiFile() {
         return render(status: 404, contentType: "application/json", data: JsonOutput.toJson([error: "no such file"]))
     }
     try {
-        return render(status: 200, contentType: "text/plain; charset=utf-8", data: readFile(fileName(s, n)) ?: "")
+        return render(status: 200, contentType: "text/plain; charset=utf-8", gzipContent: true, data: readFile(fileName(s, n)) ?: "")
     } catch (Exception e) {
         logWarn "Could not read ${s} file ${n}: ${maskSecrets(e.message)}"
         return render(status: 500, contentType: "application/json", data: JsonOutput.toJson([error: "could not read the file"]))
@@ -762,11 +784,13 @@ Map apiFile() {
 
 // Rows waiting for the next write, so the page shows what happened a minute ago.
 Map apiTail() {
+    Map refused = cloudRefused()
+    if (refused) return refused
     return jsonOk(LIST_PATHS.keySet().collectEntries { String s -> [(s): new ArrayList(queue(s))] })
 }
 
 private Map jsonOk(Object body) {
-    return render(status: 200, contentType: "application/json", data: JsonOutput.toJson(body))
+    return render(status: 200, contentType: "application/json", gzipContent: true, data: JsonOutput.toJson(body))
 }
 
 // Turns OAuth on for this app type through the hub's loopback API, which needs no login.

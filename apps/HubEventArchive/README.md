@@ -32,6 +32,7 @@ The app turns OAuth on for itself and creates an access token: read [Access](#ac
 | Delete the stored events when this app is removed | off | |
 | Events to skip | _(blank)_ | Event names, one per line or separated by commas. End a name with `*` to match its start, as in `variable:hydro_*` |
 | Also hide names and addresses | off | Applies to events stored from then on: device, app, room and hub names become aliases, and IP and MAC addresses, emails, phone numbers, coordinates and serial numbers are masked |
+| Allow opening the archive through the Hubitat cloud | off | Under **Access from away**. See [Access](#access) |
 | Enable info logging / debug logging | on / off | |
 
 ### Why several files
@@ -116,9 +117,11 @@ The hub's local backups hold its database, not File Manager files, so they don't
 
 ## Access
 
-> **OAuth and the access token.** On install, the app turns OAuth on in its own **Apps Code** entry, as you would by hand with **OAuth → Enable**, and creates an access token for itself. That token is the only key to the stored events: hub security does not apply to it. Anyone who has it can read them on your network, through the **Open the event archive** link, and also through Hubitat's cloud (`cloud.hubitat.com`) with your hub's ID and the app's ID. Treat the link as a password: don't post it or a screenshot of the address bar.
+> **OAuth and the access token.** On install, the app turns OAuth on in its own **Apps Code** entry, as you would by hand with **OAuth → Enable**, and creates an access token for itself. That token is the only key to the stored events: hub security does not apply to it. Anyone on your network who has it can read them, through the **Open the event archive** link. Treat the link as a password: don't post it or a screenshot of the address bar.
 
-The **Open the event archive** link carries the app's access token. Share it only as you would a Maker API link. The page is built for use on the hub's network. Through the cloud, the index and small files load, but a stored file over about 128 KB fails (the cloud relay's response limit), so a full store doesn't. The random token in the file names keeps them from being guessed: File Manager serves a file by its name without a login, even with hub security on. Removing the app removes its endpoints; the files stay unless **Delete the stored events when this app is removed** is on.
+The link works on the hub's network. Hubitat's cloud (`cloud.hubitat.com`) relays requests to every app's endpoints, so the app refuses every request that comes that way unless **Allow opening the archive through the Hubitat cloud** is on. Turned on, the app's page shows a second link, **Open it through the Hubitat cloud**, which works from anywhere and also carries the token: anyone who has that link can read the stored events. Through the cloud the app's responses are compressed, since the relay carries at most about 128 KB each; a file of the default 2,000 events travels as about 30 KB. Files of more than about 5,000 events may not fit.
+
+Share either link only as you would a Maker API link. The random token in the file names keeps them from being guessed: File Manager serves a file by its name without a login, even with hub security on. Removing the app removes its endpoints; the files stay unless **Delete the stored events when this app is removed** is on.
 
 ## Endpoints (OAuth)
 
