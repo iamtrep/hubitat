@@ -26,12 +26,12 @@ SPDX-License-Identifier: MIT
 :root{
   --ground:#e9eef0;--panel:#f7f9f9;--line:#ccd6da;--ink:#16252c;--ink2:#46585f;--ink3:#566870;
   --signal:#0c6a78;--signal-soft:#c7e3e6;--bar:#5f8f99;--mark:#ffe08a;--mark-ink:#16252c;
-  --critical:#b3261e;--warning:#8f5a00;--notice:#2a5db0;--critical-soft:#f9dedc;--warning-soft:#fbe9c6;--notice-soft:#dbe6f8;--good-soft:#d6ecd9;
+  --before:rgba(22,37,44,.05);--critical:#b3261e;--warning:#8f5a00;--notice:#2a5db0;--critical-soft:#f9dedc;--warning-soft:#fbe9c6;--notice-soft:#dbe6f8;--good-soft:#d6ecd9;
 }
 [data-theme=dark]{
   --ground:#10181c;--panel:#182227;--line:#2d3b42;--ink:#e6edef;--ink2:#aebcc2;--ink3:#8c9ca3;
   --signal:#62c3d0;--signal-soft:#1d4149;--bar:#5d99a5;--mark:#7a5c00;--mark-ink:#fff4cf;
-  --critical:#ffb4ab;--warning:#f0c060;--notice:#a9c6f7;--critical-soft:#4f2320;--warning-soft:#46360f;--notice-soft:#223553;--good-soft:#1f3a26;
+  --before:rgba(230,237,239,.05);--critical:#ffb4ab;--warning:#f0c060;--notice:#a9c6f7;--critical-soft:#4f2320;--warning-soft:#46360f;--notice-soft:#223553;--good-soft:#1f3a26;
 }
 html{color-scheme:light}
 [data-theme=dark]{color-scheme:dark}
@@ -175,6 +175,8 @@ mark{background:var(--mark);color:var(--mark-ink);border-radius:2px}
   <p>The page shows everything saved up to the moment it opened. Reload it to see newer events. The bars at the top count
   events over time; circles under them mark critical events such as low memory, and squares mark warnings such as a
   manual reboot. In the list, critical, warning and notice events are labelled and coloured.</p>
+  <p>A dashed line marks when this app started recording. The shaded part before it holds only what the hub's own
+  lists still kept then, the last few events of each name, so days there can be sparse or empty.</p>
 
   <h3>Search</h3>
   <ul>
@@ -225,7 +227,7 @@ mark{background:var(--mark);color:var(--mark-ink);border-radius:2px}
   <a href="https://github.com/iamtrep/hubitat/blob/main/apps/HubEventArchive/README.md" target="_blank" rel="noopener">README</a>.</p>
 </dialog>
 <script>
-const CODE_VERSION = '0.1.2';
+const CODE_VERSION = '0.1.3';
 const ACCESS_TOKEN = '${access_token}';
 const BASE_URL = location.pathname.replace(/\/[^/]*$/, '');
 const ROW_H = 32;
@@ -653,6 +655,22 @@ function renderChart() {
   }
   const max = Math.max(1, ...b), plot = H - PAD;
   geo = {t0, span, n, W, bw, b};
+  // Before recording began, the store holds only the last few events of each name that the hub still
+  // listed then: shade that part so a sparse stretch reads as history, not as a fault.
+  const since = S.index?.recordingSince;
+  if (since != null && since > t0) {
+    const x = Math.min(W, (since - t0) / span * W);
+    c.append(svg('rect', {x: 0, y: 0, width: x, height: plot, fill: 'var(--before)'}));
+    if (since <= t1) {
+      c.append(svg('line', {x1: x, x2: x, y1: 0, y2: plot, stroke: 'var(--ink3)', 'stroke-dasharray': '3 3'}));
+      const label = svg('text', {x: x + 4, y: 10, fill: 'var(--ink3)', 'font-size': 11});
+      label.textContent = 'Recording since ' + fmtD.format(since);
+      // Keep the label inside the strip: near the right edge it goes on the left of the line.
+      if (x > W - 150) { label.setAttribute('x', x - 4); label.setAttribute('text-anchor', 'end'); }
+      c.append(label);
+    }
+  }
+  geo.since = since;
   const base = svg('line', {x1: 0, x2: W, y1: plot + .5, y2: plot + .5, stroke: 'var(--line)'});
   c.append(base);
   b.forEach((v, k) => {
@@ -711,7 +729,9 @@ function zoomOut() {
     tip.style.display = 'block';
     tip.style.left = (p.x + 18) + 'px';
     tip.style.top = '40px';
-    tip.textContent = fmtDT.format(geo.t0 + k / geo.n * geo.span) + ': ' + geo.b[k].toLocaleString() + ' events';
+    const at = geo.t0 + k / geo.n * geo.span;
+    tip.textContent = fmtDT.format(at) + ': ' + geo.b[k].toLocaleString() + ' events' +
+      (geo.since != null && at + geo.span / geo.n <= geo.since ? ' (before recording began: only the last events the hub still held)' : '');
   });
   c.addEventListener('pointerleave', () => { tip.style.display = 'none'; });
   c.addEventListener('pointerup', e => {

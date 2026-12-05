@@ -21,7 +21,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.regex.Matcher
 import java.util.regex.Pattern
 
-@Field static final String CODE_VERSION = "0.1.2"
+@Field static final String CODE_VERSION = "0.1.3"
 @Field static final String BASE_URL = "http://127.0.0.1:8080"
 @Field static final String UI_FILE = "hubeventarchive-ui.html"
 @Field static final String UI_URL = "https://raw.githubusercontent.com/iamtrep/hubitat/refs/heads/main/apps/HubEventArchive/hubeventarchive-ui.html"
@@ -142,6 +142,8 @@ String statusHtml() {
     }
     String html = "<table style='border-collapse:collapse;margin-top:8px'><tr><th ${head}></th><th ${head}>Stored</th>" +
         "<th ${head}>Going back to</th><th ${head}>Last checked</th></tr>${rows.join('')}</table>"
+    if (state.recordingSince != null) html += "<div class='mt-2'>Recording every event since ${shownTime(state.recordingSince as long)}. " +
+        "Earlier events are only those the hub still held then.</div>"
     if (state.lastPollError) html += warning("The last check of the hub's lists failed: ${escapeHtml(state.lastPollError as String)}")
     if (state.droppedRows) html += warning("${state.droppedRows} events were lost because they could not be saved.")
     if (settings.excludeNames) {
@@ -336,6 +338,7 @@ void uninstalled() {
 
 void initialize() {
     checkVersion(false)
+    if (state.recordingFrom == null) recordingStart()
     if (!state.fileToken) state.fileToken = UUID.randomUUID().toString().replace("-", "")
     if (!state.aliasSalt) state.aliasSalt = UUID.randomUUID().toString()
     if (state.streams == null) state.streams = LIST_PATHS.collectEntries { k, v -> [(k): [files: [], next: 1]] }
@@ -352,6 +355,32 @@ void initialize() {
         runIn(2, "seedNames")
         schedule("${r.nextInt(60)} ${r.nextInt(60)} 4 * * ?", "dailySeedNames")
     }
+}
+
+// When this install started recording. Earlier events in the store are only those the hub's lists
+// still held at the first read, the last few of each name. A new install starts now; one from before
+// 0.1.3 has no record, so it takes its app type's creation time, which the hub keeps. That is read
+// asynchronously: the endpoint renders this app's page, which a single-threaded app can't do while
+// it is still in initialize().
+void recordingStart() {
+    if (!((state.streams ?: [:]) as Map).values().any { ((it as Map).files ?: []) }) {
+        state.recordingSince = now()
+        state.recordingFrom = "install"
+        return
+    }
+    asynchttpGet("recordingStartCallback", [uri: BASE_URL, path: "/installedapp/configure/json/${app.id}", timeout: 30])
+}
+
+void recordingStartCallback(resp, Map data) {
+    Long t = null
+    try {
+        String c = resp.status == 200 ? (resp.json as Map)?.app?.appType?.createTime as String : null
+        if (c) t = Date.parse("yyyy-MM-dd'T'HH:mm:ssZ", c).time
+    } catch (Exception e) {
+        logDebug "Could not read the app type's creation time: ${e.message}"
+    }
+    state.recordingSince = t ?: now()
+    state.recordingFrom = t ? "appType" : "upgrade"
 }
 
 void checkVersion(boolean reinit = true) {
@@ -712,7 +741,7 @@ Map apiIndex() {
     }
     return jsonOk([version: CODE_VERSION, hubName: location.name, timeZone: location.timeZone?.ID, key: state.fileToken,
                    streams: streams, droppedRows: state.droppedRows ?: 0,
-                   lastPoll: state.lastPoll, lastPollError: state.lastPollError])
+                   lastPoll: state.lastPoll, lastPollError: state.lastPollError, recordingSince: state.recordingSince])
 }
 
 Map apiFile() {

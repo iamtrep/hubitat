@@ -19,7 +19,7 @@ Events wait in memory and are written every 5 minutes, or as soon as 100 are wai
 2. In **Apps**, choose **Add user app** and pick **Hub & Location Event Archive**, then press **Done**.
 3. Open the app and click **Open the event archive**.
 
-The app turns OAuth on for itself; if it can't, its page says how to do it by hand, and events are still kept. The page (`hubeventarchive-ui.html`) is downloaded from GitHub into File Manager on first use and again when its version differs from the app's. The app installs once per hub.
+The app turns OAuth on for itself and creates an access token: read [Access](#access) before you install it. If it can't turn OAuth on, its page says how to do it by hand, and events are still kept. The page (`hubeventarchive-ui.html`) is downloaded from GitHub into File Manager on first use and again when its version differs from the app's. The app installs once per hub.
 
 ## Settings
 
@@ -46,7 +46,7 @@ More events per file means fewer files, slower saves, and larger steps when the 
 
 Passwords, tokens and keys are always masked before an event is stored. A secret in a plain value under a harmless name can't be recognized: add that event to **Events to skip**.
 
-The app's page shows how many events each list holds, how far back they go, when the hub's lists were last read, and how many events the settings keep. With **Events to skip** set, it also counts the events left out, in all and per name under **Events to skip**; a name removed from the list loses its count.
+The app's page shows how many events each list holds, how far back they go, when the hub's lists were last read, and how many events the settings keep. It also says since when the app has been recording every event. With **Events to skip** set, it also counts the events left out, in all and per name under **Events to skip**; a name removed from the list loses its count.
 
 A second table, headed with a link to File Manager, shows how many files each list has against its limit and their size, and every File Manager file on the hub with the space left. It warns when:
 
@@ -58,12 +58,15 @@ A second table, headed with a link to File Manager, shows how many files each li
 
 ## The page
 
-The page shows the events stored up to the moment it opened; reload it for newer ones. It follows the hub's light or dark theme.
+The page shows the events stored up to the moment it opened; reload it for newer ones. It follows the hub's light or dark theme. The screenshots here use made-up events.
+
+![Every stored event: bars over time, the shaded part before recording began, marks for critical events and warnings](images/overview.png)
 
 | Element | What it shows |
 |---|---|
 | Title line | The hub's name, how many events are shown, and how far back they go |
 | Bars | How many events fall in each slice of time, under the current filters. Bar height grows with the square root of the count, so a burst doesn't flatten the rest; hover a bar for its exact count. Click a bar to show its whole day, or drag across the bars to zoom in on a period; the bars then cover only that range |
+| Dashed line, shaded part | When the app started recording. Before it, the store holds only what the hub's lists still kept at the first read: the last few events of each name (the hub's maximum event count, 11 on the hubs tested). Daily events such as sunrise reach back that many days, rare ones further, so days there can be sparse or empty |
 | Red circle under a bar | That slice holds a critical event |
 | Amber square under a bar | That slice holds a warning, and no critical event |
 | Search box | Words match names, values and descriptions, in any case, and every word must match. `-word` leaves events out, `"two words"` matches a phrase, **Regex** treats the search as a regular expression |
@@ -86,6 +89,18 @@ Labels and colours in the list, and the marks under the bars:
 
 Keys: `/` goes to the search box, `j` and `k` move to the next and previous event, `[` and `]` show the previous and next day, `Esc` closes a menu or the details. The address holds the filters, so a bookmark brings a view back.
 
+Click a bar to show its whole day; ◀ ▶ step from day to day:
+
+![One day, with the previous and next day buttons](images/day.png)
+
+Drag across the bars to zoom in further. Here, two hours of a night when the hub's load went severe, the Zigbee radio went off and the hub was rebooted:
+
+![A two-hour zoom with critical, warning and notice events labelled](images/zoom.png)
+
+Click a row for all its fields and the events just before and after it:
+
+![The details of one event](images/details.png)
+
 ## Files
 
 | File | What it is |
@@ -101,7 +116,9 @@ The hub's local backups hold its database, not File Manager files, so they don't
 
 ## Access
 
-The **Open the event archive** link carries the app's access token. Anyone on the hub's network who has that link can read the stored events, so share it as you would a Maker API link. The random token in the file names keeps them from being guessed: File Manager serves a file by its name without a login, even with hub security on. Removing the app removes its endpoints; the files stay unless **Delete the stored events when this app is removed** is on.
+> **OAuth and the access token.** On install, the app turns OAuth on in its own **Apps Code** entry, as you would by hand with **OAuth → Enable**, and creates an access token for itself. That token is the only key to the stored events: hub security does not apply to it. Anyone who has it can read them on your network, through the **Open the event archive** link, and also through Hubitat's cloud (`cloud.hubitat.com`) with your hub's ID and the app's ID. Treat the link as a password: don't post it or a screenshot of the address bar.
+
+The **Open the event archive** link carries the app's access token. Share it only as you would a Maker API link. The page is built for use on the hub's network. Through the cloud, the index and small files load, but a stored file over about 128 KB fails (the cloud relay's response limit), so a full store doesn't. The random token in the file names keeps them from being guessed: File Manager serves a file by its name without a login, even with hub security on. Removing the app removes its endpoints; the files stay unless **Delete the stored events when this app is removed** is on.
 
 ## Endpoints (OAuth)
 
