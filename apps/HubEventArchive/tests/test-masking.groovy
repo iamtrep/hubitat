@@ -1,13 +1,13 @@
 // Copyright (c) 2026 PJ
 // SPDX-License-Identifier: MIT
-// Mode 4 extraction test for EventHistory.groovy: its masking block must equal Log Monitor's, whose
+// Mode 4 extraction test for HubEventArchive.groovy: its masking block must equal Log Monitor's, whose
 // tests cover it, and the event-specific rules are tested here.
-// Run: groovy apps/EventHistory/tests/test-masking.groovy      (no hub; ~2 s)
+// Run: groovy apps/HubEventArchive/tests/test-masking.groovy      (no hub; ~2 s)
 import groovy.transform.Field
 @Field int pass = 0
 @Field int fail = 0
 File here = new File(getClass().protectionDomain.codeSource.location.path).parentFile
-String src = new File(here, '../EventHistory.groovy').text
+String src = new File(here, '../HubEventArchive.groovy').text
 String other = new File(here, '../../LogMonitor/LogMonitor.groovy').text
 
 String block(String s) {
@@ -110,12 +110,12 @@ t('sizes read like File Manager') {
 }
 t('file check: missing files and another install\'s files') {
     String tok = 'a2f0'
-    List<String> present = ['eventhistory-a2f0-hub-000008.jsonl', 'eventhistory-ui.html',
-                            'eventhistory-b7c1-location-000001.jsonl', 'eventhistory-a2f0-location-000001.jsonl', 'other.txt']
-    List<String> expected = ['eventhistory-a2f0-hub-000004.jsonl', 'eventhistory-a2f0-hub-000008.jsonl', 'eventhistory-a2f0-location-000001.jsonl']
+    List<String> present = ['hubeventarchive-a2f0-hub-000008.jsonl', 'hubeventarchive-ui.html',
+                            'hubeventarchive-b7c1-location-000001.jsonl', 'hubeventarchive-a2f0-location-000001.jsonl', 'other.txt']
+    List<String> expected = ['hubeventarchive-a2f0-hub-000004.jsonl', 'hubeventarchive-a2f0-hub-000008.jsonl', 'hubeventarchive-a2f0-location-000001.jsonl']
     Map r = M.fileCheck(present, expected, tok)
-    assert r.missing == ['eventhistory-a2f0-hub-000004.jsonl']
-    assert r.stray == ['eventhistory-b7c1-location-000001.jsonl']
+    assert r.missing == ['hubeventarchive-a2f0-hub-000004.jsonl']
+    assert r.stray == ['hubeventarchive-b7c1-location-000001.jsonl']
     assert M.fileCheck([], [], tok) == [missing: [], stray: []]
 }
 

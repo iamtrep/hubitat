@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /*
- Event History
+ Hub & Location Event Archive
 
  Keeps the hub's hub and location events past the limits of its own lists, in capped File Manager
  files. A location wildcard subscription catches each event as it happens; an hourly read of both
@@ -23,8 +23,8 @@ import java.util.regex.Pattern
 
 @Field static final String CODE_VERSION = "0.1.2"
 @Field static final String BASE_URL = "http://127.0.0.1:8080"
-@Field static final String UI_FILE = "eventhistory-ui.html"
-@Field static final String UI_URL = "https://raw.githubusercontent.com/iamtrep/hubitat/refs/heads/main/apps/EventHistory/eventhistory-ui.html"
+@Field static final String UI_FILE = "hubeventarchive-ui.html"
+@Field static final String UI_URL = "https://raw.githubusercontent.com/iamtrep/hubitat/refs/heads/main/apps/HubEventArchive/hubeventarchive-ui.html"
 @Field static final Map<String, String> LIST_PATHS = [hub: "/hub/eventsJson", location: "/logs/eventsJson"]
 @Field static final int DEFAULT_ROWS_PER_FILE = 2000
 @Field static final Map<String, Integer> DEFAULT_KEEP_FILES = [hub: 5, location: 25]
@@ -57,7 +57,7 @@ import java.util.regex.Pattern
 @Field static final long LOW_SPACE_BYTES = 50000000L
 
 definition(
-    name: "Event History",
+    name: "Hub & Location Event Archive",
     namespace: "iamtrep",
     author: "pj",
     description: "Keeps hub and location events past the hub's own limits, in capped File Manager files",
@@ -65,8 +65,8 @@ definition(
     category: "Utility",
     iconUrl: "",
     iconX2Url: "",
-    importUrl: "https://raw.githubusercontent.com/iamtrep/hubitat/refs/heads/main/apps/EventHistory/EventHistory.groovy",
-    documentationLink: "https://github.com/iamtrep/hubitat/tree/main/apps/EventHistory",
+    importUrl: "https://raw.githubusercontent.com/iamtrep/hubitat/refs/heads/main/apps/HubEventArchive/HubEventArchive.groovy",
+    documentationLink: "https://github.com/iamtrep/hubitat/tree/main/apps/HubEventArchive",
     oauth: true,
     singleInstance: true,
     singleThreaded: true
@@ -89,10 +89,10 @@ Map mainPage() {
         section {
             if (oauth) {
                 paragraph rawHtml: true, "<a class='p-button bg-hubitat-primary-green no-underline' style='color:#10202a !important;font-weight:600' target='_blank' " +
-                    "href='${getFullLocalApiServerUrl()}/ui?access_token=${state.accessToken}'>Open event history</a>"
+                    "href='${getFullLocalApiServerUrl()}/ui?access_token=${state.accessToken}'>Open the event archive</a>"
             } else {
-                paragraph rawHtml: true, "<div class='p-message p-message-warn p-2'>The event history page needs OAuth, and it could not be turned on. " +
-                    "In Apps Code, open Event History, click OAuth, then Enable OAuth in App, then Update. Events are still being kept.</div>"
+                paragraph rawHtml: true, "<div class='p-message p-message-warn p-2'>The archive page needs OAuth, and it could not be turned on. " +
+                    "In Apps Code, open Hub & Location Event Archive, click OAuth, then Enable OAuth in App, then Update. Events are still being kept.</div>"
             }
             paragraph rawHtml: true, statusHtml()
             Map files = fileStatus()
@@ -222,7 +222,7 @@ static Map fileCheck(Collection<String> present, Collection<String> expected, St
     Set<String> have = new HashSet<String>(present ?: [])
     List<String> missing = (expected ?: []).findAll { !have.contains(it) } as List<String>
     List<String> stray = have.findAll { String n ->
-        Matcher m = (n =~ /^eventhistory-([0-9a-f]+)-(hub|location)-\d{6}\.jsonl$/)
+        Matcher m = (n =~ /^hubeventarchive-([0-9a-f]+)-(hub|location)-\d{6}\.jsonl$/)
         m.matches() && m.group(1) != token
     }.sort() as List<String>
     return [missing: missing, stray: stray]
@@ -601,7 +601,7 @@ private int keepFiles(String s) {
 }
 
 private String fileName(String s, int n) {
-    return "eventhistory-${state.fileToken}-${s}-${String.format('%06d', n)}.jsonl".toString()
+    return "hubeventarchive-${state.fileToken}-${s}-${String.format('%06d', n)}.jsonl".toString()
 }
 
 // Null for a missing file: it throws up to 2.5.2 and on 2.5.3.105 and later, and returns null on 2.5.3.102.

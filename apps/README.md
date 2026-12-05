@@ -31,7 +31,7 @@ More on some of these: [Humidity-Based Fan Controller](HumidityFanController.md)
 | Folder | Description |
 |---|---|
 | [EnergyFromPower/](./EnergyFromPower/) | Builds an energy total (kWh) from a power meter's readings and publishes it on an energy meter device |
-| [EventHistory/](./EventHistory/) | Keeps hub and location events past the hub's own limits, in capped File Manager files |
+| [HubEventArchive/](./HubEventArchive/) | Keeps hub and location events past the hub's own limits, in capped File Manager files |
 | [HubInspector/](./HubInspector/) | Comprehensive hub diagnostics: inventory, performance tracking, network analysis, and snapshot comparison |
 | [HvacInterlock/](./HvacInterlock/) | Gates heating and cooling equipment by season and open windows |
 | [HvacPeakPreheat/](./HvacPeakPreheat/) | Holds a thermostat through a Hydro-Québec Winter Credit peak event, by the anchor window's plan |

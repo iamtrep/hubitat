@@ -1,11 +1,11 @@
 // Copyright (c) 2026 PJ
 // SPDX-License-Identifier: MIT
-// Mode 4 extraction test for the logic in eventhistory-ui.html: query parsing, severity, CSV cells.
-// Run: node apps/EventHistory/tests/test-ui-logic.js      (no hub; instant)
+// Mode 4 extraction test for the logic in hubeventarchive-ui.html: query parsing, severity, CSV cells.
+// Run: node apps/HubEventArchive/tests/test-ui-logic.js      (no hub; instant)
 const fs = require('fs');
 const path = require('path');
 const assert = require('assert');
-const html = fs.readFileSync(path.join(__dirname, '../eventhistory-ui.html'), 'utf8');
+const html = fs.readFileSync(path.join(__dirname, '../hubeventarchive-ui.html'), 'utf8');
 const fn = name => {
   const start = html.indexOf('function ' + name + '(');
   assert(start > 0, name);
@@ -81,7 +81,7 @@ t('the theme comes from the hub, never the system preference', () => {
   assert(!/prefers-color-scheme/.test(html));
 });
 t('app and page versions match', () => {
-  const app = fs.readFileSync(path.join(__dirname, '../EventHistory.groovy'), 'utf8');
+  const app = fs.readFileSync(path.join(__dirname, '../HubEventArchive.groovy'), 'utf8');
   assert.strictEqual(html.match(/const CODE_VERSION = '([^']+)'/)[1], app.match(/CODE_VERSION = "([^"]+)"/)[1]);
 });
 console.log(n + ' passed');

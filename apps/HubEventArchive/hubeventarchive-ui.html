@@ -7,7 +7,7 @@ SPDX-License-Identifier: MIT
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Event History</title>
+<title>Hub &amp; Location Event Archive</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230c6a78'/%3E%3Crect x='6' y='15' width='5' height='11' rx='1.5' fill='%23fff'/%3E%3Crect x='13.5' y='6' width='5' height='20' rx='1.5' fill='%23fff'/%3E%3Crect x='21' y='19' width='5' height='7' rx='1.5' fill='%23ffe08a'/%3E%3C/svg%3E">
 <script>
 // The hub's own setting, read by the app as it serves this page, then this browser's copy of it. Firmware
@@ -124,7 +124,7 @@ mark{background:var(--mark);color:var(--mark-ink);border-radius:2px}
 </head>
 <body>
 <header>
-  <h1 id="title">Event History</h1>
+  <h1 id="title">Hub &amp; location events</h1>
   <span id="summary">Loading…</span>
   <span id="warn"></span>
   <a id="helplink" href="#help">Help</a>
@@ -164,8 +164,8 @@ mark{background:var(--mark);color:var(--mark-ink);border-radius:2px}
 </div>
 <dialog id="help" aria-labelledby="helptitle">
   <button class="ctl" id="helpclose">Close</button>
-  <h2 id="helptitle">Using Event History</h2>
-  <p>The hub keeps its hub and location events for about a month, and only the latest few of each name. Event History saves
+  <h2 id="helptitle">Using the Hub &amp; Location Event Archive</h2>
+  <p>The hub keeps its hub and location events for about a month, and only the latest few of each name. The archive saves
   every one of them to File Manager as it happens, so this page can show them long after the hub has dropped them.</p>
 
   <h3>What you see</h3>
@@ -209,14 +209,14 @@ mark{background:var(--mark);color:var(--mark-ink);border-radius:2px}
   shows now.</p>
 
   <h3>Storage and backups</h3>
-  <p>Events are stored in File Manager files named <code>eventhistory-…</code>. The app's settings choose how many files
+  <p>Events are stored in File Manager files named <code>hubeventarchive-…</code>. The app's settings choose how many files
   to keep; the oldest file is deleted when a new one starts. Local hub backups don't include File Manager files.
   Cloud backups do, up to 100 MB.</p>
   <p>Passwords, tokens and keys are masked before an event is saved. The app can also hide names and addresses; that
   option is in its settings.</p>
 
   <p>More, including which events count as critical, warning or notice: the
-  <a href="https://github.com/iamtrep/hubitat/blob/main/apps/EventHistory/README.md" target="_blank" rel="noopener">Event History README</a>.</p>
+  <a href="https://github.com/iamtrep/hubitat/blob/main/apps/HubEventArchive/README.md" target="_blank" rel="noopener">README</a>.</p>
 </dialog>
 <script>
 const CODE_VERSION = '0.1.2';
@@ -257,8 +257,11 @@ function pickOne(p, k, on, keys) {
   else if (!keys.some(x => picks(p, x))) pickAll(p, false);
 }
 
-function loadRules() { try { return JSON.parse(localStorage.getItem('eventhistory-rules')) || []; } catch (e) { return []; } }
-function saveRules() { try { localStorage.setItem('eventhistory-rules', JSON.stringify(S.rules)); } catch (e) {} }
+function loadRules() {
+  // Rules saved under the app's former name, Event History, are still read.
+  try { return JSON.parse(localStorage.getItem('hubeventarchive-rules') || localStorage.getItem('eventhistory-rules')) || []; } catch (e) { return []; }
+}
+function saveRules() { try { localStorage.setItem('hubeventarchive-rules', JSON.stringify(S.rules)); } catch (e) {} }
 
 // ── Times ──
 let fmtT, fmtD, fmtDT, fmtISO;
@@ -281,7 +284,7 @@ function zoneStart(day) {   // the epoch of 00:00 of a yyyy-mm-dd in the hub's z
 }
 
 // ── Loading ──
-const DB = 'eventhistory';
+const DB = 'hubeventarchive';
 function openDb() {
   return new Promise(res => {
     try {
@@ -334,7 +337,7 @@ async function load() {
     return;
   }
   setZone(S.index.timeZone);
-  if (S.index.hubName) { $('title').textContent = S.index.hubName + ' event history'; document.title = $('title').textContent; }
+  if (S.index.hubName) { $('title').textContent = S.index.hubName + ' hub & location events'; document.title = $('title').textContent; }
   const db = await openDb();
   const files = [];
   for (const [stream, list] of Object.entries(S.index.streams)) list.forEach(f => files.push({...f, stream}));
@@ -698,7 +701,7 @@ function exportCsv() {
   for (const r of S.view) lines.push([new Date(r.t).toISOString(), r.s, r.n, r.v, r.u, r.d, r.y, r.i].map(csvCell).join(','));
   const a = el('a');
   a.href = URL.createObjectURL(new Blob([lines.join('\r\n')], {type: 'text/csv'}));
-  a.download = 'event-history.csv';
+  a.download = 'hub-location-events.csv';
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }

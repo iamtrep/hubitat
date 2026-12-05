@@ -3,7 +3,7 @@ Copyright (c) 2026 PJ
 SPDX-License-Identifier: MIT
 -->
 
-# Event History
+# Hub & Location Event Archive
 
 Keeps the hub's hub and location events past the limits of the hub's own lists, in capped File Manager files, with a page to search them.
 
@@ -15,11 +15,11 @@ Events wait in memory and are written every 5 minutes, or as soon as 100 are wai
 
 ## Install
 
-1. Add `EventHistory.groovy` in **Apps Code**.
-2. In **Apps**, choose **Add user app** and pick **Event History**, then press **Done**.
-3. Open the app and click **Open event history**.
+1. Add `HubEventArchive.groovy` in **Apps Code**.
+2. In **Apps**, choose **Add user app** and pick **Hub & Location Event Archive**, then press **Done**.
+3. Open the app and click **Open the event archive**.
 
-The app turns OAuth on for itself; if it can't, its page says how to do it by hand, and events are still kept. The page (`eventhistory-ui.html`) is downloaded from GitHub into File Manager on first use and again when its version differs from the app's. The app installs once per hub.
+The app turns OAuth on for itself; if it can't, its page says how to do it by hand, and events are still kept. The page (`hubeventarchive-ui.html`) is downloaded from GitHub into File Manager on first use and again when its version differs from the app's. The app installs once per hub.
 
 ## Settings
 
@@ -89,20 +89,20 @@ Keys: `/` goes to the search box, `j` and `k` move to the next and previous even
 
 | File | What it is |
 |---|---|
-| `EventHistory.groovy` | The app |
-| `eventhistory-ui.html` | The page, served by the app from File Manager |
+| `HubEventArchive.groovy` | The app |
+| `hubeventarchive-ui.html` | The page, served by the app from File Manager |
 | `tests/test-masking.groovy` | Masking and exclude-list tests, run off the hub |
 | `tests/test-ui-logic.js` | Tests of the page's query parsing, severity, CSV cells and filter picks, run with Node |
 
-In File Manager the events are in files named `eventhistory-<token>-hub-<n>.jsonl` and `eventhistory-<token>-location-<n>.jsonl`, one event per line.
+In File Manager the events are in files named `hubeventarchive-<token>-hub-<n>.jsonl` and `hubeventarchive-<token>-location-<n>.jsonl`, one event per line.
 
 ## Backups
 
-The hub's local backups hold its database, not File Manager files, so they don't include the stored events. A cloud backup (Hub Protect or Cloud Backup subscription) includes File Manager files up to 100 MB in total ([Hubitat docs](https://docs2.hubitat.com/user-interface/settings/backup-and-restore)). Otherwise, download the `eventhistory-…jsonl` files from File Manager, or use **Export CSV** on the page. Restoring a database backup brings back the app's settings and its list of files; a file missing from File Manager then reads as empty.
+The hub's local backups hold its database, not File Manager files, so they don't include the stored events. A cloud backup (Hub Protect or Cloud Backup subscription) includes File Manager files up to 100 MB in total ([Hubitat docs](https://docs2.hubitat.com/user-interface/settings/backup-and-restore)). Otherwise, download the `hubeventarchive-…jsonl` files from File Manager, or use **Export CSV** on the page. Restoring a database backup brings back the app's settings and its list of files; a file missing from File Manager then reads as empty.
 
 ## Access
 
-The **Open event history** link carries the app's access token. Anyone on the hub's network who has that link can read the stored events, so share it as you would a Maker API link. The random token in the file names keeps them from being guessed: File Manager serves a file by its name without a login, even with hub security on. Removing the app removes its endpoints; the files stay unless **Delete the stored events when this app is removed** is on.
+The **Open the event archive** link carries the app's access token. Anyone on the hub's network who has that link can read the stored events, so share it as you would a Maker API link. The random token in the file names keeps them from being guessed: File Manager serves a file by its name without a login, even with hub security on. Removing the app removes its endpoints; the files stay unless **Delete the stored events when this app is removed** is on.
 
 ## Endpoints (OAuth)
 
