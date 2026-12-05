@@ -36,11 +36,44 @@ The app turns OAuth on for itself; if it can't, its page says how to do it by ha
 
 Passwords, tokens and keys are always masked before an event is stored. A secret in a plain value under a harmless name can't be recognized: add that event to **Events to skip**.
 
-The app's page shows how many events each list holds, how far back they go, when the hub's lists were last read, and how many events the settings keep. **Read the hub's lists now** and **Save waiting events now** are under **Maintenance and logging**.
+The app's page shows how many events each list holds, how far back they go, when the hub's lists were last read, and how many events the settings keep. With **Events to skip** set, it also counts the events left out, in all and per name under **Events to skip**; a name removed from the list loses its count.
+
+A second table, headed with a link to File Manager, shows how many files each list has against its limit and their size, and every File Manager file on the hub with the space left. It warns when:
+
+- a file the app lists is missing from File Manager, as after deleting one there by hand. **Forget the missing files** removes them from the app's list. Delete stored files through the settings (fewer files, or a maximum age) rather than in File Manager when you can.
+- File Manager holds event files of another install of this app, left by one removed without deleting its events.
+- File Manager has less than 50 MB free. It holds about 1 GB on every hub model.
+
+**Read the hub's lists now** and **Save waiting events now** are under **Maintenance and logging**.
 
 ## The page
 
-Search by words, `-word` to leave events out, `"two words"` for a phrase, or a regular expression. Filter by source, type, event name and date range; add highlight rules, which stay in the browser; click an event for its fields and the events around it. The address holds the filters, so a bookmark brings a view back. **Export CSV** saves the events shown. **Help** on the page has the details.
+The page shows the events stored up to the moment it opened; reload it for newer ones. It follows the hub's light or dark theme.
+
+| Element | What it shows |
+|---|---|
+| Title line | The hub's name, how many events are shown, and how far back they go |
+| Bars | How many events fall in each slice of time, under the current filters. Bar height grows with the square root of the count, so a burst doesn't flatten the rest; hover a bar for its exact count. Drag across the bars to show only that period |
+| Red circle under a bar | That slice holds a critical event |
+| Amber square under a bar | That slice holds a warning, and no critical event |
+| Search box | Words match names, values and descriptions, in any case, and every word must match. `-word` leaves events out, `"two words"` matches a phrase, **Regex** treats the search as a regular expression |
+| **Hub and location**, **All types** | Spreadsheet-style filters on the event's source and type. Uncheck an item to leave it out; uncheck **All**, then check one, to see only that one |
+| Dates | Show events from and to these days |
+| **Clear filters**, **Export CSV** | Reset every filter; save the events shown as a CSV file |
+| **Event names** (side) | Every name with its count; check names to see only those. On a narrow screen the **Names and rules** button shows it |
+| Highlight rules (side) | Text and a colour; matching events are highlighted. Kept in this browser only |
+| Event list | One row per event, newest first, grouped by day: time, source, label, name, value, description. Click a row for all its fields and the events just before and after it |
+| **Help** | A short guide to the page |
+
+Labels and colours in the list, and the marks under the bars:
+
+| Label | Events |
+|---|---|
+| ● Critical (red) | `lowMemory`, `severeLoad`, `zwaveCrashed`, `schedulerFailed`, `zigbeeOff`, and `zigbeeStatus` or `zwaveStatus` with the value `offline` |
+| ▲ Warning (amber) | `manualReboot`, `manualShutdown`, `spammyDevices` |
+| ■ Notice (blue) | `systemStart`, `update`. Normal events, so they get no mark under the bars |
+
+Keys: `/` goes to the search box, `j` and `k` move to the next and previous event, `Esc` closes a menu or the details. The address holds the filters, so a bookmark brings a view back.
 
 ## Files
 
@@ -52,6 +85,14 @@ Search by words, `-word` to leave events out, `"two words"` for a phrase, or a r
 | `tests/test-ui-logic.js` | Tests of the page's query parsing, severity, CSV cells and filter picks, run with Node |
 
 In File Manager the events are in files named `eventhistory-<token>-hub-<n>.jsonl` and `eventhistory-<token>-location-<n>.jsonl`, one event per line.
+
+## Backups
+
+The hub's local backups hold its database, not File Manager files, so they don't include the stored events. A cloud backup (Hub Protect or Cloud Backup subscription) includes File Manager files up to 100 MB in total ([Hubitat docs](https://docs2.hubitat.com/user-interface/settings/backup-and-restore)). Otherwise, download the `eventhistory-…jsonl` files from File Manager, or use **Export CSV** on the page. Restoring a database backup brings back the app's settings and its list of files; a file missing from File Manager then reads as empty.
+
+## Access
+
+The **Open event history** link carries the app's access token. Anyone on the hub's network who has that link can read the stored events, so share it as you would a Maker API link. The random token in the file names keeps them from being guessed: File Manager serves a file by its name without a login, even with hub security on. Removing the app removes its endpoints; the files stay unless **Delete the stored events when this app is removed** is on.
 
 ## Endpoints (OAuth)
 

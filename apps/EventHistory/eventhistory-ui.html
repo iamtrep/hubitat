@@ -214,9 +214,12 @@ mark{background:var(--mark);color:var(--mark-ink);border-radius:2px}
   Cloud backups do, up to 100 MB.</p>
   <p>Passwords, tokens and keys are masked before an event is saved. The app can also hide names and addresses; that
   option is in its settings.</p>
+
+  <p>More, including which events count as critical, warning or notice: the
+  <a href="https://github.com/iamtrep/hubitat/blob/main/apps/EventHistory/README.md" target="_blank" rel="noopener">Event History README</a>.</p>
 </dialog>
 <script>
-const CODE_VERSION = '0.1.1';
+const CODE_VERSION = '0.1.2';
 const ACCESS_TOKEN = '${access_token}';
 const BASE_URL = location.pathname.replace(/\/[^/]*$/, '');
 const ROW_H = 32;
@@ -641,7 +644,8 @@ function renderChart() {
   }
   b.forEach((v, k) => {
     if (!v) return;
-    const h = Math.max(2, v / max * (plot - 4));
+    // Square root, not linear: one burst would flatten every other bar to a stub. Counts are in the tooltip.
+    const h = Math.max(2, Math.sqrt(v / max) * (plot - 4));
     c.append(svg('rect', {x: k * bw + 1, y: plot - h, width: Math.max(1, bw - 2), height: h, rx: Math.min(2, bw / 3), fill: 'var(--bar)'}));
   });
   // Shape as well as colour: a circle for critical, a square for warning.

@@ -27,7 +27,8 @@ void t(String name, Closure c) { try { c(); pass++; println "  ok   ${name}" } c
 
 String code = block(src).replaceAll(/(?m)^@Field /, '') + method(src, 'static Map maskEvent(') + method(src, 'static boolean isExcluded(') +
         method(src, 'static boolean flushDue(') +
-        'static final int MAX_FIELD = 1000\n' + method(src, 'static String clip(') + method(src, 'static boolean hasDarkMode(')
+        'static final int MAX_FIELD = 1000\n' + method(src, 'static String clip(') + method(src, 'static boolean hasDarkMode(') +
+        method(src, 'static Map<String, Integer> addCounts(') + method(src, 'static String shownBytes(') + method(src, 'static Map fileCheck(')
 def M = new GroovyShell().parse("import java.util.regex.Matcher\nimport java.util.regex.Pattern\nclass M {\n${code}\n}\nreturn M").run()
 
 String B = '•' * 8
@@ -96,6 +97,26 @@ t('flush on an event: full buffer, and the write back-off') {
     assert !M.flushDue(99, 100, 5000L, null)
     assert !M.flushDue(150, 100, 5000L, 8000L)   // a write failed; wait
     assert M.flushDue(150, 100, 8000L, 8000L)
+}
+
+t('skipped counts add up; a new name past the cap is not counted') {
+    assert M.addCounts([ssdpTerm: 5], [ssdpTerm: 2, sunset: 1], 100) == [ssdpTerm: 7, sunset: 1]
+    assert M.addCounts([a: 1], [a: 1, b: 1], 1) == [a: 2]
+    assert M.addCounts(null, [a: 3], 100) == [a: 3]
+}
+t('sizes read like File Manager') {
+    assert M.shownBytes(0L) == '1 KB' && M.shownBytes(36283L) == '36 KB'
+    assert M.shownBytes(906000L) == '906 KB' && M.shownBytes(28512345L) == '28.5 MB'
+}
+t('file check: missing files and another install\'s files') {
+    String tok = 'a2f0'
+    List<String> present = ['eventhistory-a2f0-hub-000008.jsonl', 'eventhistory-ui.html',
+                            'eventhistory-b7c1-location-000001.jsonl', 'eventhistory-a2f0-location-000001.jsonl', 'other.txt']
+    List<String> expected = ['eventhistory-a2f0-hub-000004.jsonl', 'eventhistory-a2f0-hub-000008.jsonl', 'eventhistory-a2f0-location-000001.jsonl']
+    Map r = M.fileCheck(present, expected, tok)
+    assert r.missing == ['eventhistory-a2f0-hub-000004.jsonl']
+    assert r.stray == ['eventhistory-b7c1-location-000001.jsonl']
+    assert M.fileCheck([], [], tok) == [missing: [], stray: []]
 }
 
 println "${pass} passed, ${fail} failed"

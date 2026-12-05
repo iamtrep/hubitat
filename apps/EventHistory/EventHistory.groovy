@@ -21,7 +21,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.regex.Matcher
 import java.util.regex.Pattern
 
-@Field static final String CODE_VERSION = "0.1.1"
+@Field static final String CODE_VERSION = "0.1.2"
 @Field static final String BASE_URL = "http://127.0.0.1:8080"
 @Field static final String UI_FILE = "eventhistory-ui.html"
 @Field static final String UI_URL = "https://raw.githubusercontent.com/iamtrep/hubitat/refs/heads/main/apps/EventHistory/eventhistory-ui.html"
@@ -48,6 +48,13 @@ import java.util.regex.Pattern
 // read or write pauses 1 s, which must not happen on every event; the 5-minute schedule still retries.
 @Field static final ConcurrentHashMap<String, Long> FLUSH_RETRY_AT = new ConcurrentHashMap<>()
 @Field static final long FLUSH_BACKOFF_MS = 60000L
+// Events left out by Events to skip and not yet added to state.skipped, keyed by app id, then event name.
+// Saved with each flush, so a skipped event costs no state write; a restart loses at most 5 minutes of counts.
+@Field static final ConcurrentHashMap<String, Map<String, Integer>> SKIPPED = new ConcurrentHashMap<>()
+@Field static final int MAX_SKIPPED_NAMES = 100
+@Field static final String FILE_MANAGER_PAGE = "/hub/fileManager"
+// File Manager holds about 1 GB on every hub model; below this much free space the status warns.
+@Field static final long LOW_SPACE_BYTES = 50000000L
 
 definition(
     name: "Event History",
@@ -88,6 +95,9 @@ Map mainPage() {
                     "In Apps Code, open Event History, click OAuth, then Enable OAuth in App, then Update. Events are still being kept.</div>"
             }
             paragraph rawHtml: true, statusHtml()
+            Map files = fileStatus()
+            paragraph rawHtml: true, fileStatusHtml(files)
+            if (files?.missing) input name: "btnForget", type: "button", title: "Forget the missing files", width: 4
         }
         section("How much to keep", hideable: true, hidden: true) {
             paragraph capacityText()
@@ -99,6 +109,7 @@ Map mainPage() {
         }
         section("Events to skip", hideable: true, hidden: !settings.excludeNames) {
             input name: "excludeNames", type: "textarea", title: "Event names, one per line. End a name with * to match its start, as in variable:hydro_*", required: false
+            if (settings.excludeNames) paragraph rawHtml: true, skippedDetailHtml()
         }
         section("Privacy", hideable: true, hidden: !settings.hidePrivate) {
             paragraph "Passwords, tokens and keys are always masked before an event is stored. A secret in a plain value under a harmless name can't be recognized, so add that event to Events to skip."
@@ -130,7 +141,149 @@ String statusHtml() {
         "<th ${head}>Going back to</th><th ${head}>Last checked</th></tr>${rows.join('')}</table>"
     if (state.lastPollError) html += warning("The last check of the hub's lists failed: ${escapeHtml(state.lastPollError as String)}")
     if (state.droppedRows) html += warning("${state.droppedRows} events were lost because they could not be saved.")
+    if (settings.excludeNames) {
+        int skipped = (skippedCounts().values().sum() ?: 0) as int
+        html += "<div class='mt-2'>Left out by Events to skip: ${String.format('%,d', skipped)} since ${skippedSince()}.</div>"
+    }
     return html
+}
+
+// ── Skipped events ────────────────────────────────────────────────────
+
+private void countSkipped(String name) {
+    String key = app.id.toString()
+    Map<String, Integer> m = SKIPPED.get(key)
+    if (m == null) {
+        m = new HashMap<String, Integer>()
+        SKIPPED.put(key, m)
+    }
+    m[name] = (m[name] ?: 0) + 1
+}
+
+// Adds pending counts to saved ones. A name new past the cap is not counted, so the state stays small.
+static Map<String, Integer> addCounts(Map<String, Integer> saved, Map<String, Integer> pending, int max) {
+    Map<String, Integer> out = new LinkedHashMap<String, Integer>(saved ?: [:])
+    (pending ?: [:]).each { String n, Integer c ->
+        if (out.containsKey(n) || out.size() < max) out[n] = ((out[n] ?: 0) as int) + c
+    }
+    return out
+}
+
+private void saveSkipped() {
+    Map<String, Integer> pending = SKIPPED.remove(app.id.toString())
+    if (!pending) return
+    Map sk = (state.skipped ?: [since: now(), counts: [:]]) as Map
+    Map<String, Integer> masked = pending.collectEntries { String n, Integer c -> [(maskSecrets(n)): c] } as Map<String, Integer>
+    sk.counts = addCounts(sk.counts as Map<String, Integer>, masked, MAX_SKIPPED_NAMES)
+    state.skipped = sk
+}
+
+// Saved counts plus those waiting for the next flush.
+private Map<String, Integer> skippedCounts() {
+    Map<String, Integer> pending = (SKIPPED.get(app.id.toString()) ?: [:]).collectEntries { String n, Integer c -> [(maskSecrets(n)): c] } as Map<String, Integer>
+    return addCounts(((state.skipped ?: [:]) as Map).counts as Map<String, Integer>, pending, MAX_SKIPPED_NAMES)
+}
+
+private String skippedSince() {
+    def since = ((state.skipped ?: [:]) as Map).since
+    return since != null ? shownTime(since as long) : "now"
+}
+
+String skippedDetailHtml() {
+    Map<String, Integer> counts = skippedCounts()
+    if (!counts) return "<small>None left out since ${skippedSince()}.</small>"
+    String items = counts.sort { -it.value }.collect { String n, Integer c ->
+        "${escapeHtml(n)}: ${String.format('%,d', c)}"
+    }.join("<br>")
+    return "<small>Left out since ${skippedSince()}:<br>${items}</small>"
+}
+
+// A name removed from the list loses its count.
+private void pruneSkipped() {
+    Map sk = state.skipped as Map
+    if (!sk) return
+    sk.counts = ((sk.counts ?: [:]) as Map<String, Integer>).findAll { String n, Integer c -> isExcluded(n, settings.excludeNames as String) }
+    state.skipped = sk
+}
+
+// ── File Manager status ───────────────────────────────────────────────
+
+// Bytes as KB or MB, the way File Manager shows sizes.
+static String shownBytes(long b) {
+    if (b < 1000000L) return "${Math.max(1L, Math.round(b / 1000.0d) as long)} KB".toString()
+    return String.format("%.1f MB", b / 1000000.0d)
+}
+
+// Files the app lists that File Manager lacks, and event files of another instance or install.
+static Map fileCheck(Collection<String> present, Collection<String> expected, String token) {
+    Set<String> have = new HashSet<String>(present ?: [])
+    List<String> missing = (expected ?: []).findAll { !have.contains(it) } as List<String>
+    List<String> stray = have.findAll { String n ->
+        Matcher m = (n =~ /^eventhistory-([0-9a-f]+)-(hub|location)-\d{6}\.jsonl$/)
+        m.matches() && m.group(1) != token
+    }.sort() as List<String>
+    return [missing: missing, stray: stray]
+}
+
+// Null when File Manager can't be read. One listing costs about 170 to 260 ms, so only the page reads it.
+private Map fileStatus() {
+    Map fm = null
+    try {
+        httpGet([uri: BASE_URL, path: "/hub/fileManager/json", timeout: 10]) { resp -> fm = resp.data as Map }
+    } catch (Exception e) {
+        logDebug "Could not read File Manager: ${maskSecrets(e.message)}"
+    }
+    if (fm == null) return null
+    Map<String, Long> sizes = ((fm.files ?: []) as List<Map>).collectEntries { Map f ->
+        [(f.name as String): ((f.size ?: "0") as String).isLong() ? (f.size as String).toLong() : 0L]
+    }
+    Map streams = (state.streams ?: [:]) as Map
+    List<String> expected = []
+    Map perStream = LIST_PATHS.keySet().collectEntries { String s ->
+        List<String> names = ((((streams[s] ?: [:]) as Map).files ?: []) as List<Map>).collect { fileName(s, it.n as int) }
+        expected.addAll(names)
+        [(s): [files: names.size(), bytes: (names.sum { sizes[it] ?: 0L } ?: 0L) as long]]
+    }
+    Map check = fileCheck(sizes.keySet(), expected, state.fileToken as String)
+    def free = fm.freeSpace
+    return [streams: perStream, count: sizes.size(), bytes: (sizes.values().sum() ?: 0L) as long,
+            free: free != null && free.toString().isLong() ? free.toString().toLong() : null,
+            missing: check.missing, stray: check.stray]
+}
+
+String fileStatusHtml(Map fs) {
+    String link = "<a href='${FILE_MANAGER_PAGE}' target='_blank'>File Manager</a>"
+    if (fs == null) return warning("${link} could not be read, so the stored files can't be checked.")
+    String cell = "style='padding:2px 24px 2px 0;text-align:left;font-weight:normal'"
+    String head = "style='padding:2px 24px 2px 0;text-align:left;font-weight:normal;color:var(--text-color-secondary,inherit)'"
+    List<String> rows = [["hub", "Hub events"], ["location", "Location events"]].collect { List<String> r ->
+        Map st = (fs.streams as Map)[r[0]] as Map
+        "<tr><th ${cell}>${r[1]}</th><td ${cell}>${st.files} of ${keepFiles(r[0])}</td><td ${cell}>${shownBytes(st.bytes as long)}</td></tr>"
+    }
+    String free = fs.free != null ? ", ${shownBytes(fs.free as long)} free" : ""
+    rows << "<tr><th ${cell}>All files on the hub</th><td ${cell}>${String.format('%,d', fs.count as int)}</td><td ${cell}>${shownBytes(fs.bytes as long)}${free}</td></tr>"
+    String html = "<table style='border-collapse:collapse;margin-top:8px'><tr><th ${head}>${link}</th><th ${head}>Files</th>" +
+        "<th ${head}>Size</th></tr>${rows.join('')}</table>"
+    List<String> missing = fs.missing as List<String>
+    List<String> stray = fs.stray as List<String>
+    if (missing) html += warning("${missing.size()} stored files are missing from File Manager; their events read as empty. " +
+        "<b>Forget the missing files</b> removes them from the list.")
+    if (stray) html += warning("${stray.size()} event files belong to another install of this app: " +
+        "${stray.take(5).collect { escapeHtml(it) }.join(', ')}${stray.size() > 5 ? ', …' : ''}. Delete them in ${link} if they aren't needed.")
+    if (fs.free != null && (fs.free as long) < LOW_SPACE_BYTES) html += warning("File Manager has less than ${shownBytes(LOW_SPACE_BYTES)} free.")
+    return html
+}
+
+void forgetMissing() {
+    Map fs = fileStatus()
+    if (fs == null || !fs.missing) return
+    Set<String> gone = new HashSet<String>(fs.missing as List<String>)
+    Map streams = state.streams as Map
+    streams.each { String s, Map st ->
+        st.files = ((st.files ?: []) as List<Map>).findAll { !gone.contains(fileName(s, it.n as int)) }
+    }
+    state.streams = streams
+    logInfo "Forgot ${gone.size()} missing files"
 }
 
 private String warning(String text) {
@@ -164,6 +317,7 @@ void updated() {
     unsubscribe()
     unschedule()
     checkOAuth()
+    pruneSkipped()
     initialize()
 }
 
@@ -184,6 +338,7 @@ void initialize() {
     if (state.streams == null) state.streams = LIST_PATHS.collectEntries { k, v -> [(k): [files: [], next: 1]] }
     if (state.highId == null) state.highId = [:]
     if (state.droppedRows == null) state.droppedRows = 0
+    if (state.skipped == null) state.skipped = [since: now(), counts: [:]]
     subscribe(location, "eventHandler")
     Random r = new Random()
     // Each cron has its own handler: a runIn and a schedule on one handler replace each other.
@@ -206,6 +361,7 @@ void checkVersion(boolean reinit = true) {
 void appButtonHandler(String btn) {
     if (btn == "btnPoll") poll()
     if (btn == "btnFlush") flush()
+    if (btn == "btnForget") forgetMissing()
 }
 
 // ── Capture ───────────────────────────────────────────────────────────
@@ -268,7 +424,10 @@ private boolean addRow(Long id, long at, String source, String name, String valu
         if (!seen.add(id)) return false
         if (seen.size() > MAX_SEEN) seen.remove(seen.find { true })
     }
-    if (isExcluded(name, settings.excludeNames as String)) return false
+    if (isExcluded(name, settings.excludeNames as String)) {
+        countSkipped(name)
+        return false
+    }
     String s = source == "HUB" ? "hub" : "location"
     Map shown = maskEvent(name, value, unit, desc)
     if (settings.hidePrivate) {
@@ -356,6 +515,7 @@ private void trimBuffer(ConcurrentLinkedQueue<Map> q) {
 // ── Files ─────────────────────────────────────────────────────────────
 
 void flush() {
+    saveSkipped()
     boolean ok = true
     LIST_PATHS.keySet().each { String s -> if (!flushStream(s)) ok = false }
     if (ok) FLUSH_RETRY_AT.remove(app.id.toString())
