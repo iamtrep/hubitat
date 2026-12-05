@@ -58,7 +58,7 @@ Inside a singleThreaded file, plain `state` is enough for anything written from 
 - **Waiting event handlers stall event delivery for the whole hub.** With about 40 events waiting, every other app's event handlers started 1.2 to 5.7 s late until the backlog fell. Queued scheduled jobs did not do this.
 - **Two flagged instances that call each other can hang until the 120 s drop.** A flagged app called its flagged child device while the child was inside a `parent.x()` call back to the app *([observed 2.5.2.139](docs/hubitat-platform-notes.md#app-endpoints-and-child-apps))*. A flagged app that calls its own endpoint synchronously waits until its HTTP timeout.
 - **Time in a handler includes the wait.** A deadline checked against `now()` in a flagged handler counts the time the call queued, so a reply that arrived in time can look late. Measure from the event's or the frame's own time (Zigbee Workbench does).
-- **Callers block too.** An app's command to a flagged driver, and a child's call to a flagged parent, wait on the caller's thread, which holds up the caller's own queue if it is flagged as well.
+- **Callers block too.** An app's command to a flagged driver, and a child's call to a flagged parent, wait on the caller's thread, which holds up the caller's own queue if it is flagged as well. A scheduled job queued behind the flagged instance itself holds no shared worker *([verified 2.5.3.108](docs/hubitat-platform-notes.md#platform-behavior))*, but a caller blocked in such a call holds its own, so a slow flagged callee holds one shared worker per waiting caller (see *Shared hub resources* below).
 - **In-app tests that wait for the app's own handlers can't work.** In SensorAggregatorDiscreteChild, 21 of 43 tests failed because sensor events queued behind the test button *(observed 2.5.2.134)*.
 
 **Use it** when an instance has several entry points that read, change and write back shared `state`, and its work fits easily in the budget: every handler short (tens of ms) and non-blocking, and the most calls that can arrive together times the longest handler far below 120 s and, for events, far below 40 waiting at once. These fit:
@@ -87,6 +87,34 @@ Inside a singleThreaded file, plain `state` is enough for anything written from 
 - **Recompute from the source instead of accumulating.** A handler that reads the current device values and writes the derived result as whole keys has nothing to lose to a race; at worst a late writer leaves a slightly older result, which the next event corrects. Prefer it to counters and deltas kept in `state`.
 
 **Default for new code.** Evaluate the need. The platform's default is off, and the flag needs evidence to overturn it: name the key, the entry points that read, change and write it back, and what a lost write costs, then check the narrower alternatives above before reaching for the flag. One input device does not rule out a race (the app's own timers and handlers write the same keys), and two writers do not settle it either (an alternative may fit). Record the reasoning in a comment at the `definition()`. For existing code, fix the specific race with the narrowest option, and check the *Leave it off* list before adding the flag.
+
+### Shared hub resources: hold workers briefly
+
+Every app and driver on a hub shares the same few threads, and the platform does not stop one of them from taking all of
+them. Code here is written as a good neighbour to everything else installed, built-in automations included.
+
+**What is shared, and what happens when it runs out.**
+
+- **Scheduled handlers run on about 30 workers for the whole hub, event handlers on about 40** *([verified 2.5.2.135](docs/hubitat-platform-notes.md#execution-and-concurrency))*. Page renders, endpoints, `/device/runmethod` and Maker API commands run on the HTTP request that triggered them instead; a driver command called from a scheduled or event handler runs on that handler's worker.
+- **Nothing limits how long a handler holds its worker.** One app instance held all 30 scheduled workers for 10 minutes; no other scheduled job on the hub ran, nothing was logged until the handlers returned, App stats counted none of the time until then, and no excessive-load warning followed *([verified 2.5.3.144](docs/hubitat-platform-notes.md#scheduling-and-sun-times))*. Logs → Running jobs (`/logs/json` `runningJobs`) is the only place a held worker shows.
+- **A full pool loses one-shot jobs.** When every scheduled worker stays busy for more than about a minute (45 s was harmless, 120 s was not), a `runIn`, `runInMillis` or `runOnce` job that came due meanwhile never runs; it stays listed with a blank next run, and a reboot deletes it. A `schedule()` cron skips the missed fires and keeps its schedule. `misfire: "ignore"` on a one-shot makes it fire once, late, instead *([verified 2.5.3.144](docs/hubitat-platform-notes.md#scheduling-and-sun-times))*.
+- **A flagged instance drops calls queued past 120 s**, and about 40 waiting event handlers delay every app's events (see *Concurrency* above).
+
+**Rules.**
+
+1. **A scheduled handler, event handler, async callback or `parse()` returns within a few seconds.** Longer work becomes a chain of short steps, or async calls. No `pauseExecution` longer than about a second, none in a loop, and no loop that polls a `state` value, a flag or a device attribute until it changes.
+2. **No sync HTTP on a shared worker,** except a driver command whose caller needs the result (*When sync HTTP is the right call*, case 2). An app that calls such a command from a scheduled or event handler counts the command's worst case against that handler. A page render is not a shared worker, so case 1 stands.
+3. **Every sync HTTP call sets a short `timeout`.** The default read timeout is 10 s; a connect to an address that does not answer took about 128 s, sometimes about 261 s, whatever the `timeout` *([verified 2.5.3.144](docs/hubitat-platform-notes.md#http-subsystem))*.
+4. **Fixed periods use a `schedule()` cron,** which survives a full pool and a reboot on its own. A `runIn` chain is for intervals that change, and then rule 5 applies.
+5. **A periodic one-shot chain survives a lost job without a reboot or a click.** Each re-arm passes `misfire: "ignore"`, and a backstop that does not depend on the chain re-arms it when overdue: an existing cron or periodic check comparing the chain's last run with now, plus a `systemStart` re-arm in an app or `initialize()` with `capability "Initialize"` in a driver. This is *Self-healing transient states* (under *App lifecycle and subscriptions*) applied to periodic work.
+6. **A one-shot that must happen passes `misfire: "ignore"`:** a delayed off, a settle, a retry, the version re-init. Never on `runEvery*`, where it replays every missed fire.
+7. **Guard flags expire.** A flag that blocks new work while earlier work runs (`recoveryActive`, `closing`, a job marked running) stores its start time and counts as cleared once older than the work's longest step, so a lost step cannot block the work for good.
+
+**Judgement calls.**
+
+- **Long but bounded work** (a daily snapshot, a background scan, a reader that walks every app): acceptable when one run at a time is guaranteed, it is infrequent, and a daily run starts at a random minute rather than with the hub's nightly jobs. Prefer splitting it into short steps.
+- **Many devices on one driver multiply its handler time.** Per-device scheduled jobs are fine while each is short and async. At about 20 devices or more, prefer one poll in the manager app that fans out async calls.
+- **Measure in code that talks to the network.** An integration or polling driver that times its scheduled handlers and logs a warn past its budget shows a held worker that the hub itself does not report.
 
 ### Hubitat libraries are not real modularity
 
@@ -262,7 +290,7 @@ Canonical example — `apps/utilities/DeviceSwapHelper.groovy`, `previewPage()`.
 
 When even that is several seconds (a device used by dozens of apps on a C-7), the page shouldn't sit blank. The same app moves the whole sync scan into one scheduled job, `backgroundScan()`: the first render starts it with `runInMillis` and returns "Scan in progress, please wait…" with `dynamicPage(refreshInterval: 2)`; the job stores its result in `state`, and the next refresh renders it. Every later render (a checkbox click, a return from the confirm page) reuses the stored scan until Refresh Scan, a swap or the main page clears it. This is not the async escape hatch above: the work is still sync calls in one execution, there are no per-call callbacks, and with `singleThreaded: true` a refresh that arrives mid-scan simply waits for it.
 
-**2. Driver commands that return a value to their caller.** Hubitat invokes driver commands synchronously: `setHeatingSetpoint`, `setMode`, `refresh`. If the command's body calls an external API and acts on the result — fire a device event reflecting the new state, retry on auth failure, decide whether the operation actually succeeded — the simplest correct implementation is a sync HTTP call inside the command. Restructuring around async means continuation chains: token-check callback → token-refresh callback → API-call callback → event-emit, with intermediate state stashed in `state.*` between hops. The sync form has 5 lines and obvious semantics; the async form is a 30-line state machine with new failure modes (callback never fires, state from a previous command bleeds into the next, retries race the timeout). Latency on a user-initiated thermostat command is invisible.
+**2. Driver commands that return a value to their caller.** Hubitat invokes driver commands synchronously: `setHeatingSetpoint`, `setMode`, `refresh`. If the command's body calls an external API and acts on the result — fire a device event reflecting the new state, retry on auth failure, decide whether the operation actually succeeded — the simplest correct implementation is a sync HTTP call inside the command. Restructuring around async means continuation chains: token-check callback → token-refresh callback → API-call callback → event-emit, with intermediate state stashed in `state.*` between hops. The sync form has 5 lines and obvious semantics; the async form is a 30-line state machine with new failure modes (callback never fires, state from a previous command bleeds into the next, retries race the timeout). Latency on a user-initiated thermostat command is invisible. The command runs on its caller's thread: from an app's scheduled or event handler it holds a shared worker for its full worst case, retries included, so keep its `timeout` short (see *Shared hub resources*).
 
 Canonical example — `drivers/EcobeeCompanion.groovy`. `callEcobeeApi(method, path, ...)` returns a `Map` synchronously to every command path and retries once on HTTP 401; `refreshToken()` and `checkAndRefreshToken()` return a `Boolean` that callers check before issuing API calls. The OAuth bootstrap calls in `connect()` and `authorize()` could migrate to async without any of these concerns, but they're one-shot user-triggered calls run twice in the device's lifetime — migrating only the cheapest sites would leave the file inconsistent without making it better.
 
@@ -349,7 +377,7 @@ The handler typically refreshes devices and re-evaluates the app's monitored con
 - Persisted flags now describe the world before the reboot (a stored "connected" mode, an "in progress" marker) and can stop an app from reconnecting or polling.
 - Overdue jobs fire while radios and integrations may still be starting.
 
-So handlers must tolerate running early in startup, before `systemStart`, and the `systemStart` handler is the place to clear flags about in-memory or connection state and re-arm chains, including any one-shot `runIn` that may have fallen due during the outage. Community reports that "runIn schedules don't survive a restart" fit the dropped overdue one-shot as well as the stale-flag and interrupted-handler cases. The self-healing pattern below covers all of them.
+So handlers must tolerate running early in startup, before `systemStart`, and the `systemStart` handler is the place to clear flags about in-memory or connection state and re-arm chains, including any one-shot `runIn` that may have fallen due during the outage. The same loss happens without a reboot when every scheduled worker stays busy (see *Shared hub resources*), and then no `systemStart` follows, so a chain also needs a backstop that runs on its own. Community reports that "runIn schedules don't survive a restart" fit the dropped overdue one-shot as well as the stale-flag and interrupted-handler cases. The self-healing pattern below covers all of them.
 
 **Self-healing transient states.** A time-delayed state transition must never
 depend solely on a single scheduled callback. Persist the transition's start
@@ -489,6 +517,13 @@ Avoid these unless there is a deliberate, documented exception:
 - treating `state` as the place for device metadata that belongs in `updateDataValue`
 - omitting `mfgCode` on manufacturer-specific Zigbee cluster operations
 - reconfiguring a Zigbee device from `initialize()` on every hub startup
+- a scheduled handler, event handler, callback or `parse()` that can block longer than a few seconds (see *Shared hub resources*)
+- sync HTTP in a scheduled poll, or any sync HTTP call without a `timeout`
+- `pauseExecution` in a loop, or a loop that waits for a `state` value, flag or attribute to change
+- a periodic `runIn` chain with no backstop besides itself, or a re-arm without `misfire: "ignore"`
+- a guard flag that blocks new work with no expiry
+- `misfire: "ignore"` on `runEvery*`
+- a `singleThreaded` driver or parent whose commands or callee methods can take seconds (each waiting caller holds a shared worker)
 
 ## Per-Project Architecture Guides
 
