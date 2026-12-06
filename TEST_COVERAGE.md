@@ -113,7 +113,6 @@ Per [`TESTING.md`](TESTING.md) section 2.2, driver tests are not required by def
 | [`drivers/thirdreality/ThirdReality_3RPL01084Z.groovy`](drivers/thirdreality/ThirdReality_3RPL01084Z.groovy) | Zigbee | — | N | — | Presence Sensor R3: 60 GHz mmWave presence, RGB night light, illuminance and TVOC. |
 | [`drivers/thirdreality/ThirdReality_3RSP02028BZ.groovy`](drivers/thirdreality/ThirdReality_3RSP02028BZ.groovy) | Zigbee | — | N | — | Energy-monitoring smart plug, two metering generations. |
 | [`drivers/thirdreality/ThirdReality_Outlet_Component.groovy`](drivers/thirdreality/ThirdReality_Outlet_Component.groovy) | Component child | — | exempt | — | Child of the dual smart plug driver; relays commands to the parent. |
-| [`drivers/visiblair/visiblair.groovy`](drivers/visiblair/visiblair.groovy) | HTTP polling | — | N | — | Standalone driver. Coexists with the parent-child integration in `integrations/visiblair/`. Mock-service pattern would apply (parked). |
 | [`drivers/zigbee_helpers/ZigbeeMeshProbe.groovy`](drivers/zigbee_helpers/ZigbeeMeshProbe.groovy) | Zigbee (diagnostic) | — | N | — | Sends ZDO and ZCL requests to chosen nodes. |
 | [`drivers/zigbee_helpers/ZigbeeResponder.groovy`](drivers/zigbee_helpers/ZigbeeResponder.groovy) | Zigbee (diagnostic) | 4 | N | [`drivers/zigbee_helpers/tests/test-responder-filter.groovy`](drivers/zigbee_helpers/tests/test-responder-filter.groovy) | Answers Zigbee cluster reads the hub does not forward to `parse()`. The frame pre-filter and the connect decision are unit-tested. |
 | [`apps/HvacInterlock/HvacInterlockGroupStatus.groovy`](apps/HvacInterlock/HvacInterlockGroupStatus.groovy) | Component child | (via parent) | exempt | — | Status device of `HvacInterlockGroup`. `test_core.groovy` checks its label. |
@@ -182,7 +181,7 @@ These test the repository's own tooling and shared blocks, off the hub.
 Rule: a row counts as non-exempt when Required? is `Y` or `N`, and as tested when its Mode column lists at least one mode from 1 to 5. Exempt rows are left out of both counts. Mode totals count non-exempt rows per mode, so a row with several modes counts once under each.
 
 - Apps tested: **29** of **35** non-exempt apps (83%). 18 exempt (parent shells, platform probes, in-hub stress, tester and sample apps, the legacy copy and the field tester).
-- Drivers tested: **4** of **31** non-exempt drivers (13%). 23 exempt (fixtures, probes, component children, reference files). Driver tests are not required by the bar; see [`TESTING.md`](TESTING.md) section 2.2.
+- Drivers tested: **4** of **30** non-exempt drivers (13%). 23 exempt (fixtures, probes, component children, reference files). Driver tests are not required by the bar; see [`TESTING.md`](TESTING.md) section 2.2.
 - Integrations tested: **3** of **12** non-exempt files (25%).
 - Mode totals across the three tables: Mode 1 19, Mode 2 5, Mode 3 4, Mode 4 26. Apps: Mode 1 18, Mode 2 5, Mode 3 3, Mode 4 19. Drivers: Mode 1 1, Mode 4 4. Integrations: Mode 3 1, Mode 4 3.
 - Uncovered automation apps: `LocationEventMapperChild`, `StartupShutdownMonitor`, `XfinityContactSensorMonitor`.
