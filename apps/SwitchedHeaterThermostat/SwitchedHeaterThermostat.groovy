@@ -293,6 +293,8 @@ void startHandler(evt) {
 void checkAll() {
     checkVersion()
     logSched "check"
+    // Restarts the keep-alive chain when a tick never ran (ARCHITECTURE.md, Shared hub resources, rule 6).
+    if (keepAliveOverdue(minutesMs(keepAliveMinutes), state.keepAliveDue as Long, now())) keepAliveTick()
     sampleActivity()
     updateTemperature()
     applyLoads()
@@ -578,7 +580,9 @@ void holdEnd() { checkVersion(); applyLoads() }
 
 private void scheduleKeepAlive() {
     Long ms = minutesMs(keepAliveMinutes)
-    if (ms != null) runIn(secondsUntil(now() + ms), "keepAliveTick")
+    if (ms == null) { state.remove("keepAliveDue"); return }
+    state.keepAliveDue = now() + ms
+    runIn(secondsUntil(state.keepAliveDue as Long), "keepAliveTick", [misfire: "ignore"])
 }
 
 // Re-sends the wanted state to heaters that already report it, for switches that lose state silently.
@@ -721,6 +725,12 @@ private void evaluateRise() {
 
 // ── Core (pure) ───────────────────────────────────────────────────────
 // No settings, state, devices, logging or @Field here: tests/test_core.groovy runs this block off-hub.
+
+// A keep-alive tick more than 2 min past due was lost; with keep-alive set and no due time recorded, none is armed.
+boolean keepAliveOverdue(Long periodMs, Long dueAt, long now) {
+    if (periodMs == null) return false
+    return dueAt == null || now - dueAt > 120000L
+}
 
 BigDecimal aggregateTemp(List values, String how) {
     List<BigDecimal> v = []

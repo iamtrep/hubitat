@@ -22,6 +22,12 @@ void check(String name, Object got, Object want) {
 }
 MIN = 60000L
 
+// ── keep-alive overdue ──
+check('keep-alive off is never overdue', core.keepAliveOverdue(null, null, 1000000L), false)
+check('keep-alive set with no due time is overdue', core.keepAliveOverdue(600000L, null, 1000000L), true)
+check('tick 2 min late is not overdue', core.keepAliveOverdue(600000L, 880000L, 1000000L), false)
+check('tick over 2 min late is overdue', core.keepAliveOverdue(600000L, 879000L, 1000000L), true)
+
 // ── readings ──
 check('average', core.aggregateTemp([19, 21], 'average'), 20.0)
 check('average skips null, rounds half up', core.aggregateTemp([19.0, 20.5, null], 'average'), 19.8)
