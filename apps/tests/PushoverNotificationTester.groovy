@@ -837,7 +837,7 @@ private List getTestCases() {
         // Edge cases: Pushover accepts these, so each expects notificationText
         [name: "Edge: title only (empty text is sent as a placeholder)", message: "[TITLE=Test: title only, no text]",
          expect: [title: "Test: title only, no text", message: Character.toString((char) 128)]],
-        [name: "Edge: ${TEST_LONG_MESSAGE_LENGTH}-character message", message: longMessage(), mockCtl: [over_limit: "truncate"]],
+        [name: "Edge: ${TEST_LONG_MESSAGE_LENGTH}-character message", message: longMessage()],
         [name: "Edge: unknown device name", message: "[DEVICE=nosuchdevice123]Test: unknown device name", expect: [device: "nosuchdevice123"]],
         [name: "Edge: unknown sound name", message: "[SOUND=nosuchsound]Test: unknown sound name", expect: [sound: "nosuchsound"]],
         [name: "Edge: image URL that does not resolve", message: "[IMAGE=https://invalid.invalid/x.png]Test: image URL that does not resolve",
@@ -874,8 +874,9 @@ private List getTestCases() {
          expect: [attachment: false, message: "Test: image URL answering JSON"], knownDefect: "D3: a non-stream image response crashes the send"],
         [name: "Mock: the body has no part without headers", mockOnly: true, message: "Test: body shape", noWarnings: true,
          knownDefect: "PR A: an empty part with no headers is appended before the close"],
-        [name: "Mock: an over-long message is trimmed to 1024 characters", mockOnly: true, message: longMessage(), maxLen: [message: 1024],
-         knownDefect: "PR B: fields are not trimmed to Pushover's limits"],
+        [name: "Mock: an over-long URL and URL title still send the message", mockOnly: true,
+         message: "[URL=https://example.com/?p=${'x' * 600}][URLTITLE=${'u' * 150}]Test: over-long URL and URL title",
+         maxLen: [url: 512, url_title: 100], knownDefect: "Pushover refuses a url over 512 or a url_title over 100 characters"],
         [name: "Mock: messagesRemaining follows the reply headers", mockOnly: true, message: "Test: quota headers",
          mockCtl: [quota: [remaining: 4321]], expectAttr: [messagesRemaining: "4320"], knownDefect: "PR D: the X-Limit-App-* headers are not read"],
         [name: "Mock: after a quota 429 the next send is held back", mockOnly: true, expectSent: false, mockRequests: 2,
@@ -1190,7 +1191,7 @@ private mockCall(String method, String path, Map body = null, Map query = null) 
 // notes the request counter, so mockChecks() reads only this case's requests.
 private String mockPrepare(Map testCase) {
     String emergencyMode = testCase.expectAck == "expired" ? "expire:5" : (testCase.manual ? "ack:3" : "manual")
-    Map ctl = [faults: [], over_limit: "reject", strict_parts: false, emergency: emergencyMode,
+    Map ctl = [faults: [], over_limit: "truncate", strict_parts: false, emergency: emergencyMode,
                quota: [limit: 10000, remaining: 10000]] + (testCase.mockCtl ?: [:])
     try {
         Map st = mockCall("POST", "/_mock", ctl) as Map
