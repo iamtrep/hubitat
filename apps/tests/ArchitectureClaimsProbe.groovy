@@ -408,6 +408,13 @@ Map apiRebootArm() {
     atomicState.rebootArmedAt = now()
     atomicState.rebootArmUptime = location.hub.uptime
     runIn(dueSecs, "rebootOneShot")
+    // The other one-shot kinds, and all three with misfire: "ignore". Each records under its own
+    // key: overdue jobs can all run at once at boot and would race on one list.
+    REBOOT_ONESHOTS.each { atomicState.remove(it) }
+    runOnce(new Date(now() + dueSecs * 1000L), "rebootRunOnce")
+    runIn(dueSecs, "rebootIgnRunIn", [misfire: "ignore"])
+    runOnce(new Date(now() + dueSecs * 1000L), "rebootIgnRunOnce", [misfire: "ignore"])
+    runInMillis(dueSecs * 1000L, "rebootIgnMillis", [misfire: "ignore"])
     runIn(3600, "rebootFar")
     schedule("0 * * ? * *", "rebootEveryMinute")
     atomicState.rebootLastBeat = now()
@@ -422,6 +429,12 @@ private void recordReboot(String what) {
 
 void rebootOneShot() { recordReboot("oneShot") }
 void rebootFar() { recordReboot("far") }
+@Field static final List<String> REBOOT_ONESHOTS = ["rebootRunOnce", "rebootIgnRunIn", "rebootIgnRunOnce", "rebootIgnMillis"]
+private void markRun(String key) { atomicState[key] = [at: now(), uptime: location.hub.uptime] }
+void rebootRunOnce() { markRun("rebootRunOnce") }
+void rebootIgnRunIn() { markRun("rebootIgnRunIn") }
+void rebootIgnRunOnce() { markRun("rebootIgnRunOnce") }
+void rebootIgnMillis() { markRun("rebootIgnMillis") }
 void rebootEveryMinute() { recordReboot("everyMinute") }
 void rebootSystemStart(evt) { recordReboot("systemStart") }
 // Last moment the hub was running before the reboot (and every 5 s after it).
@@ -433,7 +446,8 @@ void rebootHeartbeat() {
 Map apiRebootRead() {
     return renderJson([armedAt: atomicState.rebootArmedAt, armUptime: atomicState.rebootArmUptime,
                        lastBeatBeforeReboot: atomicState.rebootLastBeat,
-                       fired: atomicState.rebootFired ?: [], uptime: location.hub.uptime, now: now()])
+                       fired: atomicState.rebootFired ?: [], uptime: location.hub.uptime, now: now(),
+                       oneShots: REBOOT_ONESHOTS.collectEntries { [(it): atomicState[it]] }])
 }
 
 // ── instance never saved with Done: buttons run, runIn does not ──────

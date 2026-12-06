@@ -761,6 +761,13 @@ if DO_REBOOT:
         # ARCHITECTURE.md documents that an overdue one-shot is dropped; a run after the reboot contradicts it.
         check(not one_shot, "a one-shot runIn that fell due while the hub was down was dropped: it never ran and left the job list",
               f"a one-shot runIn that fell due while the hub was down ran after it returned ({len(one_shot)} time(s)); ARCHITECTURE.md says it is dropped")
+        # Recorded, not asserted, until a run settles it: runOnce without misfire, and the three
+        # one-shot kinds with misfire: "ignore", all due while the hub was down.
+        for key, ran in (rb.get("oneShots") or {}).items():
+            if ran:
+                info(f"{key}: ran {round((ran['at'] - rb['armedAt']) / 1000)} s after arming, at uptime {ran['uptime']} s; in job list after: {key in jobs_after}")
+            else:
+                info(f"{key}: never ran; in job list after: {key in jobs_after}")
     check(any(f["what"] == "everyMinute" and f["uptime"] < 600 for f in fired), "the cron schedule resumes after the reboot",
           "the cron schedule did not fire after the reboot")
     check(any(f["what"] == "systemStart" for f in fired), "the systemStart subscription fires", "no systemStart event seen")
