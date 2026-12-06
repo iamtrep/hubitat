@@ -347,6 +347,7 @@ private String endpointFromChild(DeviceWrapper cd) {
 void configure() {
     logTrace "configure()"
     state.codeVersion = CODE_VERSION
+    state.remove("reconfigArmedAt")
     state.remove("pendingDigital")  // left by versions before the digital-type block
     ensureChildren()
 
@@ -479,9 +480,10 @@ List<String> updateFirmware() {
 // Device event parsing
 
 void parse(String description) {
-    if (state.codeVersion != CODE_VERSION) {
-        state.codeVersion = CODE_VERSION
-        runInMillis(1500, "autoConfigure")
+    // configure() records the version, so a lost reconfigure is armed again by a later frame, at most once a minute.
+    if (state.codeVersion != CODE_VERSION && now() - ((state.reconfigArmedAt ?: 0L) as long) >= 60000L) {
+        state.reconfigArmedAt = now()
+        runInMillis(1500, "autoConfigure", [misfire: "ignore"])
     }
 
     Map descMap = zigbee.parseDescriptionAsMap(description)
