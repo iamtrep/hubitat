@@ -217,6 +217,12 @@ check('no Away profile leaves overrides empty', core.seedOverrides(core.defaultC
 check('existing overrides are kept', core.seedOverrides(core.defaultConfig('C') + [overrides: [[modeId: 1L, profile: 'Home']]], seedModes).overrides, [[modeId: 1L, profile: 'Home']])
 check('seeded default config validates', core.validateConfig(core.seedOverrides(core.defaultConfig('C'), seedModes), [scale: 'C', vars: [], modeIds: [1L, 4L]]), [])
 
+// ── overdue wake ──
+check('no recorded wake is not overdue', core.wakeOverdue(null, 1000000L), false)
+check('wake 5 min late is not overdue', core.wakeOverdue(700000L, 1000000L), false)
+check('wake over 5 min late is overdue', core.wakeOverdue(699000L, 1000000L), true)
+check('future wake is not overdue', core.wakeOverdue(2000000L, 1000000L), false)
+
 // ── overdue write check ──
 check('no pending check is not overdue', core.verifyOverdue(null, 100000L), false)
 check('check 30 s old is not overdue', core.verifyOverdue([writes: [], at: 70000L], 100000L), false)

@@ -15,7 +15,7 @@ import com.hubitat.hub.domain.State
 import groovy.transform.CompileStatic
 import groovy.transform.Field
 
-@Field static final String CODE_VERSION = "0.6.0"
+@Field static final String CODE_VERSION = "0.6.1"
 
 definition(
     name: "HVAC Scheduler Program",
@@ -1264,6 +1264,9 @@ void initialize() {
     if ((state.rt as Map).verify) runIn(30, "verifyWrites")
     occupancySeed()
     subscribeAll()
+    // Watchdog for the wake chain (ARCHITECTURE.md, Shared hub resources, rule 6); random offset.
+    Random rng = new Random()
+    schedule("${rng.nextInt(60)} ${rng.nextInt(15)}/15 * ? * *", "wakeWatchdog")
     state.liveSig = liveSig()
     if (debugEnable || traceEnable) runIn(1800, "logsOff")
     evaluate("initialize", false)
@@ -1533,7 +1536,10 @@ void evaluate(String why, boolean force, String onlyId = null) {
 }
 
 void armWake(Map cfg, Map rt, Map ctx) {
-    if (!(debugEnable && settings.testClock)) runOnce(new Date(nextWake(cfg, rt, ctx)), "wakeHandler")
+    if (debugEnable && settings.testClock) { state.remove("wakeAt"); return }
+    long at = nextWake(cfg, rt, ctx)
+    state.wakeAt = at
+    runOnce(new Date(at), "wakeHandler", [misfire: "ignore"])
 }
 
 void applyTarget(Map cfg, Map rt, Map target, boolean force, String onlyId) {
@@ -1664,6 +1670,14 @@ void publish(Map cfg, Map rt, Map target, Map ctx) {
 // ── Handlers ──────────────────────────────────────────────────────────
 
 void wakeHandler() { checkVersion(); evaluate("wake", false) }
+// A wake that never ran (an exception before the re-arm, an unschedule) would stop the schedule until the next event.
+void wakeWatchdog() {
+    checkVersion()
+    if (wakeOverdue(state.wakeAt as Long, now())) {
+        logWarn "the schedule's wake did not run; evaluating now"
+        evaluate("wake watchdog", false)
+    }
+}
 void modeHandler(evt) { checkVersion(); logEvt "mode ${evt.value}"; evaluate("mode", false) }
 void pauseSwitchHandler(evt) { checkVersion(); logEvt "pause switch ${evt.displayName} ${evt.value}"; evaluate("pause switch", false) }
 void ecoSwitchHandler(evt) { checkVersion(); logEvt "eco switch ${evt.displayName} ${evt.value}"; evaluate("eco switch", false) }
@@ -1859,11 +1873,18 @@ Map apiDocument() {
 
 void checkVersion(boolean reinit = true) {
     if (state.version == CODE_VERSION) return
-    logVer "version ${CODE_VERSION} (was ${state.version})"
-    state.version = CODE_VERSION
     migratePauseSwitch()
     ensureScheduleIds()
-    if (reinit) runIn(1, "updated")
+    if (!reinit) {
+        logVer "version ${CODE_VERSION} (was ${state.version})"
+        state.version = CODE_VERSION
+        state.remove("reinitArmedAt")
+        return
+    }
+    // The version is recorded by initialize(), so a lost re-init job is scheduled again by a later event.
+    if (now() - ((state.reinitArmedAt ?: 0L) as long) < 60000L) return
+    state.reinitArmedAt = now()
+    runIn(1, "updated", [misfire: "ignore"])
 }
 
 // Before 0.3.0 a program had one pause switch and a state; it joins the matching list.
@@ -2294,6 +2315,12 @@ Map seedOverrides(Map cfg, List<Map> modes) {
     boolean hasProfile = (cfg.profiles as List<Map>)?.any { Map p -> p.name == 'Away' }
     if (away == null || !hasProfile || cfg.overrides) return cfg
     return cfg + [overrides: [[modeId: away.id as Long, profile: 'Away']]]
+}
+
+// A wake runs late when the scheduler is busy; 5 min past its time it was lost.
+@CompileStatic
+boolean wakeOverdue(Long wakeAt, long now) {
+    return wakeAt != null && now - wakeAt > 300000L
 }
 
 // A write check is due 30 s after the latest write; past 60 s its job was lost.
