@@ -278,14 +278,18 @@ private void tryAutoRecovery() {
     // Automatic path from checkHealth() — respects the user's recoveryMode
     // preference and won't double-start an already-active probe loop.
     String mode = recoveryMode ?: "Normal"
-    if (mode == "Disabled" || state.recoveryActive) return
+    if (mode == "Disabled") return
+    // A probe loop whose last probe is long overdue was lost and no longer counts as active (ARCHITECTURE.md,
+    // Shared hub resources, rule 7).
+    if (state.recoveryActive && !probeLoopStale(state.lastProbeAt as Long, now(), recoveryIntervalForMode())) return
 
     int intervalSeconds = recoveryIntervalForMode()
 
     state.recoveryActive = true
+    state.lastProbeAt = now()
     logInfo("Recovery : Starting ${mode} mode (every ${intervalSeconds}s)")
     rebindClusters()
-    runIn(intervalSeconds, "recoveryProbe")
+    runIn(intervalSeconds, "recoveryProbe", [misfire: "ignore"])
 }
 
 void startRecovery() {
@@ -294,10 +298,11 @@ void startRecovery() {
     unschedule("recoveryProbe")
     int intervalSeconds = (recoveryMode ?: "Normal") == "Disabled" ? RECOVERY_PROBE_INTERVAL_SECONDS : recoveryIntervalForMode()
     state.recoveryActive = true
+    state.lastProbeAt = now()
     logInfo("Recovery : Manual start (probing every ${intervalSeconds}s)")
     rebindClusters()
     sendZigbeeCommands(zigbee.readAttribute(0x0000, 0x0004))
-    runIn(intervalSeconds, "recoveryProbe")
+    runIn(intervalSeconds, "recoveryProbe", [misfire: "ignore"])
 }
 
 void stopRecovery() {
@@ -310,9 +315,15 @@ void recoveryProbe() {
     // No early-exit check here — updateHealthStatus() unschedules this when a
     // frame arrives. Using healthStatus as a stop signal is unreliable for
     // devices that were silent at install (it stays at the seeded "online").
+    state.lastProbeAt = now()
     logCmd("Recovery : Sending probe (readAttribute 0x0000/0x0004)")
     sendZigbeeCommands(zigbee.readAttribute(0x0000, 0x0004))
-    runIn(recoveryIntervalForMode(), "recoveryProbe")
+    runIn(recoveryIntervalForMode(), "recoveryProbe", [misfire: "ignore"])
+}
+
+// Stale when the last probe is older than two intervals plus 5 min; no recorded probe counts as stale.
+static boolean probeLoopStale(Long lastProbeAt, long nowMs, int intervalSeconds) {
+    return lastProbeAt == null || nowMs - lastProbeAt > 2000L * intervalSeconds + 300000L
 }
 
 private int recoveryIntervalForMode() {
