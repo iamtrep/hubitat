@@ -74,6 +74,17 @@ t('reminder text carries the count and the start time') {
     String s = I.reminderText('all errors', [count: 31, firstAt: 0L], '[home/dev/error] X: boom', 60 * MIN, utc)
     assert s == 'all errors: still happening, 31× since 00:00: [home/dev/error] X: boom'
 }
+t('the last notice keeps a long line whole, up to the summary limit') {
+    String line = '[local/dev/error] Pushover (mock) test: groovy.lang.MissingMethodException: No signature of method: java.util.HashMap.available() is applicable for argument types: () values: [] on line 648 (method deviceNotification)'
+    Map inc = [:]
+    I.incidentStep(inc, 'k', 1, 0L, 60 * MIN, line)
+    I.incidentStep(inc, 'k', 1, MIN, 60 * MIN, line)
+    String s = I.endedText('Maison (Pro): all errors', I.endIdle(inc, 90 * MIN, { 30 * MIN }).ended[0], 90 * MIN, utc)
+    assert s.endsWith('(method deviceNotification)')
+    String huge = I.endedText('all errors', [count: 2, firstAt: 0L, lastAt: MIN, text: I.clip('x' * 5000, I.INCIDENT_TEXT_MAX)], 2 * MIN, utc)
+    assert huge.length() <= I.SUMMARY_MAX
+    assert I.reminderText('all errors', [count: 2, firstAt: 0L], 'x' * 5000, MIN, utc).length() <= I.SUMMARY_MAX
+}
 t('a reminder delay of 0 notifies every repeat and keeps no incident') {
     Map inc = [:]
     3.times { assert I.incidentStep(inc, 'k', 1, it * MIN, 0L, 'x').action == 'notify' }

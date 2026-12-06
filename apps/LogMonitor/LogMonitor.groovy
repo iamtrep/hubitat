@@ -1070,7 +1070,7 @@ private boolean isRateLimited(Map filter) {
 // A line seen once stays known this long, so an hourly or daily repeat joins its incident.
 @Field static final long SINGLE_KEEP_MS = 86400000L
 @Field static final int MAX_INCIDENTS = 50
-@Field static final int INCIDENT_TEXT_MAX = 200
+@Field static final int INCIDENT_TEXT_MAX = 900  // the last notice carries it; with its prefix it stays under SUMMARY_MAX
 @Field static final int SUMMARY_MAX = 1000      // Pushover's message limit is 1024
 @Field static final long DIGEST_INTERVAL_MS = 900000L
 @Field static final int MAX_HELD = 50
@@ -1165,11 +1165,11 @@ static String clock(long ms, long nowMs, TimeZone tz) {
 }
 
 static String reminderText(String label, Map step, String formatted, long nowMs, TimeZone tz) {
-    return "${label}: still happening, ${step.count}× since ${clock(step.firstAt as long, nowMs, tz)}: ${formatted}".toString()
+    return clip("${label}: still happening, ${step.count}× since ${clock(step.firstAt as long, nowMs, tz)}: ${formatted}".toString(), SUMMARY_MAX)
 }
 
 static String endedText(String label, Map inc, long nowMs, TimeZone tz) {
-    return "${label}: stopped after ${inc.count}× from ${clock(inc.firstAt as long, nowMs, tz)} to ${clock(inc.lastAt as long, nowMs, tz)}: ${inc.text}".toString()
+    return clip("${label}: stopped after ${inc.count}× from ${clock(inc.firstAt as long, nowMs, tz)} to ${clock(inc.lastAt as long, nowMs, tz)}: ${inc.text}".toString(), SUMMARY_MAX)
 }
 
 // True when the hour's budget is used up. Drops send times older than an hour.
