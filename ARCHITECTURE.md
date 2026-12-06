@@ -358,6 +358,8 @@ Prior art: Node-RED keeps stored passwords out of the editor and shows a placeho
 
 ### Firmware-dependent platform APIs
 
+The oldest supported firmware is 2.5.0. Code must run on it, or check the firmware and fall back as below. HTTP replies differ between 2.5.0 and later builds (HttpClient 4 before 2.5.1, HttpClient 5 from 2.5.1); the [HTTP subsystem](docs/hubitat-platform-notes.md#http-subsystem) notes say which idioms work on both.
+
 A platform method whose signature changed between firmware releases throws on a hub that runs the older one. Compare `location.hub.firmwareVersionString` against the first release that has the signature, store the result, and branch on it. Compare the version components as integers, since string comparison puts `2.4.10` before `2.4.9`. Reference: IPReachabilitySensor's `supportsPingTimeout()`, which picks `NetworkUtils.ping(ip, count, timeout)` when the firmware supports it and `NetworkUtils.ping(ip, count)` otherwise.
 
 ## Apps

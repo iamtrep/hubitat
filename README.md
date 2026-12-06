@@ -7,6 +7,8 @@ SPDX-License-Identifier: MIT
 
 Personal collection of apps, drivers, and integrations for the [Hubitat Elevation](https://hubitat.com/) home automation platform.
 
+Everything here runs on Hubitat firmware 2.5.0 or later.
+
 ## Apps
 
 Automation apps for HVAC, humidity control, peak energy management, device monitoring, sensor aggregation, Zigbee inspection and hub administration. See [`apps/`](apps/README.md) for the full list.
