@@ -23,6 +23,9 @@
  *                                          tester's own endpoint (OAuth enabled by the app itself)
  *     v1.2.0   2026-10-07  @hubitrep       Optional Pushover login: the acknowledgement run acknowledges its
  *                                          own message through the Open Client API
+ *     v1.3.0   2026-12-06  @hubitrep       Mock mode: with a mock Pushover server's address set, each case also
+ *                                          checks the request the mock received, field by field; mock-only
+ *                                          cases cover faults, the quota and known driver defects (XFAIL)
  *
  *  Description:
  *      A button-driven test app that exercises every feature of the Pushover Notifications driver.
@@ -41,8 +44,17 @@
  *      Pushover login on the main page, the app acknowledges it through Pushover's Open Client API.
  *      The login keeps only the Open Client session secret, encrypted with the hub's key; the
  *      password setting is cleared.
+ *
+ *      Mock mode: with the address of a mock Pushover server set (one that records each request and
+ *      answers GET /_requests and POST /_mock control calls), and a device whose driver build sends to
+ *      it, each case also checks what the mock received: the fields it expects, and for some cases
+ *      the number of requests or device attributes. The mock acknowledges or expires emergency
+ *      messages itself, so the acknowledgement case runs unattended. Mock-only cases inject faults
+ *      (5xx, quota 429, hung and dropped connections) and cover known driver defects; a known defect
+ *      that still fails is XFAIL, and one that passes is XPASS (fixed: make it a plain case).
  */
 
+import groovy.json.JsonOutput
 import groovy.transform.Field
 import java.util.concurrent.ConcurrentHashMap
 
@@ -107,6 +119,8 @@ Map mainPage() {
     dynamicPage(name: "mainPage", install: true, uninstall: true) {
         section("Device Selection") {
             input "pushoverDevice", "capability.notification", title: "Select Pushover Device", required: true, submitOnChange: true
+            input "mockUrl", "text", title: "Mock Pushover server (blank: the real Pushover)", required: false, submitOnChange: true,
+                description: "e.g. http://192.0.2.10:18471; the device must use a driver build that sends there"
         }
         if (pushoverDevice) {
             section("Automated Test Run") {
@@ -138,7 +152,10 @@ Map mainPage() {
                     int passed = state.testResults.count { it.status == "pass" }
                     int failed = state.testResults.count { it.status == "fail" }
                     int skipped = state.testResults.count { it.status == "skipped" }
-                    paragraph "<b>Last Run:</b> ${passed} passed, ${failed} failed, ${skipped} skipped"
+                    int xfail = state.testResults.count { it.status == "xfail" }
+                    int xpass = state.testResults.count { it.status == "xpass" }
+                    String known = (xfail || xpass) ? ", ${xfail} known defects, ${xpass} XPASS" : ""
+                    paragraph "<b>Last Run${state.lastRunMock ? ' (mock)' : ''}:</b> ${passed} passed, ${failed} failed, ${skipped} skipped${known}"
                     href "testResults", title: "View Detailed Results", description: "See pass/fail for each test"
                 }
             }
@@ -396,8 +413,10 @@ Map testResults() {
                 int passed = state.testResults.count { it.status == "pass" }
                 int failed = state.testResults.count { it.status == "fail" }
                 int skipped = state.testResults.count { it.status == "skipped" }
+                int xfail = state.testResults.count { it.status == "xfail" }
+                int xpass = state.testResults.count { it.status == "xpass" }
                 int total = state.testResults.size()
-                paragraph "<b>${passed}</b> passed / <b>${failed}</b> failed / <b>${skipped}</b> skipped (${total} total)"
+                paragraph "<b>${passed}</b> passed / <b>${failed}</b> failed / <b>${skipped}</b> skipped / <b>${xfail}</b> known defects / <b>${xpass}</b> XPASS (${total} total)"
                 if (state.testRunStartTime) paragraph "<b>Started:</b> ${state.testRunStartTime}"
                 if (state.testRunEndTime) paragraph "<b>Finished:</b> ${state.testRunEndTime}"
             }
@@ -408,6 +427,10 @@ Map testResults() {
                         statusLabel = '<font color="green"><b>PASS</b></font>'
                     } else if (result.status == "fail") {
                         statusLabel = '<font color="red"><b>FAIL</b></font>'
+                    } else if (result.status == "xfail") {
+                        statusLabel = '<font color="darkorange"><b>XFAIL</b></font>'
+                    } else if (result.status == "xpass") {
+                        statusLabel = '<font color="blue"><b>XPASS</b></font>'
                     } else {
                         statusLabel = '<font color="gray"><b>SKIP</b></font>'
                     }
@@ -684,7 +707,13 @@ private String longMessage() {
 }
 
 private String callbackUrl() {
-    return "${getFullApiServerUrl()}/pushoverCallback?access_token=${state.accessToken}"
+    // The mock calls back from the LAN; Pushover from the internet, through the cloud endpoint.
+    String base = mockMode() ? getFullLocalApiServerUrl() : getFullApiServerUrl()
+    return "${base}/pushoverCallback?access_token=${state.accessToken}"
+}
+
+private String imageUrl() {
+    return mockMode() ? "${mockBase()}/img/test.jpg" : TEST_IMAGE_URL
 }
 
 private String emergencyCallbackMessage() {
@@ -712,91 +741,148 @@ private Map getDeviceAttributes() {
 // ========================================
 // AUTOMATED TEST RUN
 // ========================================
+// expect: fields the mock must receive in the last messages.json request (mock mode only):
+// a String must match, null means the field is absent, a List lists the accepted values, and
+// "attachment" is true when a JPEG is attached. Other mock-mode keys: mockCtl (a control call
+// before the case), mockOnly, mockRequests (messages.json requests the case makes), expectAttr
+// (device attributes afterwards), maxLen (field lengths), noWarnings (the mock's parser had no
+// complaint), expectSent: false (no notificationText event), knownDefect (XFAIL until fixed).
 private List getTestCases() {
+    String img = imageUrl()
+    String mock = mockBase()
+    Map em60 = [priority: "2", retry: "60", expire: "900"]
     return [
         // Priority tests
-        [name: "Default Priority", message: "Test: default priority (no prefix)"],
-        [name: "Lowest Priority [S]", message: "[S]Test: lowest priority (-2)"],
-        [name: "Low Priority [L]", message: "[L]Test: low priority (-1)"],
-        [name: "Normal Priority [N]", message: "[N]Test: normal priority (0)"],
-        [name: "High Priority [H]", message: "[H]Test: high priority (1)"],
-        [name: "Emergency Priority [E]", message: "[E]Test: emergency priority (2) - ACK to stop", emergency: true, after: "cancel"],
+        [name: "Default Priority", message: "Test: default priority (no prefix)",
+         expect: [priority: ["0", null], message: "Test: default priority (no prefix)", title: null, html: null]],
+        [name: "Lowest Priority [S]", message: "[S]Test: lowest priority (-2)", expect: [priority: "-2", message: "Test: lowest priority (-2)"]],
+        [name: "Low Priority [L]", message: "[L]Test: low priority (-1)", expect: [priority: "-1", message: "Test: low priority (-1)"]],
+        [name: "Normal Priority [N]", message: "[N]Test: normal priority (0)", expect: [priority: "0", message: "Test: normal priority (0)"]],
+        [name: "High Priority [H]", message: "[H]Test: high priority (1)", expect: [priority: "1", message: "Test: high priority (1)"]],
+        [name: "Emergency Priority [E]", message: "[E]Test: emergency priority (2) - ACK to stop", emergency: true, after: "cancel", expect: em60],
 
         // Formatting tests
-        [name: "Basic HTML", message: "[HTML]Test: <b>HTML mode</b> is active"],
-        [name: "HTML Bold", message: "[HTML]Test: this is <b>bold text</b>"],
-        [name: "HTML Italic", message: "[HTML]Test: this is <i>italic text</i>"],
-        [name: "HTML Underline", message: "[HTML]Test: this is <u>underlined text</u>"],
-        [name: "HTML Color", message: '[HTML]Test: this is <font color="#FF0000">red text</font>'],
-        [name: "HTML Combined", message: '[HTML]Test: <b>bold</b> and <i>italic</i> and <font color="#0000FF">blue</font>'],
-        [name: "HTML [OPEN]/[CLOSE]", message: "[HTML]Test: [OPEN]b[CLOSE]bold via OPEN/CLOSE[OPEN]/b[CLOSE]"],
-        [name: "HTML \u2264/\u2265 chars", message: "[HTML]Test: \u2264b\u2265bold via custom chars\u2264/b\u2265"],
-        [name: "Newlines", message: "Test: line one\\nline two\\nline three"],
+        [name: "Basic HTML", message: "[HTML]Test: <b>HTML mode</b> is active", expect: [html: "1", message: "Test: <b>HTML mode</b> is active"]],
+        [name: "HTML Bold", message: "[HTML]Test: this is <b>bold text</b>", expect: [html: "1", message: "Test: this is <b>bold text</b>"]],
+        [name: "HTML Italic", message: "[HTML]Test: this is <i>italic text</i>", expect: [html: "1", message: "Test: this is <i>italic text</i>"]],
+        [name: "HTML Underline", message: "[HTML]Test: this is <u>underlined text</u>", expect: [html: "1", message: "Test: this is <u>underlined text</u>"]],
+        [name: "HTML Color", message: '[HTML]Test: this is <font color="#FF0000">red text</font>', expect: [html: "1", message: 'Test: this is <font color="#FF0000">red text</font>']],
+        [name: "HTML Combined", message: '[HTML]Test: <b>bold</b> and <i>italic</i> and <font color="#0000FF">blue</font>',
+         expect: [html: "1", message: 'Test: <b>bold</b> and <i>italic</i> and <font color="#0000FF">blue</font>']],
+        [name: "HTML [OPEN]/[CLOSE]", message: "[HTML]Test: [OPEN]b[CLOSE]bold via OPEN/CLOSE[OPEN]/b[CLOSE]", expect: [html: "1", message: "Test: <b>bold via OPEN/CLOSE</b>"]],
+        [name: "HTML ≤/≥ chars", message: "[HTML]Test: ≤b≥bold via custom chars≤/b≥", expect: [html: "1", message: "Test: <b>bold via custom chars</b>"]],
+        [name: "Newlines", message: "Test: line one\\nline two\\nline three", expect: [html: "1", message: "Test: line one<br>line two<br>line three"]],
 
         // Bracket option tests
-        [name: "Bracket [TITLE]", message: "[TITLE=Test Title]Test: message with custom title"],
-        [name: "Bracket [SOUND]", message: "[SOUND=${TEST_SOUND}]Test: message with ${TEST_SOUND} sound"],
-        [name: "Bracket [DEVICE]", message: "[DEVICE=${TEST_DEVICE}]Test: message sent to ${TEST_DEVICE}"],
-        [name: "Bracket [URL]", message: "[URL=${TEST_URL}]Test: message with clickable URL"],
-        [name: "Bracket [URL]+[URLTITLE]", message: "[URL=${TEST_URL}][URLTITLE=${TEST_URL_TITLE}]Test: URL with display title"],
-        [name: "Bracket [IMAGE]", message: "[IMAGE=${TEST_IMAGE_URL}]Test: message with custom icon"],
-        [name: "Bracket [SELFDESTRUCT]", message: "[SELFDESTRUCT=${TEST_SELFDESTRUCT_SHORT}]Test: this message auto-deletes in ${TEST_SELFDESTRUCT_SHORT} seconds"],
+        [name: "Bracket [TITLE]", message: "[TITLE=Test Title]Test: message with custom title", expect: [title: "Test Title", message: "Test: message with custom title"]],
+        [name: "Bracket [SOUND]", message: "[SOUND=${TEST_SOUND}]Test: message with ${TEST_SOUND} sound", expect: [sound: TEST_SOUND, message: "Test: message with ${TEST_SOUND} sound".toString()]],
+        [name: "Bracket [DEVICE]", message: "[DEVICE=${TEST_DEVICE}]Test: message sent to ${TEST_DEVICE}", expect: [device: null],
+         knownDefect: "D1: a device tag ALL is lowercased before the ALL check"],
+        [name: "Bracket [URL]", message: "[URL=${TEST_URL}]Test: message with clickable URL", expect: [url: TEST_URL, url_title: null]],
+        [name: "Bracket [URL]+[URLTITLE]", message: "[URL=${TEST_URL}][URLTITLE=${TEST_URL_TITLE}]Test: URL with display title", expect: [url: TEST_URL, url_title: TEST_URL_TITLE]],
+        [name: "Bracket [IMAGE]", message: "[IMAGE=${img}]Test: message with custom icon", expect: [attachment: true, message: "Test: message with custom icon"]],
+        [name: "Bracket [SELFDESTRUCT]", message: "[SELFDESTRUCT=${TEST_SELFDESTRUCT_SHORT}]Test: this message auto-deletes in ${TEST_SELFDESTRUCT_SHORT} seconds",
+         expect: [ttl: "${TEST_SELFDESTRUCT_SHORT}".toString()]],
 
         // Legacy option tests
-        [name: "Legacy ^title^", message: "^Test Title^Test: message with legacy title syntax"],
-        [name: "Legacy #sound#", message: "#${TEST_SOUND}#Test: message with legacy sound syntax"],
-        [name: "Legacy *device*", message: "*${TEST_DEVICE}*Test: message with legacy device syntax"],
-        [name: "Legacy \u00a7url\u00a7", message: "\u00a7${TEST_URL}\u00a7Test: message with legacy URL syntax"],
-        [name: "Legacy \u00a7url\u00a7+\u00a4title\u00a4", message: "\u00a7${TEST_URL}\u00a7\u00a4${TEST_URL_TITLE}\u00a4Test: legacy URL with title"],
-        [name: "Legacy \u00a8image\u00a8", message: "\u00a8${TEST_IMAGE_URL}\u00a8Test: legacy image syntax"],
+        [name: "Legacy ^title^", message: "^Test Title^Test: message with legacy title syntax", expect: [title: "Test Title", message: "Test: message with legacy title syntax"]],
+        [name: "Legacy #sound#", message: "#${TEST_SOUND}#Test: message with legacy sound syntax", expect: [sound: TEST_SOUND]],
+        [name: "Legacy *device*", message: "*${TEST_DEVICE}*Test: message with legacy device syntax", expect: [device: null],
+         knownDefect: "D1: a device tag ALL is lowercased before the ALL check"],
+        [name: "Legacy §url§", message: "§${TEST_URL}§Test: message with legacy URL syntax", expect: [url: TEST_URL]],
+        [name: "Legacy §url§+¤title¤", message: "§${TEST_URL}§¤${TEST_URL_TITLE}¤Test: legacy URL with title", expect: [url: TEST_URL, url_title: TEST_URL_TITLE]],
+        [name: "Legacy ¨image¨", message: "¨${img}¨Test: legacy image syntax", expect: [attachment: true]],
 
         // Emergency tests
-        [name: "Emergency Default", message: "[E]Test: emergency with driver defaults - ACK to stop", emergency: true, after: "cancel"],
-        [name: "Emergency Retry+Expire", message: "[E][EM.RETRY=${TEST_EMERGENCY_RETRY}][EM.EXPIRE=${TEST_EMERGENCY_EXPIRE}]Test: retry ${TEST_EMERGENCY_RETRY}s, expire ${TEST_EMERGENCY_EXPIRE}s - ACK to stop", emergency: true, after: "cancel"],
-        [name: "Emergency Min Retry", message: "[E][EM.RETRY=${TEST_EMERGENCY_RETRY_UNDER_MIN}]Test: retry=${TEST_EMERGENCY_RETRY_UNDER_MIN} should clamp to 30 - ACK to stop", emergency: true, after: "cancel"],
-        [name: "Emergency Max Expire", message: "[E][EM.EXPIRE=${TEST_EMERGENCY_EXPIRE_OVER_MAX}]Test: expire=${TEST_EMERGENCY_EXPIRE_OVER_MAX} should clamp to 10800 - ACK to stop", emergency: true, after: "cancel"],
-        [name: "Emergency Legacy Retry+Expire", message: "[E]\u00a9${TEST_EMERGENCY_RETRY}\u00a9\u2122${TEST_EMERGENCY_EXPIRE}\u2122Test: legacy retry ${TEST_EMERGENCY_RETRY}s, expire ${TEST_EMERGENCY_EXPIRE}s - ACK to stop", emergency: true, after: "cancel"],
-        [name: "Emergency Callback URL", message: emergencyCallbackMessage(), emergency: true, after: "cancel"],
-        [name: "Emergency Poll -> Expired", message: emergencyPollMessage(), emergency: true, expectAck: "expired"],
+        [name: "Emergency Default", message: "[E]Test: emergency with driver defaults - ACK to stop", emergency: true, after: "cancel", expect: em60],
+        [name: "Emergency Retry+Expire", message: "[E][EM.RETRY=${TEST_EMERGENCY_RETRY}][EM.EXPIRE=${TEST_EMERGENCY_EXPIRE}]Test: retry ${TEST_EMERGENCY_RETRY}s, expire ${TEST_EMERGENCY_EXPIRE}s - ACK to stop", emergency: true, after: "cancel",
+         expect: [priority: "2", retry: "30", expire: "60"]],
+        [name: "Emergency Min Retry", message: "[E][EM.RETRY=${TEST_EMERGENCY_RETRY_UNDER_MIN}]Test: retry=${TEST_EMERGENCY_RETRY_UNDER_MIN} should clamp to 30 - ACK to stop", emergency: true, after: "cancel",
+         expect: [retry: "30"]],
+        [name: "Emergency Max Expire", message: "[E][EM.EXPIRE=${TEST_EMERGENCY_EXPIRE_OVER_MAX}]Test: expire=${TEST_EMERGENCY_EXPIRE_OVER_MAX} should clamp to 10800 - ACK to stop", emergency: true, after: "cancel",
+         expect: [expire: "10800"]],
+        [name: "Emergency Legacy Retry+Expire", message: "[E]©${TEST_EMERGENCY_RETRY}©™${TEST_EMERGENCY_EXPIRE}™Test: legacy retry ${TEST_EMERGENCY_RETRY}s, expire ${TEST_EMERGENCY_EXPIRE}s - ACK to stop", emergency: true, after: "cancel",
+         expect: [retry: "30", expire: "60"]],
+        [name: "Emergency Callback URL", message: emergencyCallbackMessage(), emergency: true, after: "cancel", expect: [priority: "2", callback: TEST_URL]],
+        [name: "Emergency Poll -> Expired", message: emergencyPollMessage(), emergency: true, expectAck: "expired", expect: [retry: "30", expire: "60"]],
         [name: "Pref: emergency poll, retry, expire -> Expired", message: "[E]Test: polling from preferences, expires in ${TEST_EMERGENCY_EXPIRE}s", emergency: true, expectAck: "expired",
-         prefs: [emPollInterval: [TEST_EMERGENCY_POLL, "number"], retry: [TEST_EMERGENCY_RETRY, "number"], expire: [TEST_EMERGENCY_EXPIRE, "number"]]],
+         prefs: [emPollInterval: [TEST_EMERGENCY_POLL, "number"], retry: [TEST_EMERGENCY_RETRY, "number"], expire: [TEST_EMERGENCY_EXPIRE, "number"]],
+         expect: [retry: "30", expire: "60"]],
         [name: "Pref: emergency callback URL", message: "[E]Test: callback URL from preferences - cancelled by the tester", emergency: true, after: "cancel",
-         prefs: [emCallbackUrl: [TEST_URL, "text"]]],
-        [name: "Second emergency replaces the first", emergency: true, after: "cancel", pendingCount: 2,
+         prefs: [emCallbackUrl: [TEST_URL, "text"]], expect: [callback: TEST_URL]],
+        [name: "Second emergency replaces the first", emergency: true, after: "cancel", pendingCount: 2, mockRequests: 2,
          messages: ["[E][EM.RETRY=${TEST_EMERGENCY_RETRY}][EM.EXPIRE=${TEST_EMERGENCY_EXPIRE}]Test: first of two, expires in ${TEST_EMERGENCY_EXPIRE}s",
-                    "[E][EM.POLL=${TEST_EMERGENCY_POLL}]Test: second of two - cancelled by the tester"]],
+                    "[E][EM.POLL=${TEST_EMERGENCY_POLL}]Test: second of two - cancelled by the tester"],
+         expect: [priority: "2", message: "Test: second of two - cancelled by the tester"]],
         [name: "Cancel with nothing pending", type: "cancel", emergency: true],
 
-        // Manual: only in the acknowledgement run
+        // Manual against Pushover, acknowledged by the mock in mock mode
         [name: "Emergency acknowledged + callback", message: "[E][EM.POLL=${TEST_EMERGENCY_POLL}][EM.EXPIRE=${TEST_MANUAL_ACK_TIMEOUT_SECONDS}]Test: ACKNOWLEDGE this message",
          emergency: true, manual: true, callback: true, expectAck: "acknowledged", timeoutSec: TEST_MANUAL_ACK_TIMEOUT_SECONDS],
 
         // Combination tests
-        [name: "Combo: High+HTML+Title", message: "[H][HTML][TITLE=Alert]Test: <b>high priority HTML</b> with custom title"],
-        [name: "Combo: URL+Image+Sound", message: "[TITLE=Link Test][URL=${TEST_URL}][URLTITLE=${TEST_URL_TITLE}][SOUND=${TEST_SOUND_ALT}][IMAGE=${TEST_IMAGE_URL}]Test: title, URL, sound, and image combined"],
-        [name: "Combo: Low+SelfDestruct+Title", message: "[L][SELFDESTRUCT=${TEST_SELFDESTRUCT_LONG}][TITLE=Temp Msg]Test: low priority, auto-deletes in ${TEST_SELFDESTRUCT_LONG}s"],
-        [name: "Combo: Kitchen Sink", message: "[H][HTML][TITLE=Kitchen Sink][SOUND=${TEST_SOUND}][URL=${TEST_URL}][URLTITLE=${TEST_URL_TITLE}][IMAGE=${TEST_IMAGE_URL}]Test: <b>all options</b> at once"],
-        [name: "Combo: Newline+HTML+Bold+Color", message: '[HTML]Test: line one\\n[OPEN]b[CLOSE]bold on line two[OPEN]/b[CLOSE]\\n\u2264font color="#FF0000"\u2265red on line three\u2264/font\u2265'],
-        [name: "Combo: Mixed Syntax", message: "[H]^Mixed Syntax^#${TEST_SOUND}#Test: high priority with legacy title and sound"],
+        [name: "Combo: High+HTML+Title", message: "[H][HTML][TITLE=Alert]Test: <b>high priority HTML</b> with custom title",
+         expect: [priority: "1", html: "1", title: "Alert", message: "Test: <b>high priority HTML</b> with custom title"]],
+        [name: "Combo: URL+Image+Sound", message: "[TITLE=Link Test][URL=${TEST_URL}][URLTITLE=${TEST_URL_TITLE}][SOUND=${TEST_SOUND_ALT}][IMAGE=${img}]Test: title, URL, sound, and image combined",
+         expect: [title: "Link Test", url: TEST_URL, url_title: TEST_URL_TITLE, sound: TEST_SOUND_ALT, attachment: true, message: "Test: title, URL, sound, and image combined"]],
+        [name: "Combo: Low+SelfDestruct+Title", message: "[L][SELFDESTRUCT=${TEST_SELFDESTRUCT_LONG}][TITLE=Temp Msg]Test: low priority, auto-deletes in ${TEST_SELFDESTRUCT_LONG}s",
+         expect: [priority: "-1", ttl: "${TEST_SELFDESTRUCT_LONG}".toString(), title: "Temp Msg"]],
+        [name: "Combo: Kitchen Sink", message: "[H][HTML][TITLE=Kitchen Sink][SOUND=${TEST_SOUND}][URL=${TEST_URL}][URLTITLE=${TEST_URL_TITLE}][IMAGE=${img}]Test: <b>all options</b> at once",
+         expect: [priority: "1", html: "1", title: "Kitchen Sink", sound: TEST_SOUND, url: TEST_URL, url_title: TEST_URL_TITLE, attachment: true, message: "Test: <b>all options</b> at once"]],
+        [name: "Combo: Newline+HTML+Bold+Color", message: '[HTML]Test: line one\\n[OPEN]b[CLOSE]bold on line two[OPEN]/b[CLOSE]\\n≤font color="#FF0000"≥red on line three≤/font≥',
+         expect: [html: "1", message: 'Test: line one<br><b>bold on line two</b><br><font color="#FF0000">red on line three</font>']],
+        [name: "Combo: Mixed Syntax", message: "[H]^Mixed Syntax^#${TEST_SOUND}#Test: high priority with legacy title and sound",
+         expect: [priority: "1", title: "Mixed Syntax", sound: TEST_SOUND, message: "Test: high priority with legacy title and sound"]],
 
         // Edge cases: Pushover accepts these, so each expects notificationText
-        [name: "Edge: title only (empty text is sent as a placeholder)", message: "[TITLE=Test: title only, no text]"],
-        [name: "Edge: ${TEST_LONG_MESSAGE_LENGTH}-character message", message: longMessage()],
-        [name: "Edge: unknown device name", message: "[DEVICE=nosuchdevice123]Test: unknown device name"],
-        [name: "Edge: unknown sound name", message: "[SOUND=nosuchsound]Test: unknown sound name"],
-        [name: "Edge: image URL that does not resolve", message: "[IMAGE=https://invalid.invalid/x.png]Test: image URL that does not resolve"],
+        [name: "Edge: title only (empty text is sent as a placeholder)", message: "[TITLE=Test: title only, no text]",
+         expect: [title: "Test: title only, no text", message: Character.toString((char) 128)]],
+        [name: "Edge: ${TEST_LONG_MESSAGE_LENGTH}-character message", message: longMessage(), mockCtl: [over_limit: "truncate"]],
+        [name: "Edge: unknown device name", message: "[DEVICE=nosuchdevice123]Test: unknown device name", expect: [device: "nosuchdevice123"]],
+        [name: "Edge: unknown sound name", message: "[SOUND=nosuchsound]Test: unknown sound name", expect: [sound: "nosuchsound"]],
+        [name: "Edge: image URL that does not resolve", message: "[IMAGE=https://invalid.invalid/x.png]Test: image URL that does not resolve",
+         expect: [attachment: false, message: "Test: image URL that does not resolve"]],
 
         // Driver preferences: set on the device for the one test, then restored
         [name: "Pref: priority, sound, URL, self-destruct", message: "Test: defaults from preferences (high, ${TEST_SOUND_ALT}, URL, auto-deletes in ${TEST_SELFDESTRUCT_LONG}s)",
-         prefs: [priority: ["1", "enum"], sound: [TEST_SOUND_ALT, "enum"], url: [TEST_URL, "text"], urlTitle: [TEST_URL_TITLE, "text"], ttl: [TEST_SELFDESTRUCT_LONG, "number"]]],
-        [name: "Pref: device ALL", message: "Test: device preference ALL", prefs: [deviceName: ["ALL", "enum"]]],
-        [name: "Pref: custom HTML characters", message: "[HTML]Test: {{b}}bold via custom characters{{/b}}", prefs: [htmlOpen: ["{{", "text"], htmlClose: ["}}", "text"]]],
-        [name: "Pref: testing mode (HTML sent as text)", message: "[HTML]Test: <b>these tags show as text</b>", prefs: [testingEnable: [true, "bool"]]],
+         prefs: [priority: ["1", "enum"], sound: [TEST_SOUND_ALT, "enum"], url: [TEST_URL, "text"], urlTitle: [TEST_URL_TITLE, "text"], ttl: [TEST_SELFDESTRUCT_LONG, "number"]],
+         expect: [priority: "1", sound: TEST_SOUND_ALT, url: TEST_URL, url_title: TEST_URL_TITLE, ttl: "${TEST_SELFDESTRUCT_LONG}".toString()]],
+        [name: "Pref: device ALL", message: "Test: device preference ALL", prefs: [deviceName: ["ALL", "enum"]], expect: [device: null]],
+        [name: "Pref: custom HTML characters", message: "[HTML]Test: {{b}}bold via custom characters{{/b}}", prefs: [htmlOpen: ["{{", "text"], htmlClose: ["}}", "text"]],
+         expect: [html: "1", message: "Test: <b>bold via custom characters</b>"]],
+        [name: "Pref: testing mode (HTML sent as text)", message: "[HTML]Test: <b>these tags show as text</b>", prefs: [testingEnable: [true, "bool"]],
+         expect: [html: [null, "0"], message: "Test: <b>these tags show as text</b>"]],
 
         // Command tests
-        [name: "speak() Command", message: "Test: sent via speak() command", type: "speak"],
-        [name: "speak() with Options", message: "[H][TITLE=Speak Test]Test: speak() with high priority and title", type: "speak"],
-        [name: "getMsgLimits()", type: "command"],
+        [name: "speak() Command", message: "Test: sent via speak() command", type: "speak", expect: [message: "Test: sent via speak() command"]],
+        [name: "speak() with Options", message: "[H][TITLE=Speak Test]Test: speak() with high priority and title", type: "speak",
+         expect: [priority: "1", title: "Speak Test", message: "Test: speak() with high priority and title"]],
+        [name: "getMsgLimits()", type: "command", mockCtl: [quota: [remaining: 1234]], expectAttr: [messageLimit: "10000", messagesRemaining: "1234"]],
+
+        // Mock only: faults and known defects. Whether the driver catches a network error (D9) does
+        // not show here: a device command's exception stays on the device, so the caller sees no
+        // event either way. That check reads the hub log, outside this app.
+        [name: "Mock: one 503 is absorbed by the hub's own resend", mockOnly: true, message: "Test: after one 503",
+         mockCtl: [faults: [[path: "messages", kind: "status", status: 503, count: 1]]], mockRequests: 2, expect: [message: "Test: after one 503"]],
+        [name: "Mock: two 503s, the message is not sent", mockOnly: true, message: "Test: after two 503s", expectSent: false,
+         mockCtl: [faults: [[path: "messages", kind: "status", status: 503, count: 2]]], mockRequests: 2],
+        [name: "Mock: a hung connection: the message is not sent", mockOnly: true, message: "Test: hung connection", expectSent: false,
+         mockCtl: [faults: [[path: "messages", kind: "hang", seconds: 15, count: 1]]]],
+        [name: "Mock: a dropped connection: the message is not sent", mockOnly: true, message: "Test: dropped connection", expectSent: false,
+         mockCtl: [faults: [[path: "messages", kind: "close", count: 2]]]],
+        [name: "Mock: an image URL answering JSON still sends the text", mockOnly: true, message: "[IMAGE=${mock}/img/json]Test: image URL answering JSON",
+         expect: [attachment: false, message: "Test: image URL answering JSON"], knownDefect: "D3: a non-stream image response crashes the send"],
+        [name: "Mock: the body has no part without headers", mockOnly: true, message: "Test: body shape", noWarnings: true,
+         knownDefect: "PR A: an empty part with no headers is appended before the close"],
+        [name: "Mock: an over-long message is trimmed to 1024 characters", mockOnly: true, message: longMessage(), maxLen: [message: 1024],
+         knownDefect: "PR B: fields are not trimmed to Pushover's limits"],
+        [name: "Mock: messagesRemaining follows the reply headers", mockOnly: true, message: "Test: quota headers",
+         mockCtl: [quota: [remaining: 4321]], expectAttr: [messagesRemaining: "4320"], knownDefect: "PR D: the X-Limit-App-* headers are not read"],
+        [name: "Mock: after a quota 429 the next send is held back", mockOnly: true, expectSent: false, mockRequests: 2,
+         messages: ["Test: refused, quota used up", "Test: must not be sent until the reset"],
+         mockCtl: [faults: [[path: "messages", kind: "quota", count: 2]]], knownDefect: "PR D: no hold after a quota 429"],
+        [name: "Mock: a 404 on the receipt poll ends in emergencyAck=error", mockOnly: true, emergency: true, expectAck: "error",
+         message: "[E][EM.POLL=${TEST_EMERGENCY_POLL}]Test: receipt poll answered 404", mockCtl: [faults: [[path: "receipts", kind: "status", status: 404]]]],
     ]
 }
 
@@ -819,6 +905,17 @@ private void runTests(String mode) {
     restorePrefs()
 
     state.runMode = mode
+    state.lastRunMock = mockMode()
+    if (mockMode()) {
+        try {
+            mockCall("POST", "/_mock", [reset: true])
+        } catch (e) {
+            state.testResults = [[name: "Mock server", status: "fail", error: "${mockBase()} did not answer: ${e.message}"]]
+            state.testRunInProgress = false
+            state.testRunEndTime = new Date().format("yyyy-MM-dd HH:mm:ss")
+            return
+        }
+    }
     List testCases = getActiveTestCases()
 
     state.testResults = []
@@ -846,13 +943,15 @@ private void stopTests() {
     finishRun()
 }
 
+// In mock mode the mock acknowledges the manual case itself, so the emergency run includes it.
 private List getActiveTestCases() {
-    List testCases = getTestCases()
+    boolean mock = mockMode()
+    List testCases = getTestCases().findAll { mock || !it.mockOnly }
     switch (state.runMode) {
         case "ack":
             return testCases.findAll { it.manual }
         case "emergency":
-            return testCases.findAll { !it.manual }
+            return testCases.findAll { mock || !it.manual }
         default:
             return testCases.findAll { !it.emergency }
     }
@@ -919,6 +1018,14 @@ void executeNextTest() {
         return
     }
 
+    if (mockMode()) {
+        String err = mockPrepare(testCase)
+        if (err) {
+            recordResult(testCase, "fail", err)
+            return
+        }
+    }
+
     try {
         Map prefs = (testCase.prefs ?: [:]) + (testCase.callback ? [emCallbackUrl: [callbackUrl(), "text"]] : [:])
         if (prefs) applyPrefs(prefs)
@@ -959,7 +1066,8 @@ void verifyTest() {
         case "sent":
             if (type == "command") {
                 boolean ok = sawEvent("limitLastUpdated", null, since)
-                recordResult(testCase, ok ? "pass" : "fail", ok ? null : "no limitLastUpdated event")
+                String err = ok ? mockChecks(testCase) : "no limitLastUpdated event"
+                recordResult(testCase, err ? "fail" : "pass", err)
                 return
             }
             if (type == "cancel") {
@@ -968,12 +1076,21 @@ void verifyTest() {
                 return
             }
             String lastMessage = (testCase.messages ? testCase.messages[-1] : testCase.message).toString()
-            if (!sawEvent("notificationText", lastMessage, since)) {
+            boolean sent = sawEvent("notificationText", lastMessage, since)
+            boolean wantSent = testCase.expectSent != false
+            if (sent != wantSent) {
                 if (testCase.emergency) cancelQuietly()
-                recordResult(testCase, "fail", "no notificationText event (Pushover did not accept the message)")
+                recordResult(testCase, "fail", sent ? "notificationText event, but the message should not have been sent" :
+                        "no notificationText event (Pushover did not accept the message)")
                 return
             }
-            if (!testCase.emergency) {
+            String mockErr = mockChecks(testCase)
+            if (mockErr) {
+                if (testCase.emergency) cancelQuietly()
+                recordResult(testCase, "fail", mockErr)
+                return
+            }
+            if (!testCase.emergency || !wantSent) {
                 recordResult(testCase, "pass", null)
                 return
             }
@@ -1012,7 +1129,7 @@ void verifyTest() {
             break
 
         case "awaitAck":
-            if (testCase.manual && openClientSecret() && !state.autoAckSent) {
+            if (testCase.manual && !mockMode() && openClientSecret() && !state.autoAckSent) {
                 state.autoAckSent = true
                 String err = acknowledgeReceipt()
                 if (err) {
@@ -1041,6 +1158,87 @@ void verifyTest() {
                 runIn(ACK_CHECK_SECONDS, "verifyTest")
             }
             break
+    }
+}
+
+// ========================================
+// MOCK MODE
+// ========================================
+private boolean mockMode() {
+    return settings.mockUrl ? true : false
+}
+
+private String mockBase() {
+    return settings.mockUrl ? settings.mockUrl.toString().trim().replaceAll('/+$', '') : ""
+}
+
+private mockCall(String method, String path, Map body = null, Map query = null) {
+    def result = null
+    Map p = [uri: mockBase(), path: path, contentType: "application/json", timeout: 10]
+    if (query) p.query = query
+    if (method == "POST") {
+        p.requestContentType = "application/json"
+        p.body = JsonOutput.toJson(body ?: [:])
+        httpPost(p) { resp -> result = resp.data }
+    } else {
+        httpGet(p) { resp -> result = resp.data }
+    }
+    return result
+}
+
+// Puts the mock in the case's state (no faults, full quota, unless the case says otherwise) and
+// notes the request counter, so mockChecks() reads only this case's requests.
+private String mockPrepare(Map testCase) {
+    String emergencyMode = testCase.expectAck == "expired" ? "expire:5" : (testCase.manual ? "ack:3" : "manual")
+    Map ctl = [faults: [], over_limit: "reject", strict_parts: false, emergency: emergencyMode,
+               quota: [limit: 10000, remaining: 10000]] + (testCase.mockCtl ?: [:])
+    try {
+        Map st = mockCall("POST", "/_mock", ctl) as Map
+        state.mockSeq = st.requests
+    } catch (e) {
+        return "mock control call failed: ${e.message}"
+    }
+    return null
+}
+
+// Checks what the mock received for this case; returns null, or what differed.
+private String mockChecks(Map testCase) {
+    if (!mockMode()) return null
+    String type = testCase.type ?: "notification"
+    if (type in ["notification", "speak"]) {
+        List rows
+        try {
+            rows = mockCall("GET", "/_requests", null, [since: state.mockSeq, path: "messages", n: 100]) as List
+        } catch (e) {
+            return "could not read the mock's requests: ${e.message}"
+        }
+        if (testCase.mockRequests != null && rows.size() != (testCase.mockRequests as int)) {
+            return "the mock received ${rows.size()} messages.json request(s), expected ${testCase.mockRequests}"
+        }
+        if (!rows) return "the mock received no message: does the device's driver send to ${mockBase()}?"
+        Map last = rows[-1] as Map
+        Map fields = (last.get("fields") ?: [:]) as Map
+        if (last.parse_error && testCase.expectSent != false) return "the mock could not read the request: ${last.parse_error}"
+        String diff = (testCase.expect ?: [:]).findResult { String key, want ->
+            if (key == "attachment") {
+                boolean has = (last.attachments ?: []).any { it.jpeg }
+                return has == want ? null : (want ? "no JPEG attachment" : "an attachment was sent")
+            }
+            def got = fields[key]
+            boolean ok = want == null ? got == null : (want instanceof List ? (got in want) : got == want.toString())
+            return ok ? null : "${key}: sent ${got == null ? 'nothing' : "'${got}'"}, expected ${want == null ? 'nothing' : want instanceof List ? want : "'${want}'"}"
+        }
+        if (diff) return diff
+        String tooLong = (testCase.maxLen ?: [:]).findResult { String key, max ->
+            int len = (fields[key] ?: "").toString().length()
+            return len > (max as int) ? "${key}: ${len} characters sent, the limit is ${max}" : null
+        }
+        if (tooLong) return tooLong
+        if (testCase.noWarnings && last.warnings) return "the mock's parser: ${last.warnings[0]}"
+    }
+    return (testCase.expectAttr ?: [:]).findResult { String name, want ->
+        String got = pushoverDevice.currentValue(name)?.toString()
+        return got == want.toString() ? null : "attribute ${name} is ${got}, expected ${want}"
     }
 }
 
@@ -1230,14 +1428,25 @@ private void cancelQuietly() {
 
 private void recordResult(Map testCase, String status, String error) {
     List results = state.testResults ?: []
+    if (testCase.knownDefect && mockMode()) {
+        if (status == "fail") {
+            status = "xfail"
+            error = "${testCase.knownDefect}: ${error}"
+        } else if (status == "pass") {
+            status = "xpass"
+            error = "${testCase.knownDefect}: fixed? make it a plain case"
+        }
+    }
     Map result = [name: testCase.name, status: status]
     if (error) result.error = error
     results << result
     state.testResults = results
     if (status == "fail") {
         log.error "executeNextTest(): ${testCase.name} - FAIL: ${error}"
+    } else if (status == "xpass") {
+        log.warn "executeNextTest(): ${testCase.name} - XPASS: ${error}"
     } else if (logEnable) {
-        log.debug "executeNextTest(): ${testCase.name} - PASS"
+        log.debug "executeNextTest(): ${testCase.name} - ${status.toUpperCase()}${error ? ': ' + error : ''}"
     }
 
     restorePrefs()
