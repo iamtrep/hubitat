@@ -133,7 +133,7 @@ void configure() {
 
     unschedule()
     // unschedule() also cancels a setpoint still in its 500 ms debounce; re-arm it so the command isn't lost.
-    if (state.setPointPending) runInMillis(500, 'applyHeatingSetpoint')
+    if (state.setPointPending) runInMillis(500, 'applyHeatingSetpoint', [misfire: "ignore"])
 
     // Left by 0.0.1, which exposed them
     device.deleteCurrentState('voltage')
@@ -321,7 +321,7 @@ void setHeatingSetpoint(BigDecimal preciseDegrees) {
         unschedule('applyHeatingSetpoint')
         state.setPoint = preciseDegrees
         state.setPointPending = true
-        runInMillis(500, 'applyHeatingSetpoint')
+        runInMillis(500, 'applyHeatingSetpoint', [misfire: "ignore"])
     }
 }
 
