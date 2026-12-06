@@ -141,7 +141,7 @@ function err(id,e,tab){document.getElementById(id).innerHTML='<div class="err"><
 function flash(id,msg){const el=document.getElementById(id);if(el){el.textContent=msg;setTimeout(()=>{if(el.textContent===msg)el.textContent=''},4000)}}
 function dlink2(u){const s=safeHref(u);return s?'<a class="src" href="'+h(s)+'" title="'+h(s)+'" target="_blank">'+h(srcText(s))+'</a>':(u?'<span class="src" title="'+h(u)+'">'+h(u)+'</span>':'')}
 
-// ===== SORTABLE TABLE ENGINE (from apps/HubDiagnostics/hub_diagnostics_ui.html; keyboard sort, empty states and a row cap added) =====
+// ===== SORTABLE TABLE ENGINE: keyboard sort, empty states, row cap =====
 // cols: {l,f, r: render, ff: filter/sort text, t:'n' with optional sf numeric field, cmp: row comparator}. opts: sc, sd, filter, collapse,
 // collapseLabel, empty (message when there are no rows), label (aria-label for the filter).
 function tbl(cid,cols,rows,opts={}){

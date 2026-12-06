@@ -163,7 +163,7 @@ Map mainPage() {
     }
 }
 
-// ===== UI serving and self-sync (HubDiagnostics pattern) =====
+// ===== UI serving and self-sync =====
 
 Map jsonResponse(Map data) {
     return render(status: 200, contentType: 'application/json', data: JsonOutput.toJson(data))
@@ -341,7 +341,7 @@ private boolean autoEnableOAuth() {
     return success
 }
 
-// ===== Hub request wrappers (HubDiagnostics pattern: one transient retry, fail-soft) =====
+// ===== Hub request wrappers: one transient retry, fail-soft =====
 
 private Object hubRequest(String path, String name, String type = "json", int timeout = 30, Map query = null) {
     return hubRequestInternal(path, name, type, timeout, true, query)
@@ -1848,7 +1848,7 @@ private void driftQueueBody(ConcurrentHashMap j, List<String> queue, Map c) {
     else (j.unreadable as AtomicInteger).incrementAndGet()
 }
 
-// CAS-bounded dispatch (HubDiagnostics audit pattern). Conditional GET via If-None-Match when an ETag is known.
+// CAS-bounded dispatch. Conditional GET via If-None-Match when an ETag is known.
 private boolean dispatchDrift(String jobId) {
     ConcurrentHashMap j = JOBS[jobId]; if (j == null || j.status != 'running') return false
     AtomicInteger inFlight = j.inFlight as AtomicInteger
