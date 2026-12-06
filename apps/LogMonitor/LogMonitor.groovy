@@ -351,8 +351,7 @@ Map filterPage(Map params) {
         if (!isNew) {
             section {
                 List<Map> filters = state.filters ?: []
-                long matched = (idx >= 0 && idx < filters.size()) ? matchCount(filters[idx]) : 0L
-                paragraph "Events matched: ${matched}"
+                paragraph matchedText(idx >= 0 && idx < filters.size() ? filters[idx] : null)
                 href(name: "deleteFilter", page: "deleteFilterPage",
                     title: "Delete this filter",
                     description: "Remove this filter permanently",
@@ -480,16 +479,12 @@ void checkVersion(boolean reinit = true) {
 // moved out of state.filters in 1.1.6. The POST URL is kept encrypted from 1.1.9.
 private void migrateFilters() {
     List<Map> filters = state.filters ?: []
+    state.remove("matchCounts")
     boolean plainUrls = false
     filters.each { Map f ->
         if (f.id == null) f.id = nextFilterId(filters)
-        // 1.2.1 keeps the count in state.matchCounts; the drain thread picks it up from here.
-        if (f.eventsMatched != null) {
-            Map counts = (state.matchCounts ?: [:]) as Map
-            counts.putIfAbsent(f.id.toString(), f.eventsMatched)
-            state.matchCounts = counts
-            f.remove("eventsMatched")
-        }
+        // The match count is kept in memory only from 1.3.0.
+        f.remove("eventsMatched")
         f.remove("processedEvents")
         f.remove("eventsThisMinute")
         if (f.httpUrl) {
@@ -842,11 +837,8 @@ private Map runtime() {
     Map rt = RUNTIME.get(k)
     if (rt != null) return rt
     if (!state.aliasSalt) atomicState.aliasSalt = UUID.randomUUID().toString()
-    ConcurrentHashMap<String, Long> counts = new ConcurrentHashMap<>()
-    ((state.matchCounts ?: [:]) as Map).each { id, n -> counts.put(id as String, n as Long) }
-    // Filters saved before 1.2.1 that checkVersion has not migrated yet
-    (state.filters ?: []).each { Map f -> if (f.eventsMatched != null) counts.putIfAbsent(f.id.toString(), f.eventsMatched as Long) }
-    rt = [counts: counts, aliases: new LinkedHashMap<String, String>((state.nameAliases ?: [:]) as Map),
+    // Match counts live in memory only, so they start again at a reboot or code update; since says when.
+    rt = [counts: new ConcurrentHashMap<String, Long>(), since: now(), aliases: new LinkedHashMap<String, String>((state.nameAliases ?: [:]) as Map),
           backoff: new HashMap<String, Map>((state.httpBackoff ?: [:]) as Map), salt: atomicState.aliasSalt as String,
           incidents: loadIncidents(), sent: [], held: [:], digestAt: 0L]
     RUNTIME.put(k, rt)
@@ -860,11 +852,12 @@ private Map<String, Map> loadIncidents() {
     return m
 }
 
-private long matchCount(Map filter) {
-    String id = filter.id?.toString()
-    Map counts = RUNTIME.get(app.id.toString())?.counts as Map
-    Object n = counts != null ? counts[id] : ((state.matchCounts ?: [:]) as Map)[id]
-    return ((n ?: filter.eventsMatched ?: 0) as Long)
+private String matchedText(Map filter) {
+    Map rt = RUNTIME.get(app.id.toString())
+    if (rt == null || filter == null) return "Events matched: 0 since the last restart or code update"
+    long n = (((rt.counts as Map)[filter.id?.toString()] ?: 0L) as Long)
+    String since = new Date(rt.since as long).format("MMM d HH:mm", location.timeZone)
+    return "Events matched: ${n} since ${since}".toString()
 }
 
 private void drainPass(ConcurrentLinkedQueue<Map> q) {
@@ -882,10 +875,7 @@ private void drainPass(ConcurrentLinkedQueue<Map> q) {
                     Map views = [:]   // masked forms of this entry, built once for all the filters that match
                     (item.filterIds as List).each { id ->
                         Map filter = filters.find { it.id?.toString() == id?.toString() }
-                        if (filter) {
-                            executeOutputs(item, filter, views, rt, rows)
-                            dirty << "counts"
-                        }
+                        if (filter) executeOutputs(item, filter, views, rt, rows)
                     }
                     if (views.learned) dirty << "aliases"
                     break
@@ -922,10 +912,6 @@ private void drainPass(ConcurrentLinkedQueue<Map> q) {
     }
     // atomicState, written while this thread holds the drain: a state write would be saved when this
     // execution ends, and two executions can end in the other order, leaving the older snapshot.
-    if ("counts" in dirty) {
-        Set ids = filters.collect { it.id?.toString() } as Set
-        atomicState.matchCounts = (rt.counts as Map).findAll { k, v -> k in ids }
-    }
     if ("aliases" in dirty) {
         if (rt.aliases) atomicState.nameAliases = new LinkedHashMap(rt.aliases as Map)
         else atomicState.remove("nameAliases")
