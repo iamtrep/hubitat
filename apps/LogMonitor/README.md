@@ -22,7 +22,7 @@ The parent app (`Log Monitor`) does the filtering, deduplication, rate limiting,
 - Logs in to a hub that has hub security, with a username and password stored encrypted on the bridge device
 - Waits 60 s before connecting when the hub has been up for less than 60 s, so it doesn't connect before the hub's websocket service is ready
 - Decodes HTML entities in log text and names, including the double encoding remote hubs often send
-- The main page shows each bridge's connection status and how many log lines it has received
+- The main page shows each bridge's connection status, how many log lines it has received and dropped, and its gaps: how often and how long it had no stream since the hub or the code started. Lines a hub logs during a gap are not replayed
 - Loop guards: a bridge ignores its own device's logs, the app ignores its own logs, and a log line from a notification device never triggers a notification
 
 ### Filters
@@ -32,9 +32,10 @@ The parent app (`Log Monitor`) does the filtering, deduplication, rate limiting,
 - Levels: any of `trace`, `debug`, `info`, `warn`, `error` (default `error`)
 - Device IDs and app IDs: comma-separated lists. When either list is set, a line matches only if it comes from a listed device or a listed app; lines of other types, system logs included, are dropped
 - Include and exclude patterns: regular expressions searched for anywhere in the log message. A pattern that is not a valid regular expression is not saved: the previous pattern is kept and the main page shows the error
-- Dedupe window (0–300 s): drops a line identical to one already sent (same type, level, name and message) within the window
+- Dedupe window (0–300 s): holds back a line identical to one already sent (same type, level, name and message) within the window
 - Rate limit (1–60 per minute): caps how many lines a filter sends each minute
-- Each filter counts the lines it sent (shown on its edit page)
+- A line held back by dedupe or the rate limit goes to no file or POST. For a filter that notifies with incidents it still counts: it adds to its incident's count, or opens a new incident and notifies, so a storm of one line can't hide a different one. The main page shows how many lines each filter held back
+- Each filter counts the lines it matched (shown on its edit page). Counts are kept in memory and start again at a reboot or code update; the pages say since when
 
 ### Outputs
 Each filter can send to any combination of:
@@ -42,10 +43,10 @@ Each filter can send to any combination of:
   - Repeats are counted, not sent. A repeat that arrives after the reminder delay (default 60 minutes) sends a reminder with the count, and the delay doubles after each reminder, up to 24 hours.
   - Once the repeats stop (default 30 minutes without one, or three times the usual gap between repeats if that is longer), a last notice gives the count and the time span. A line seen only once gets no last notice; it is remembered for a day, so a repeat within that time joins it.
   - Lines count as the same when they come from the same bridge, log type, device or app ID and level, and their messages match once numbers, hex values, UUIDs and Groovy's argument values are set aside. An exception's line number still counts.
-  - The main page lists the incidents that are repeating.
+  - The main page lists the incidents that are repeating, and how many notifications failed to send.
   - An error that repeated every 2 minutes for 5½ hours sends 4 notifications this way.
 - **Notification limit**: at most 20 notifications an hour across all filters (configurable; 0 turns it off). Past it, notifications are held and each filter sends one summary of them every 15 minutes, with identical ones counted, cut to 1,000 characters.
-- **File**: appended to a File Manager file as CSV
+- **File**: appended to a File Manager file as CSV, kept under a size limit (512 KB by default) by dropping the oldest rows. A file the app cannot read is left as it is, and the rows lost are counted on the main page
 - **HTTP POST**: a JSON body sent to a URL, 5-second timeout. After a failure the app pauses POSTs to that URL, doubling the pause up to 60 minutes, or longer if the server sends `Retry-After`. A 401, 403, 404 or 410 stops POSTs to the URL until a filter that uses it is saved again
 
 The app also logs each line it sends, at info level.
@@ -180,6 +181,12 @@ The bridge device has **Connect**, **Disconnect** and **Reconnect** commands. It
 |---|---|---|
 | Most notifications per hour | 20 | All filters together; 0 means no limit. Past it, a summary per filter every 15 minutes |
 
+### Log files
+
+| Setting | Default | Description |
+|---|---|---|
+| Largest log file | 512 KB | 16 to 4096 KB. Past it, the oldest rows go |
+
 ### App logging
 
 | Setting | Default | Description |
@@ -212,7 +219,7 @@ One CSV line per line sent:
 timestamp,bridge,type,level,"name","msg"
 ```
 
-`timestamp` is `yyyy-MM-dd HH:mm:ss` in the hub's time zone. The app reads and rewrites the whole file on each line it adds, and never trims it, so a busy filter writing to a large file costs more over time. Delete or rename the file in File Manager now and then.
+`timestamp` is `yyyy-MM-dd HH:mm:ss` in the hub's time zone. Line breaks in a name or message are written as spaces, so each row is one line. File Manager has no append: the app reads and rewrites the whole file on each batch of rows, and drops the oldest rows past *Largest log file*. A rewrite takes about 14 ms at 512 KB and 30 ms at 1 MB on a C-8 Pro, so a larger limit costs more on every batch.
 
 ### HTTP POST body
 
@@ -233,7 +240,7 @@ timestamp,bridge,type,level,"name","msg"
 
 ## Performance
 
-Each bridge reads every log line of its hub and keeps only those whose type and level some filter watches; the rest are discarded on arrival. The kept lines wait in a queue of at most 2000, and once a second the bridge passes up to 200 of them to the app, which checks each against every filter. A line that arrives while the queue is full is dropped and counted; if the queue stays full for 30 s, the bridge logs a warning with the count and reconnects. Lines from different bridges are checked at the same time; the outputs of matching lines (notifications, file rows, POSTs) run one line at a time, and rows for the same file are written together, so a burst of matches costs one file rewrite instead of one per row. Watching `debug` or `trace` levels, or a remote hub that logs heavily, adds the most load. Masking runs only on lines a filter sends, after the rate limit. With *Hide private details*, the app keeps the names it has seen (up to 2000) in its state.
+Each bridge reads every log line of its hub and keeps only those whose type and level some filter watches; the rest are discarded on arrival. The kept lines wait in a queue of at most 2000, and once a second the bridge passes up to 200 of them to the app, which checks each against every filter. A line that arrives while the queue is full is dropped and counted; if the queue stays full for 30 s, the bridge logs a warning with the count and reconnects. Lines from different bridges are checked at the same time; the outputs of matching lines (notifications, file rows, POSTs) run one line at a time, and rows for the same file are written together, so a burst of matches costs one file rewrite instead of one per row. Watching `debug` or `trace` levels, or a remote hub that logs heavily, adds the most load. Masking runs only on lines a filter sends, after the rate limit; a held-back line is masked only when it sends a notice or becomes its incident's text. With *Hide private details*, the app keeps the names it has seen (up to 2000) in its state.
 
 ## File Structure
 

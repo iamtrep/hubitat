@@ -1,0 +1,153 @@
+// Copyright (c) 2026 PJ
+// SPDX-License-Identifier: MIT
+// Mode 4 extraction test for what LogMonitor.groovy could not deliver and its log file: the static
+// block between "Everything from here to "End of losses"" and "// End of losses" runs as shipped
+// (CSV rows, cutting the file to its size limit, the main-page notes), and appendToFile with
+// fileLoss runs against a stubbed File Manager, so a file that could not be read is never written over.
+// Run: groovy apps/LogMonitor/tests/test-losses.groovy      (no hub; ~2 s)
+import groovy.transform.Field
+@Field int pass = 0
+@Field int fail = 0
+@Field String src = new File(new File(new File(getClass().protectionDomain.codeSource.location.path).parentFile, '..'), 'LogMonitor.groovy').text
+
+String block(String startMarker, String endMarker) {
+    int a = src.indexOf(startMarker)
+    int b = src.indexOf(endMarker, a)
+    assert a > 0 && b > a : "${startMarker} not found"
+    return src.substring(a, b).readLines().collect { it.replaceFirst(/^@Field /, '') }.join('\n')
+}
+// A whole method, from its signature to the closing brace at the start of a line.
+String fn(String signature) {
+    int a = src.indexOf(signature)
+    assert a >= 0 : "${signature} not found"
+    int b = src.indexOf('\n}\n', a)
+    return src.substring(a, b + 3)
+}
+String fieldLine(String name) {
+    String l = src.readLines().find { it =~ /^@Field static final .* ${name}\b/ }
+    assert l : "${name} not found"
+    return l.replace('@Field ', '')
+}
+
+String host = """
+import java.util.regex.Pattern
+import java.util.concurrent.ConcurrentHashMap
+class H {
+${block('// Everything from here to "End of incidents"', '// End of incidents')}
+${block('// Everything from here to "End of losses"', '// End of losses')}
+${fieldLine('LOSS_WARNED')}
+${fieldLine('PATTERN_WARN_INTERVAL_MS')}
+    Map app = [id: 7]
+    Map settings = [:]
+    long clock = 1000000L
+    Map files = [:]            // name -> String content
+    Closure readError = null   // returns an exception to throw from downloadHubFile, or null
+    Closure writeError = null
+    List<String> warns = []
+    long now() { clock }
+    void logWarn(String m) { warns << m }
+    String maskSecrets(String s) { s }
+    byte[] downloadHubFile(String n) {
+        Exception e = readError?.call()
+        if (e) throw e
+        if (!files.containsKey(n)) throw new java.nio.file.NoSuchFileException(n)
+        return (files[n] as String).getBytes('UTF-8')
+    }
+    void uploadHubFile(String n, byte[] b) {
+        Exception e = writeError?.call()
+        if (e) throw e
+        files[n] = new String(b, 'UTF-8')
+    }
+${fn('static boolean warnDue(')}
+${fn('static String classifyFileRead(')}
+${fn('private void appendToFile(')}
+${fn('private void fileLoss(')}
+}
+return H
+"""
+Class H = new GroovyShell().parse(host).run()
+def newHost = { H.LOSS_WARNED.clear(); H.newInstance() }
+Map rt() { [fileErrors: new java.util.concurrent.ConcurrentHashMap()] }
+TimeZone utc = TimeZone.getTimeZone('UTC')
+
+void t(String name, Closure c) { try { c(); pass++; println "  ok   ${name}" } catch (Throwable e) { fail++; println "  FAIL ${name}\n         ${e.message}" } }
+
+// --- CSV rows and the size limit
+t('a CSV field doubles quotes and puts line breaks as spaces') {
+    assert H.csvField('say "hi"\r\nthen\nbye') == '"say ""hi"" then bye"'
+    assert H.csvField(null) == '""'
+}
+t('under the limit the rows are appended as they are') {
+    assert H.keepTail("a\n", "b\n", 100) == "a\nb\n"
+}
+t('past the limit the oldest rows go, cut at a line start') {
+    String rows = (1..10).collect { "row${it}\n" }.join()     // 5 or 6 characters each
+    String kept = H.keepTail(rows, "row11\n", 20)
+    assert kept.length() <= 20 && kept.endsWith("row11\n")
+    assert kept == "row9\nrow10\nrow11\n"
+}
+t('a cut that falls on a line end keeps the next row whole') {
+    assert H.keepTail("aaaa\n", "bbbb\n", 5) == "bbbb\n"
+}
+t('a single row longer than the limit leaves an empty file') {
+    assert H.keepTail("", "x" * 50 + "\n", 10) == ""
+}
+
+// --- appendToFile against a stubbed File Manager
+t('a missing file is created with the rows') {
+    def h = newHost(); Map r = rt()
+    h.appendToFile(r, 'lm.csv', "a\n")
+    assert h.files['lm.csv'] == "a\n" && r.fileErrors.isEmpty()
+}
+t('rows are appended to the existing file') {
+    def h = newHost(); Map r = rt()
+    h.files['lm.csv'] = "a\n"
+    h.appendToFile(r, 'lm.csv', "b\n")
+    assert h.files['lm.csv'] == "a\nb\n"
+}
+t('a read error leaves the file as it was and counts the loss') {
+    def h = newHost(); Map r = rt()
+    h.files['lm.csv'] = "months of rows\n"
+    h.readError = { new java.nio.file.AccessDeniedException('lm.csv') }
+    h.appendToFile(r, 'lm.csv', "new\n")
+    h.appendToFile(r, 'lm.csv', "newer\n")
+    assert h.files['lm.csv'] == "months of rows\n"
+    assert r.fileErrors['lm.csv'].count == 2
+    assert r.fileErrors['lm.csv'].reason.contains('could not be read')
+    assert h.warns.size() == 1     // one warn an hour per file
+}
+t('a failed write counts the loss') {
+    def h = newHost(); Map r = rt()
+    h.writeError = { new java.nio.file.FileSystemException('lm.csv') }
+    h.appendToFile(r, 'lm.csv', "a\n")
+    assert r.fileErrors['lm.csv'].count == 1 && r.fileErrors['lm.csv'].reason.contains('write failed')
+}
+t('the file is kept under the size setting, 512 KB by default') {
+    def h = newHost(); Map r = rt()
+    h.files['lm.csv'] = ("x" * 99 + "\n") * 6000                 // 600,000 characters
+    h.appendToFile(r, 'lm.csv', "last\n")
+    assert h.files['lm.csv'].length() <= 512 * 1024 && h.files['lm.csv'].endsWith("last\n")
+    h.settings.logFileMaxKb = 16
+    h.appendToFile(r, 'lm.csv', "later\n")
+    assert h.files['lm.csv'].length() <= 16 * 1024 && h.files['lm.csv'].startsWith("x")
+}
+
+// --- main-page notes
+t('the filter note names held-back lines and failed notifications') {
+    assert H.filterLossNote(0, 0, true) == ''
+    assert H.filterLossNote(12, 0, true) == '<b>12 held back by dedupe or the rate limit (counted in incidents)</b>'
+    assert H.filterLossNote(12, 1, false) == '<b>12 held back by dedupe or the rate limit, 1 notification failed</b>'
+}
+t('one line per file that lost rows') {
+    List l = H.fileLossLines(['lm.csv': [count: 3L, at: 0L, reason: 'the write failed (x)']], 60000L, utc)
+    assert l == ['<b>lm.csv: 3 writes lost</b>, last 00:00: the write failed (x)']
+}
+t('the bridge note shows an open gap and the closed ones') {
+    assert H.gapNote(null, 0L, utc) == ''
+    assert H.gapNote([gaps: 0], 0L, utc) == ''
+    assert H.gapNote([gaps: 2, downMs: 150000L], 0L, utc) == '<b>2 gaps (3 min without logs)</b>'
+    assert H.gapNote([gaps: 1, downMs: 60000L, downSince: 0L], 60000L, utc) == '<b>no logs since 00:00, 1 gap (1 min without logs)</b>'
+}
+
+println "\n${pass} passed, ${fail} failed"
+System.exit(fail ? 1 : 0)

@@ -53,6 +53,11 @@ import java.util.regex.Pattern
 // Loss costs one extra warn.
 @Field static final ConcurrentHashMap<String, Long> PATTERN_WARNED = new ConcurrentHashMap<>()
 @Field static final long PATTERN_WARN_INTERVAL_MS = 3600000L
+// Lines a filter matched but kept from its outputs by dedupe or the per-minute limit, keyed
+// "appId:filterId". In memory, like the match counts.
+@Field static final ConcurrentHashMap<String, Long> LIMITED = new ConcurrentHashMap<>()
+// Last warn about a failed notification or file write, keyed "appId:what".
+@Field static final ConcurrentHashMap<String, Long> LOSS_WARNED = new ConcurrentHashMap<>()
 
 definition(
     name: "Log Monitor",
@@ -105,9 +110,10 @@ Map mainPage() {
                     long received = dev?.getLogsReceivedCount() ?: 0
                     long dropped = dev?.getLogsDroppedCount() ?: 0
                     String droppedNote = dropped > 0 ? ", <b>bridge dropped ${dropped} lines</b>" : ""
+                    String gaps = bridgeGapNote(dev)
                     href(name: "editBridge${i}", page: "bridgePage",
                         title: "<b>${br.label}</b>",
-                        description: "${ip} — <b>${status}</b> (${received} logs${droppedNote})",
+                        description: "${ip} — <b>${status}</b> (${received} logs${droppedNote})${gaps ? '\n' + gaps : ''}",
                         params: [bridgeIndex: i])
                 }
             }
@@ -128,9 +134,10 @@ Map mainPage() {
                     String types = buildTypesSummary(filter)
                     String outputs = buildOutputsSummary(filter)
                     String source = filter.bridgeDni ? bridgeLabelForDni(filter.bridgeDni) : "all bridges"
+                    String losses = filterLosses(filter)
                     href(name: "editFilter${i}", page: "filterPage",
                         title: "<b>${filter.label ?: "Filter ${i + 1}"}</b>",
-                        description: "${source} | ${types} | ${levels}\n${outputs}",
+                        description: "${source} | ${types} | ${levels}\n${outputs}${losses ? '\n' + losses : ''}",
                         params: [filterIndex: i])
                     href(name: "deleteFilter${i}", page: "deleteFilterPage",
                         title: "Delete ${filter.label ?: "Filter ${i + 1}"}",
@@ -138,6 +145,10 @@ Map mainPage() {
                         params: [filterId: filter.id])
                 }
             }
+            List<String> fileLosses = fileLossText()
+            if (fileLosses) paragraph fileLosses.join("<br>")
+            String since = countsSince()
+            if (since && filters) paragraph "<small>Counts since ${since}; they start again at a reboot or code update.</small>"
             if (filters.size() < MAX_FILTERS) {
                 href(name: "addFilter", page: "filterPage",
                     title: "Add New Filter",
@@ -152,6 +163,12 @@ Map mainPage() {
                 defaultValue: DEFAULT_NOTIFY_BUDGET, range: "0..1000"
             List<String> open = openIncidentLines((atomicState.incidents ?: [:]) as Map, (state.filters ?: []) as List<Map>)
             if (open) paragraph "<b>Repeating now</b><br>" + open.join("<br>")
+        }
+        section("Log files") {
+            input name: "logFileMaxKb", type: "number",
+                title: "Largest log file (KB)",
+                description: "Past it, the oldest rows go. Every new row rewrites the whole file, which takes longer as it grows",
+                defaultValue: DEFAULT_LOG_FILE_KB, range: "16..4096"
         }
         section("Logging") {
             input name: "txtEnable", type: "bool",
@@ -518,6 +535,7 @@ private void clearFilterRuntime(Map filter) {
     String key = filterKey(filter)
     RECENT_EVENTS.remove(key)
     EVENTS_THIS_MINUTE.remove(key)
+    LIMITED.remove(key)
     (RUNTIME.get(app.id.toString())?.counts as Map)?.remove(filter.id?.toString())
 }
 
@@ -784,6 +802,7 @@ void processLogEntry(String bridgeDni, Map logEntry) {
     if (!filters) return
 
     List filterIds = []
+    List limitedIds = []
     for (Map filter : filters) {
         // Check bridge source filter
         String filterBridge = filter.bridgeDni as String
@@ -799,11 +818,17 @@ void processLogEntry(String bridgeDni, Map logEntry) {
             continue
         }
         if (!matched) continue
-        if (isDuplicate(logEntry, filter) || isRateLimited(filter)) continue
+        // A line held back by dedupe or the limit still counts in its incident, so a storm of one
+        // line can't hide a new one; it goes to no other output.
+        if (isDuplicate(logEntry, filter) || isRateLimited(filter)) {
+            LIMITED.merge(filterKey(filter), 1L, { Long a, Long b -> a + b } as java.util.function.BiFunction)
+            if (!limitedLineCounts(filter)) continue
+            limitedIds << filter.id
+        }
         filterIds << filter.id
     }
     if (!filterIds) return
-    queueWork([kind: "match", entry: logEntry, bridgeDni: bridgeDni, filterIds: filterIds, at: now()])
+    queueWork([kind: "match", entry: logEntry, bridgeDni: bridgeDni, filterIds: filterIds, limitedIds: limitedIds, at: now()])
     drain()
 }
 
@@ -840,7 +865,8 @@ private Map runtime() {
     // Match counts live in memory only, so they start again at a reboot or code update; since says when.
     rt = [counts: new ConcurrentHashMap<String, Long>(), since: now(), aliases: new LinkedHashMap<String, String>((state.nameAliases ?: [:]) as Map),
           backoff: new HashMap<String, Map>((state.httpBackoff ?: [:]) as Map), salt: atomicState.aliasSalt as String,
-          incidents: loadIncidents(), sent: [], held: [:], digestAt: 0L]
+          incidents: loadIncidents(), sent: [], held: [:], digestAt: 0L,
+          notifyErrors: new ConcurrentHashMap<String, Long>(), fileErrors: new ConcurrentHashMap<String, Map>()]
     RUNTIME.put(k, rt)
     return rt
 }
@@ -850,6 +876,33 @@ private Map<String, Map> loadIncidents() {
     Map<String, Map> m = new LinkedHashMap<>()
     ((atomicState.incidents ?: [:]) as Map).each { k, v -> m.put(k as String, new LinkedHashMap((v ?: [:]) as Map)) }
     return m
+}
+
+private String filterLosses(Map filter) {
+    Map rt = RUNTIME.get(app.id.toString())
+    long limited = (LIMITED.get(filterKey(filter)) ?: 0L) as long
+    long failed = ((rt?.notifyErrors as Map)?.get(filter.id?.toString()) ?: 0L) as long
+    return filterLossNote(limited, failed, limitedLineCounts(filter))
+}
+
+private List<String> fileLossText() {
+    Map errors = RUNTIME.get(app.id.toString())?.fileErrors as Map
+    return errors ? fileLossLines(errors, now(), location.timeZone) : []
+}
+
+private String countsSince() {
+    Long since = RUNTIME.get(app.id.toString())?.since as Long
+    return since != null ? new Date(since).format("MMM d HH:mm", location.timeZone) : null
+}
+
+// A bridge from before gapStats() has none to show.
+private String bridgeGapNote(ChildDeviceWrapper dev) {
+    if (dev == null) return ""
+    try {
+        return gapNote(dev.gapStats() as Map, now(), location.timeZone)
+    } catch (Exception e) {
+        return ""
+    }
 }
 
 private String matchedText(Map filter) {
@@ -873,9 +926,10 @@ private void drainPass(ConcurrentLinkedQueue<Map> q) {
             switch (item.kind) {
                 case "match":
                     Map views = [:]   // masked forms of this entry, built once for all the filters that match
+                    Set<String> limited = ((item.limitedIds ?: []) as List).collect { it?.toString() } as Set
                     (item.filterIds as List).each { id ->
                         Map filter = filters.find { it.id?.toString() == id?.toString() }
-                        if (filter) executeOutputs(item, filter, views, rt, rows)
+                        if (filter) executeOutputs(item, filter, views, rt, rows, id?.toString() in limited)
                     }
                     if (views.learned) dirty << "aliases"
                     break
@@ -903,13 +957,7 @@ private void drainPass(ConcurrentLinkedQueue<Map> q) {
             logWarn "Queued ${item.kind} failed: ${maskSecrets(e.message)}"
         }
     }
-    rows.each { String file, StringBuilder sb ->
-        try {
-            appendToFile(file, sb.toString())
-        } catch (Exception e) {
-            logDebug "Log file error for ${file}: ${maskSecrets(e.message)}"
-        }
-    }
+    rows.each { String file, StringBuilder sb -> appendToFile(rt, file, sb.toString()) }
     // atomicState, written while this thread holds the drain: a state write would be saved when this
     // execution ends, and two executions can end in the other order, leaving the older snapshot.
     if ("aliases" in dirty) {
@@ -1071,6 +1119,12 @@ private boolean isRateLimited(Map filter) {
 static int remindMinutes(Map filter) { return filter.remindAfter != null ? filter.remindAfter as int : 60 }
 static int quietMinutes(Map filter) { return filter.closeAfter != null ? filter.closeAfter as int : 30 }
 
+// True when a line held back by dedupe or the per-minute limit still counts: the filter notifies
+// with incidents, so the line adds to its incident's count or opens a new one.
+static boolean limitedLineCounts(Map filter) {
+    return (filter.outputNotify as boolean) && filter.notifySettingsKey && remindMinutes(filter) > 0
+}
+
 // What makes two lines the same incident: where they come from (bridge, type, id, level, not the
 // name, which can change) and the message with its varying parts replaced. The message goes into
 // the key as a hash, since every incident's key is saved with the app's state.
@@ -1092,15 +1146,20 @@ static String clip(String s, int max) {
 }
 
 // One notifiable occurrence. Returns [action: "notify" | "remind" | "suppress", count, firstAt].
-// remindMs <= 0 turns incidents off for the filter: every occurrence notifies. The text is kept from
-// the first repeat on: only an incident that repeated shows it (last notice, main page).
-static Map incidentStep(Map<String, Map> incidents, String key, Object filterId, long nowMs, long remindMs, String text) {
+// remindMs <= 0 turns incidents off for the filter: every occurrence notifies. The text, a String
+// or a Closure giving one, is kept at the first repeat: only an incident that repeated shows it
+// (last notice, main page). A new incident past MAX_INCIDENTS pushes out the least recent one.
+static Map incidentStep(Map<String, Map> incidents, String key, Object filterId, long nowMs, long remindMs, Object text) {
     Map inc = incidents[key]
     if (remindMs <= 0) {
         if (inc != null) incidents.remove(key)
         return [action: "notify", count: 1, firstAt: nowMs]
     }
     if (inc == null) {
+        if (incidents.size() >= MAX_INCIDENTS) {
+            String oldest = incidents.min { (it.value as Map).lastAt as long }.key
+            incidents.remove(oldest)
+        }
         incidents[key] = [filterId: filterId?.toString(), firstAt: nowMs, lastAt: nowMs, count: 1, step: 0,
                           remindAt: nowMs + remindMs]
         return [action: "notify", count: 1, firstAt: nowMs]
@@ -1108,7 +1167,7 @@ static Map incidentStep(Map<String, Map> incidents, String key, Object filterId,
     int count = (inc.count as int) + 1
     inc.count = count
     inc.lastAt = nowMs
-    inc.text = clip(text, INCIDENT_TEXT_MAX)
+    if (inc.text == null) inc.text = clip(text instanceof Closure ? (text as Closure).call() as String : text as String, INCIDENT_TEXT_MAX)
     if (nowMs < (inc.remindAt as long)) return [action: "suppress", count: count, firstAt: inc.firstAt as long]
     int step = (inc.step as int) + 1
     inc.step = step
@@ -1191,6 +1250,60 @@ static List<String> incidentLines(Map incidents, List<Map> filters, long nowMs, 
 // End of incidents
 
 // ============================================================================
+// Losses and the log file
+// ============================================================================
+// What the app could not deliver is counted in memory and shown on the main page: lines held back
+// by dedupe or the per-minute limit, failed notifications, failed file writes and each bridge's gaps.
+// Everything from here to "End of losses" is static, so tests/test-losses.groovy runs it off the hub.
+
+@Field static final int DEFAULT_LOG_FILE_KB = 512
+
+// One CSV field: quoted, quotes doubled, line breaks as spaces, so every row is one line and
+// cutting the file at a line start never splits a row.
+static String csvField(String s) {
+    return '"' + (s ?: "").replace('"', '""').replaceAll(/[\r\n]+/, " ") + '"'
+}
+
+// The file after the rows are added, cut to its newest maxChars at a line start.
+static String keepTail(String existing, String add, int maxChars) {
+    String s = existing + add
+    if (s.length() <= maxChars) return s
+    int nl = s.indexOf('\n', s.length() - maxChars - 1)
+    return nl < 0 ? "" : s.substring(nl + 1)
+}
+
+// The filter's note on the main page.
+static String filterLossNote(long limited, long notifyErrors, boolean counted) {
+    List<String> parts = []
+    if (limited > 0) parts << "${limited} held back by dedupe or the rate limit${counted ? ' (counted in incidents)' : ''}".toString()
+    if (notifyErrors > 0) parts << "${notifyErrors} notification${notifyErrors == 1 ? '' : 's'} failed".toString()
+    return parts ? "<b>${parts.join(', ')}</b>".toString() : ""
+}
+
+// One line per log file that lost rows: [file: [count:, at:, reason:]].
+static List<String> fileLossLines(Map fileErrors, long nowMs, TimeZone tz) {
+    return fileErrors.collect { k, Map e ->
+        long n = e.count as long
+        "<b>${k}: ${n} write${n == 1 ? '' : 's'} lost</b>, last ${clock(e.at as long, nowMs, tz)}: ${e.reason}".toString()
+    }
+}
+
+// A bridge's gaps in the log stream, from its gapStats(): [gaps:, downMs:, downSince:].
+static String gapNote(Map g, long nowMs, TimeZone tz) {
+    if (!g) return ""
+    List<String> parts = []
+    if (g.downSince != null) parts << "no logs since ${clock(g.downSince as long, nowMs, tz)}".toString()
+    int gaps = (g.gaps ?: 0) as int
+    if (gaps > 0) {
+        long mins = Math.round(((g.downMs ?: 0L) as long) / 60000.0d)
+        parts << "${gaps} gap${gaps == 1 ? '' : 's'} (${mins} min without logs)".toString()
+    }
+    return parts ? "<b>${parts.join(', ')}</b>".toString() : ""
+}
+
+// End of losses
+
+// ============================================================================
 // Output Actions
 // ============================================================================
 
@@ -1217,50 +1330,33 @@ private Map entryView(Map logEntry, String bridgeDni, boolean hidePrivate, Map v
     return v
 }
 
-// Runs on the drain thread only. Dedupe and the rate limit were applied when the entry was queued.
-private void executeOutputs(Map item, Map filter, Map views, Map rt, Map<String, StringBuilder> rows) {
+// Runs on the drain thread only. Dedupe and the rate limit were applied when the entry was queued;
+// a limited line only counts in its incident, and is masked only if that sends a notice or keeps its text.
+private void executeOutputs(Map item, Map filter, Map views, Map rt, Map<String, StringBuilder> rows, boolean limited = false) {
     Map logEntry = item.entry as Map
     String bridgeDni = item.bridgeDni as String
     (rt.counts as Map).merge(filter.id.toString(), 1L, { Long a, Long b -> a + b } as java.util.function.BiFunction)
 
-    Map own = entryView(logEntry, bridgeDni, false, views, rt)
-    logInfo "${filter.label}: [${own.bridge}/${logEntry.type}/${logEntry.level}] ${own.name}: ${own.msg}"
-    Map v = filter.hidePrivate ? entryView(logEntry, bridgeDni, true, views, rt) : own
-    String bridgeLabel = v.bridge
-    String formatted = "[${bridgeLabel}/${logEntry.type}/${logEntry.level}] ${v.name}: ${v.msg}"
-
-    // Notification — but never notify about a log line that came from a
-    // notification device. A failed send (e.g. the notifier is offline) logs an
-    // error, which would match and re-notify, feeding itself into a storm. The
-    // log/HTTP outputs below don't loop, so they still run for such entries.
-    boolean fromNotifier = logEntry.type == "dev" &&
-        currentNotifyDeviceIds().contains(logEntry.id?.toString()) &&
-        isLocalBridge((state.bridges ?: []) as List<Map>, bridgeDni)
-    if (filter.outputNotify && filter.notifySettingsKey && !fromNotifier) {
-        long at = item.at as long
-        String key = "${filter.id}|${fingerprint(bridgeDni, logEntry)}".toString()
-        Map step = incidentStep(rt.incidents as Map, key, filter.id, at, remindMinutes(filter) * 60000L, formatted)
-        switch (step.action) {
-            case "notify":
-                if (remindMinutes(filter) > 0) rt.incChanged = true
-                sendNotice(rt, filter, "${filter.label}: ${formatted}".toString())
-                break
-            case "remind":
-                rt.incChanged = true
-                sendNotice(rt, filter, reminderText(filter.label as String, step, formatted, at, location.timeZone))
-                break
-            default:
-                rt.incTouched = true
-                logDebug "${filter.label}: repeat ${step.count} of an open incident, not notified"
+    Map once = [:]
+    Closure<String> format = {
+        if (once.text == null) {
+            Map own = entryView(logEntry, bridgeDni, false, views, rt)
+            logInfo "${filter.label}: [${own.bridge}/${logEntry.type}/${logEntry.level}] ${own.name}: ${own.msg}"
+            Map w = filter.hidePrivate ? entryView(logEntry, bridgeDni, true, views, rt) : own
+            once.text = "[${w.bridge}/${logEntry.type}/${logEntry.level}] ${w.name}: ${w.msg}".toString()
         }
+        return once.text as String
     }
+    if (!limited) format()   // logs the line
+    notifyLine(item, filter, logEntry, bridgeDni, format, rt)
+    if (limited) return
+    Map v = entryView(logEntry, bridgeDni, filter.hidePrivate as boolean, views, rt)
+    String bridgeLabel = v.bridge
 
     // Log file: rows are collected and each file is rewritten once per drain pass
     if (filter.outputLog && filter.logFile) {
         String timestamp = new Date(item.at as long).format("yyyy-MM-dd HH:mm:ss")
-        String escapedName = (v.name as String).replace('"', '""')
-        String escapedMsg = (v.msg as String).replace('"', '""')
-        String line = "${timestamp},${bridgeLabel},${logEntry.type},${logEntry.level},\"${escapedName}\",\"${escapedMsg}\"\n"
+        String line = "${timestamp},${bridgeLabel},${logEntry.type},${logEntry.level},${csvField(v.name as String)},${csvField(v.msg as String)}\n"
         rows.computeIfAbsent(filter.logFile as String, { String f -> new StringBuilder() } as java.util.function.Function).append(line)
     }
 
@@ -1293,6 +1389,33 @@ private void executeOutputs(Map item, Map filter, Map views, Map rt, Map<String,
     }
 }
 
+// The notification output: never for a log line that came from a notification device. A failed
+// send (e.g. the notifier is offline) logs an error, which would match and re-notify, feeding
+// itself into a storm. The log/HTTP outputs don't loop, so they still run for such entries.
+private void notifyLine(Map item, Map filter, Map logEntry, String bridgeDni, Closure<String> format, Map rt) {
+    if (!filter.outputNotify || !filter.notifySettingsKey) return
+    boolean fromNotifier = logEntry.type == "dev" &&
+        currentNotifyDeviceIds().contains(logEntry.id?.toString()) &&
+        isLocalBridge((state.bridges ?: []) as List<Map>, bridgeDni)
+    if (fromNotifier) return
+    long at = item.at as long
+    String key = "${filter.id}|${fingerprint(bridgeDni, logEntry)}".toString()
+    Map step = incidentStep(rt.incidents as Map, key, filter.id, at, remindMinutes(filter) * 60000L, format)
+    switch (step.action) {
+        case "notify":
+            if (remindMinutes(filter) > 0) rt.incChanged = true
+            sendNotice(rt, filter, "${filter.label}: ${format()}".toString())
+            break
+        case "remind":
+            rt.incChanged = true
+            sendNotice(rt, filter, reminderText(filter.label as String, step, format(), at, location.timeZone))
+            break
+        default:
+            rt.incTouched = true
+            logDebug "${filter.label}: repeat ${step.count} of an open incident, not notified"
+    }
+}
+
 // Sends one notification to the filter's devices, or holds it for the next summary when the
 // hour's budget is used up. Summaries themselves are never held. Drain thread only.
 private void sendNotice(Map rt, Map filter, String text, boolean summary = false) {
@@ -1310,11 +1433,16 @@ private void sendNotice(Map rt, Map filter, String text, boolean summary = false
         return
     }
     sent << t
-    try {
-        List devices = settings[filter.notifySettingsKey] ?: []
-        devices.each { dev -> dev.deviceNotification(text) }
-    } catch (Exception e) {
-        logDebug "Notification error for ${filter.label}: ${maskSecrets(e.message)}"
+    List devices = settings[filter.notifySettingsKey] ?: []
+    devices.each { dev ->
+        try {
+            dev.deviceNotification(text)
+        } catch (Exception e) {
+            (rt.notifyErrors as Map).merge(filter.id.toString(), 1L, { Long a, Long b -> a + b } as java.util.function.BiFunction)
+            if (warnDue(LOSS_WARNED, "${app.id}:notify:${filter.id}".toString(), t, PATTERN_WARN_INTERVAL_MS)) {
+                logWarn "${filter.label}: a notification to ${dev} failed: ${maskSecrets(e.message)}"
+            }
+        }
     }
 }
 
@@ -1799,16 +1927,37 @@ private String filterHttpUrl(Map filter) {
     }
 }
 
-private void appendToFile(String fileName, String data) {
-    String existing = ""
+// File Manager has no append: the file is read, the rows added, the oldest rows cut past the size
+// limit, and the whole file written again. A file that could not be read is never written over.
+private void appendToFile(Map rt, String fileName, String data) {
+    byte[] bytes = null
+    String err = null
     try {
-        // A missing file throws up to 2.5.2 and returns null from 2.5.3.
-        byte[] bytes = downloadHubFile(fileName)
-        if (bytes != null) existing = new String(bytes)
+        bytes = downloadHubFile(fileName)
     } catch (Exception e) {
-        // File doesn't exist yet
+        err = e.toString()
     }
-    uploadHubFile(fileName, (existing + data).bytes)
+    String read = classifyFileRead(err, bytes)
+    if (read == "failed") {
+        fileLoss(rt, fileName, "the file could not be read, so it was left as it was (${maskSecrets(err)})")
+        return
+    }
+    int maxKb = settings.logFileMaxKb != null ? settings.logFileMaxKb as int : DEFAULT_LOG_FILE_KB
+    String existing = read == "content" ? new String(bytes, "UTF-8") : ""
+    try {
+        uploadHubFile(fileName, keepTail(existing, data, maxKb * 1024).getBytes("UTF-8"))
+    } catch (Exception e) {
+        fileLoss(rt, fileName, "the write failed (${maskSecrets(e.message)})")
+    }
+}
+
+private void fileLoss(Map rt, String fileName, String reason) {
+    Map errors = rt.fileErrors as Map
+    long n = ((errors[fileName] as Map)?.count ?: 0L) as long
+    errors[fileName] = [count: n + 1, at: now(), reason: reason]
+    if (warnDue(LOSS_WARNED, "${app.id}:file:${fileName}".toString(), now(), PATTERN_WARN_INTERVAL_MS)) {
+        logWarn "Log file ${fileName}: rows lost, ${reason}"
+    }
 }
 
 // ============================================================================
@@ -1874,3 +2023,12 @@ void logError(String m) { log.error logp('🛑') + m }
 void logTrace(String m) { if (traceEnable) log.trace logp('🔬') + m }
 void logInfo (String m) { if (txtEnable != false) log.info  "${app.getLabel()}: ${m}" }
 void logDebug(String m) { if (debugEnable) log.debug "${app.getLabel()}: ${m}" }
+
+// Reads a file result as content, absent (nothing to lose, start a new file) or failed (the
+// file may exist, so nothing may be written over it). errorClass is the exception's toString() (class name first),
+// null when the call returned. A missing file throws NoSuchFileException or returns null
+// depending on firmware; a busy file throws AccessDeniedException.
+static String classifyFileRead(String errorClass, byte[] bytes) {
+    if (errorClass == null) return (bytes == null || bytes.length == 0) ? "absent" : "content"
+    return errorClass.startsWith("java.nio.file.NoSuchFileException") ? "absent" : "failed"
+}

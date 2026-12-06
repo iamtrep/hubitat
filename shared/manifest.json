@@ -121,6 +121,12 @@
             "items": [
                 "checkVersion"
             ]
+        },
+        "file-read": {
+            "version": 1,
+            "items": [
+                "classifyFileRead"
+            ]
         }
     },
     "apps/CodeManager/CodeManager.groovy": {
@@ -801,6 +807,12 @@
             "items": [
                 "checkVersion"
             ]
+        },
+        "file-read": {
+            "version": 1,
+            "items": [
+                "classifyFileRead"
+            ]
         }
     },
     "apps/LogMonitor/LogMonitorBridge.groovy": {
@@ -1078,6 +1090,12 @@
             "version": 2,
             "items": [
                 "checkVersion"
+            ]
+        },
+        "file-read": {
+            "version": 1,
+            "items": [
+                "classifyFileRead"
             ]
         }
     },

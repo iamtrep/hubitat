@@ -100,6 +100,18 @@ t('backlogExceeded') {
 }
 
 // --- parent wanted set
+t('a gap opens on the first close and ends when the socket opens') {
+    Map g = new java.util.concurrent.ConcurrentHashMap()
+    B.gapDown(g, 1000L)
+    B.gapDown(g, 5000L)            // a second close inside the same gap moves nothing
+    assert g.downSince == 1000L && !g.gaps
+    B.gapUp(g, 61000L)
+    assert g.gaps == 1 && g.downMs == 60000L && !g.containsKey('downSince')
+    B.gapUp(g, 70000L)             // an open with no gap counts nothing
+    assert g.gaps == 1
+    B.gapDown(g, 100000L); B.gapUp(g, 130000L)
+    assert g.gaps == 2 && g.downMs == 90000L
+}
 t('wantedPairs: union over filters for this bridge or all bridges') {
     List fs = [
         [bridgeDni: '', monitorDev: true, monitorApp: false, monitorSys: false, levels: ['error']],

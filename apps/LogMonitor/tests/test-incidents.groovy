@@ -98,6 +98,30 @@ t('messages that share a long beginning stay separate incidents') {
     String head = 'y' * 300
     assert I.fingerprint('b', entry(head + ' A')) != I.fingerprint('b', entry(head + ' B'))
 }
+t('a new incident past MAX_INCIDENTS pushes out the least recent one at once') {
+    Map inc = [:]
+    I.MAX_INCIDENTS.times { int i -> I.incidentStep(inc, "k${i}", 1, i * MIN, 60 * MIN, 'x') }
+    I.incidentStep(inc, 'k0', 1, 100 * MIN, 60 * MIN, 'x')          // k0 repeats, so k1 is now the least recent
+    I.incidentStep(inc, 'new', 1, 101 * MIN, 60 * MIN, 'x')
+    assert inc.size() == I.MAX_INCIDENTS && inc.containsKey('new') && inc.containsKey('k0') && !inc.containsKey('k1')
+}
+t('the text is built only when it is kept, once, at the first repeat') {
+    Map inc = [:]
+    int built = 0
+    Closure text = { built++; 'line' }
+    I.incidentStep(inc, 'k', 1, 0L, 60 * MIN, text)
+    assert built == 0
+    I.incidentStep(inc, 'k', 1, MIN, 60 * MIN, text)
+    I.incidentStep(inc, 'k', 1, 2 * MIN, 60 * MIN, text)
+    assert built == 1 && inc.k.text == 'line'
+}
+t('a held-back line counts only for a filter that notifies with incidents') {
+    assert I.limitedLineCounts([outputNotify: true, notifySettingsKey: 'n'])
+    assert I.limitedLineCounts([outputNotify: true, notifySettingsKey: 'n', remindAfter: 30])
+    assert !I.limitedLineCounts([outputNotify: true, notifySettingsKey: 'n', remindAfter: 0])
+    assert !I.limitedLineCounts([outputNotify: false, notifySettingsKey: 'n'])
+    assert !I.limitedLineCounts([outputNotify: true])
+}
 t('a reminder delay of 0 notifies every repeat and keeps no incident') {
     Map inc = [:]
     3.times { assert I.incidentStep(inc, 'k', 1, it * MIN, 0L, 'x').action == 'notify' }

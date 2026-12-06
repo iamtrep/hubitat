@@ -56,6 +56,9 @@ import java.util.concurrent.atomic.AtomicInteger
 @Field static final ConcurrentHashMap<String, Long> DRAIN_LAST = new ConcurrentHashMap<>()
 // The last "status: closing" seen, keyed by device id, to confirm disconnect() closed the socket.
 @Field static final ConcurrentHashMap<String, Long> CLOSING_SEEN = new ConcurrentHashMap<>()
+// Gaps in the log stream since the hub or the code started, per device id: [gaps:, downMs:, downSince:].
+// Lines the hub logs during a gap never reach the bridge; the parent shows these on its main page.
+@Field static final ConcurrentHashMap<String, Map> GAPS = new ConcurrentHashMap<>()
 // Device ids whose code version has been checked since the last push: parse() runs per frame and
 // reading state there costs a deserialization.
 @Field static final ConcurrentHashMap<String, String> VERSION_CHECKED = new ConcurrentHashMap<>()
@@ -181,6 +184,7 @@ void initialize() {
     atomicState.remove("logsReceived")
     state.remove("logsReceived")
 
+    gapDown(gaps(), now())
     sendEvent(name: "connectionStatus", value: "initializing")
 
     runIn(location.hub.uptime < STARTUP_DELAY_SECS ? STARTUP_DELAY_SECS : 2, "connect", [misfire: "ignore"])
@@ -256,6 +260,7 @@ void disconnect() {
 
     unschedule("drain")
     clearFrames()
+    gapDown(gaps(), now())
     String key = device.id as String
     boolean wasConnected = state.wsConnected as boolean
     CLOSING_SEEN.remove(key)
@@ -305,6 +310,7 @@ void webSocketStatus(String message) {
     }
 
     if (message.contains("failure") || message.contains("error")) {
+        gapDown(gaps(), now())
         state.wsConnected = false
         unschedule("connectionStable")
         sendEvent(name: "connectionStatus", value: "error")
@@ -318,6 +324,7 @@ void webSocketStatus(String message) {
         // is this socket's (a secured hub can close right after the handshake).
         OWN_CLOSE_AT.remove(device.id.toString())
         unschedule("connect")
+        gapUp(gaps(), now())
         state.wsConnected = true
         state.lastConnectionTime = now()
         LAST_MESSAGE.put(device.id as String, now())
@@ -332,6 +339,7 @@ void webSocketStatus(String message) {
             logNet "Ignoring the report of our own close (${message})"
             return
         }
+        gapDown(gaps(), now())
         boolean wasOpen = state.wsConnected
         Long openedAt = state.lastConnectionTime as Long
         state.wsConnected = false
@@ -525,6 +533,18 @@ static boolean backlogExceeded(Long fullSince, long nowMs, long limitMs) {
     return fullSince != null && nowMs - fullSince > limitMs
 }
 
+// A gap starts when the socket closes, fails or is not yet open, and ends when it opens.
+static void gapDown(Map g, long nowMs) {
+    if (g.downSince == null) g.downSince = nowMs
+}
+
+static void gapUp(Map g, long nowMs) {
+    if (g.downSince == null) return
+    g.gaps = ((g.gaps ?: 0) as int) + 1
+    g.downMs = ((g.downMs ?: 0L) as long) + (nowMs - (g.downSince as long))
+    g.remove("downSince")
+}
+
 // End of pure helpers
 
 /**
@@ -539,6 +559,17 @@ int getLogsReceivedCount() {
 // Frames dropped because the queue was full; the parent shows it next to the received count.
 int getLogsDroppedCount() {
     return logsDropped().get()
+}
+
+// The gaps in the log stream, a copy, for the parent's main page.
+Map gapStats() {
+    return new HashMap(gaps())
+}
+
+private Map gaps() {
+    String key = device.id as String
+    GAPS.putIfAbsent(key, new ConcurrentHashMap<String, Object>())
+    return GAPS.get(key)
 }
 
 // ============================================================================
