@@ -31,6 +31,7 @@ The parent app (`Log Monitor`) does the filtering, deduplication, rate limiting,
 - Log types: any combination of device (`dev`), app (`app`) and system (`sys`) logs
 - Levels: any of `trace`, `debug`, `info`, `warn`, `error` (default `error`)
 - Device IDs and app IDs: comma-separated lists. When either list is set, a line matches only if it comes from a listed device or a listed app; lines of other types, system logs included, are dropped
+- Exclude device IDs and exclude app IDs: comma-separated lists. A line from a listed device or app never matches, even when an include list names it too. System logs are unaffected
 - Include and exclude patterns: regular expressions searched for anywhere in the log message. A pattern that is not a valid regular expression is not saved: the previous pattern is kept and the main page shows the error
 - Dedupe window (0–300 s): holds back a line identical to one already sent (same type, level, name and message) within the window
 - Rate limit (1–60 per minute): caps how many lines a filter sends each minute
@@ -164,6 +165,8 @@ The bridge device has **Connect**, **Disconnect** and **Reconnect** commands. It
 | Levels to monitor | `error` | Any of `trace`, `debug`, `info`, `warn`, `error` |
 | Device IDs | _(blank)_ | Comma-separated device IDs |
 | App IDs | _(blank)_ | Comma-separated app IDs |
+| Exclude device IDs | _(blank)_ | Comma-separated device IDs whose lines never match |
+| Exclude app IDs | _(blank)_ | Comma-separated app IDs whose lines never match |
 | Include pattern | _(blank)_ | Regular expression; only matching lines are sent |
 | Exclude pattern | _(blank)_ | Regular expression; matching lines are dropped |
 | Dedupe window | 5 s | 0 turns deduplication off |

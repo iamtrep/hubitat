@@ -30,7 +30,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 class H {
 ${['CODE_VERSION', 'VERSION_CHECKED', 'PATTERN_WARNED', 'PATTERN_WARN_INTERVAL_MS', 'LIMITED',
-   'RECENT_EVENTS', 'EVENTS_THIS_MINUTE', 'MAX_DEDUPE_HISTORY'].collect { fieldLine(it) }.join('\n')}
+   'RECENT_EVENTS', 'EVENTS_THIS_MINUTE', 'MAX_DEDUPE_HISTORY', 'ID_SETS', 'MAX_ID_SETS'].collect { fieldLine(it) }.join('\n')}
     Map app = [id: 7]
     Map state = [:]
     long clock = 1000000L
@@ -45,6 +45,7 @@ ${['CODE_VERSION', 'VERSION_CHECKED', 'PATTERN_WARNED', 'PATTERN_WARN_INTERVAL_M
 ${fn('private String filterKey(')}
 ${fn('static boolean isLocalBridge(')}
 ${fn('static boolean warnDue(')}
+${fn('static Set<String> idSet(')}
 ${fn('private static boolean matchesFilter(')}
 ${fn('private boolean isDuplicate(')}
 ${fn('private boolean isRateLimited(')}

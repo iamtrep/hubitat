@@ -14,7 +14,9 @@ int from = src.indexOf('// Null when the pattern is blank or compiles')
 int mf = src.indexOf('private static boolean matchesFilter')
 int to = src.indexOf('\n}\n', mf) + 3
 assert from > 0 && mf > from && to > mf : 'filter helpers not found'
-def L = new GroovyShell().parse("import java.util.concurrent.ConcurrentHashMap\nclass L {\n${src.substring(from, to)}\n}\nreturn L").run()
+String idFields = src.readLines().findAll { it =~ /^@Field static final .* (ID_SETS|MAX_ID_SETS)\b/ }.collect { it.replace('@Field ', '') }.join('\n')
+assert idFields.readLines().size() == 2 : 'ID_SETS fields not found'
+def L = new GroovyShell().parse("import java.util.concurrent.ConcurrentHashMap\nclass L {\n${idFields}\n${src.substring(from, to)}\n}\nreturn L").run()
 
 void t(String name, Closure c) { try { c(); pass++; println "  ok   ${name}" } catch (Throwable e) { fail++; println "  FAIL ${name}\n         ${e.message}" } }
 
@@ -22,6 +24,32 @@ Map entry(String msg, String level = 'error', String type = 'dev', Object id = 1
 Map filt(Map over = [:]) { [monitorDev: true, monitorApp: true, monitorSys: true, levels: ['error'], deviceIds: '', appIds: '', includePattern: '', excludePattern: ''] + over }
 
 // --- matchesFilter
+t('an excluded device id does not match; another device does') {
+    Map f = filt(excludeDeviceIds: '12, 99')
+    assert !L.matchesFilter(entry('boom'), f)
+    assert L.matchesFilter(entry('boom', 'error', 'dev', 13), f)
+}
+t('a device id in both the include and the exclude list does not match') {
+    Map f = filt(deviceIds: '12,13', excludeDeviceIds: '12')
+    assert !L.matchesFilter(entry('boom'), f)
+    assert L.matchesFilter(entry('boom', 'error', 'dev', 13), f)
+}
+t('an excluded app id does not match; another app does; one in both lists does not') {
+    assert !L.matchesFilter(entry('boom', 'error', 'app', 42), filt(excludeAppIds: '42'))
+    assert L.matchesFilter(entry('boom', 'error', 'app', 43), filt(excludeAppIds: '42'))
+    assert !L.matchesFilter(entry('boom', 'error', 'app', 42), filt(appIds: '42', excludeAppIds: ' 42 '))
+}
+t('exclusions are per type: a device list leaves an app with the same id alone, and sys lines are unaffected') {
+    Map f = filt(excludeDeviceIds: '12', excludeAppIds: '12')
+    assert L.matchesFilter(entry('boom', 'error', 'sys', 12), f)
+    assert L.matchesFilter(entry('boom', 'error', 'app', 12), filt(excludeDeviceIds: '12'))
+}
+t('id lists are parsed once per text; spaces and empty items are ignored') {
+    Set a = L.idSet(' 1, ,2,,3 ')
+    assert a == ['1', '2', '3'] as Set
+    assert L.idSet(' 1, ,2,,3 ').is(a)
+    assert L.idSet('').isEmpty() && L.idSet(null).isEmpty()
+}
 t('include pattern matches anywhere in the message') {
     assert L.matchesFilter(entry('sensor went offline'), filt(includePattern: '(?i)OFFLINE'))
     assert !L.matchesFilter(entry('all good'), filt(includePattern: 'offline'))

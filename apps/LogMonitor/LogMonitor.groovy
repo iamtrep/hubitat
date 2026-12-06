@@ -58,6 +58,9 @@ import java.util.regex.Pattern
 @Field static final ConcurrentHashMap<String, Long> LIMITED = new ConcurrentHashMap<>()
 // Last warn about a failed notification or file write, keyed "appId:what".
 @Field static final ConcurrentHashMap<String, Long> LOSS_WARNED = new ConcurrentHashMap<>()
+// Parsed filter id lists, keyed by their text; old texts stay until a code update, so the size is capped.
+@Field static final ConcurrentHashMap<String, Set<String>> ID_SETS = new ConcurrentHashMap<>()
+@Field static final int MAX_ID_SETS = 100
 
 definition(
     name: "Log Monitor",
@@ -307,6 +310,12 @@ Map filterPage(Map params) {
             input name: "fAppIds", type: "text",
                 title: "App IDs (comma-separated)", required: false,
                 description: "e.g., 42,87,154"
+            input name: "fExcludeDeviceIds", type: "text",
+                title: "Exclude device IDs (comma-separated)", required: false,
+                description: "Lines from these devices never match, even if listed above"
+            input name: "fExcludeAppIds", type: "text",
+                title: "Exclude app IDs (comma-separated)", required: false,
+                description: "Lines from these apps never match, even if listed above"
         }
         section("Pattern Filters (optional)") {
             input name: "fIncludePattern", type: "text",
@@ -654,6 +663,8 @@ private void populateSettingsFromFilter(Map filter) {
     app.updateSetting("fLevels", [type: "enum", value: filter.levels ?: ["error"]])
     app.updateSetting("fDeviceIds", [type: "text", value: filter.deviceIds ?: ""])
     app.updateSetting("fAppIds", [type: "text", value: filter.appIds ?: ""])
+    app.updateSetting("fExcludeDeviceIds", [type: "text", value: filter.excludeDeviceIds ?: ""])
+    app.updateSetting("fExcludeAppIds", [type: "text", value: filter.excludeAppIds ?: ""])
     app.updateSetting("fIncludePattern", [type: "text", value: filter.includePattern ?: ""])
     app.updateSetting("fExcludePattern", [type: "text", value: filter.excludePattern ?: ""])
     app.updateSetting("fDedupeWindow", [type: "number", value: filter.dedupeWindow != null ? filter.dedupeWindow : 5])
@@ -729,6 +740,8 @@ private Map buildFilterFromSettings(int filterIdx) {
         levels:             settings.fLevels ?: ["error"],
         deviceIds:          settings.fDeviceIds ?: "",
         appIds:             settings.fAppIds ?: "",
+        excludeDeviceIds:   settings.fExcludeDeviceIds ?: "",
+        excludeAppIds:      settings.fExcludeAppIds ?: "",
         includePattern:     settings.fIncludePattern ?: "",
         excludePattern:     settings.fExcludePattern ?: "",
         dedupeWindow:       settings.fDedupeWindow != null ? settings.fDedupeWindow as int : 5,
@@ -746,7 +759,7 @@ private Map buildFilterFromSettings(int filterIdx) {
 
 private void clearFilterSettings() {
     ["fLabel", "fBridgeDni", "fMonitorDev", "fMonitorApp", "fMonitorSys", "fLevels",
-     "fDeviceIds", "fAppIds", "fIncludePattern", "fExcludePattern",
+     "fDeviceIds", "fAppIds", "fExcludeDeviceIds", "fExcludeAppIds", "fIncludePattern", "fExcludePattern",
      "fDedupeWindow", "fMaxPerMinute", "fOutputNotify", "fRemindAfter", "fCloseAfter",
      "fOutputLog", "fLogFile", "fOutputHttp", "fHttpUrl", "fHidePrivate"].each {
         app.removeSetting(it)
@@ -1003,6 +1016,17 @@ static boolean warnDue(ConcurrentHashMap<String, Long> warned, String key, long 
     return true
 }
 
+// A comma-separated id list as a set, parsed once per distinct text rather than once per line.
+// Spaces are trimmed and empty items dropped.
+static Set<String> idSet(String text) {
+    if (!text) return [] as Set<String>
+    Set<String> hit = ID_SETS.get(text)
+    if (hit != null) return hit
+    Set<String> ids = text.split(',').collect { it.trim() }.findAll { it } as Set<String>
+    if (ID_SETS.size() < MAX_ID_SETS) ID_SETS.put(text, ids)
+    return ids
+}
+
 private static boolean matchesFilter(Map logEntry, Map filter) {
     String type = logEntry.type as String
     if (type == "dev" && !(filter.monitorDev as boolean)) return false
@@ -1012,20 +1036,15 @@ private static boolean matchesFilter(Map logEntry, Map filter) {
     List<String> levels = filter.levels as List<String>
     if (!levels?.contains(logEntry.level as String)) return false
 
-    String deviceIds = filter.deviceIds as String
-    String appIds = filter.appIds as String
+    // An exclusion beats an inclusion. System lines have no id lists.
+    String id = logEntry.id?.toString()
+    if (type == "dev" && id in idSet(filter.excludeDeviceIds as String)) return false
+    if (type == "app" && id in idSet(filter.excludeAppIds as String)) return false
+
+    Set<String> deviceIds = idSet(filter.deviceIds as String)
+    Set<String> appIds = idSet(filter.appIds as String)
     if (deviceIds || appIds) {
-        boolean idMatch = false
-
-        if (deviceIds && type == "dev") {
-            List<String> ids = deviceIds.split(',').collect { it.trim() }
-            if (ids.contains(logEntry.id?.toString())) idMatch = true
-        }
-        if (appIds && type == "app") {
-            List<String> ids = appIds.split(',').collect { it.trim() }
-            if (ids.contains(logEntry.id?.toString())) idMatch = true
-        }
-
+        boolean idMatch = (type == "dev" && id in deviceIds) || (type == "app" && id in appIds)
         if (!idMatch) return false
     }
 
