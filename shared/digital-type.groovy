@@ -3,7 +3,7 @@
 //
 // Shared block: the event `type` of a device report, "digital" when it is the result of a
 // command this driver sent and "physical" for anything else. No protocol says which; the
-// driver infers it (docs/hubitat-internal-apis.md, eventsJson).
+// driver infers it (docs/hubitat-internal-apis-admin.md, eventsJson).
 //
 // A command records the value it asked for. A report of that value before the deadline is
 // digital and clears the record, changed or not, so the read-back of a command that changed

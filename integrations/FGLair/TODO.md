@@ -132,5 +132,5 @@ Until then, a manual smoke test on the dev hub is the test suite.
 ## References
 
 - [`docs/hubitat-device-reference.md`](../../docs/hubitat-device-reference.md), "Fujitsu / Ayla (FGLair)": the sensor scale (hundredths of °F, empirical) and setpoint scale (tenths of °C), why the ayla-iot-unofficial range-map formula is wrong for this unit, the per-DSN write-queue jam, 0.5 °C setpoint snapping, and why sensor wakes must stay sparse.
-- [`docs/hubitat-platform-notes.md`](../../docs/hubitat-platform-notes.md), "Thermostat driver modes": the `setSupported*()` workaround used here (`sendEvent` the attribute with pre-quoted string values).
+- [`docs/hubitat-platform-devices.md`](../../docs/hubitat-platform-devices.md#thermostat-driver-modes), "Thermostat driver modes": the `setSupported*()` workaround used here (`sendEvent` the attribute with pre-quoted string values).
 - When an API payload is in doubt, capture it (a HAR or proxy capture) before coding against it.

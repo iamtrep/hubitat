@@ -20,7 +20,7 @@ From firmware 2.5.3, a hub with hub security on closes `/eventsocket` and `/logs
 ```
 export HUBITAT_USERNAME='admin'
 export HUBITAT_PASSWORD='…'
-python3 hub-socket-stream.py 192.168.1.10 logsocket
+python3 hub-socket-stream.py 192.0.2.10 logsocket
 ```
 
 Without hub security, leave them unset. `/zigbeeLogsocket` and `/zwaveLogsocket` need no login either way.

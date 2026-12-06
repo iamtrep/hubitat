@@ -7,7 +7,7 @@
 # test-architecture-claims — re-checks the platform claims behind ARCHITECTURE.md
 #
 # Each check below backs a statement in ARCHITECTURE.md or
-# docs/hubitat-platform-notes.md. Re-run after a firmware update; a FAIL means
+# the docs/hubitat-platform-*.md notes. Re-run after a firmware update; a FAIL means
 # the platform changed and the docs need updating.
 #
 # Probes: apps/tests/ArchitectureClaimsProbe.groovy (pushed twice: as-is, and
@@ -67,7 +67,7 @@ LABEL_MT, LABEL_MT2 = "test-arch-claims-mt", "test-arch-claims-mt2"
 LABEL_ST, LABEL_ST2 = "test-arch-claims-st", "test-arch-claims-st2"
 DEVICE_DNI, DEVICE_NAME = "TEST_ARCH_CLAIMS_PROBE", "test-arch-claims-device"
 DATE_SAMPLE_EPOCH = 1778036863088   # 2026-05-05T23:07:43.088-0400
-DOCUMENTED_ASYNC_POOL = 8            # concurrent async HTTP calls per app, docs/hubitat-platform-notes.md
+DOCUMENTED_ASYNC_POOL = 8            # concurrent async HTTP calls per app, docs/hubitat-platform-http-lan.md
 RUNTIME_BUDGET = 340
 
 GREEN, RED, YELLOW, CYAN, DIM, RESET = "\033[32m", "\033[31m", "\033[33m", "\033[36m", "\033[2m", "\033[0m"

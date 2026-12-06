@@ -175,6 +175,7 @@ These test the repository's own tooling and shared blocks, off the hub.
 - [`shared/tests/test_quiet_sensors.groovy`](shared/tests/test_quiet_sensors.groovy): Unit tests for `shared/quiet-sensors.groovy`, run against the shared source.
 - [`shared/tests/test_platform_blocks.groovy`](shared/tests/test_platform_blocks.groovy): Unit tests for `shared/oauth-self-enable.groovy` and `shared/github-version.groovy`, with the hub calls they make stubbed.
 - [`scripts/tests/test_shared_sync.groovy`](scripts/tests/test_shared_sync.groovy): Fixture tests for `scripts/shared_sync.groovy`: each case builds a throwaway repository root, runs the tool and compares the result with the expected text.
+- [`scripts/tests/test_check_doc_evidence.py`](scripts/tests/test_check_doc_evidence.py): Fixture tests for `scripts/check-doc-evidence.py`, including the line-length cap on the platform docs.
 
 ## Summary
 

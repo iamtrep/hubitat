@@ -184,7 +184,7 @@ Canonical example: [`apps/HubInspector/tests/TEST_PLAN.md`](apps/HubInspector/te
 
 ### 2.4 Log capture and button press
 
-The log and event capture helpers live in `scripts/lib/` (`LogCapture`, `EventCapture`). A button press is a single `POST /installedapp/btn` call with the button name; see `docs/hubitat-internal-apis.md`.
+The log and event capture helpers live in `scripts/lib/` (`LogCapture`, `EventCapture`). A button press is a single `POST /installedapp/btn` call with the button name; see `docs/hubitat-internal-apis-apps.md`.
 
 ## 3. Drivers
 

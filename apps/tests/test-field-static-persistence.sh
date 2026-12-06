@@ -6,7 +6,7 @@
 #
 # test-field-static-persistence — verifies @Field static is reset by a code push
 #
-# Backs the platform note (docs/hubitat-platform-notes.md, "Platform behavior")
+# Backs the platform note (docs/hubitat-platform-events-state.md, "`state`, `atomicState` and `@Field`")
 # that `@Field static` values are reset when the code is pushed
 # (`/app/ajax/update`), so anything that must survive a push belongs in
 # `state` or `atomicState`.

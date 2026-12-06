@@ -11,7 +11,7 @@ Items that are pure platform mechanics — capability/attribute/command syntax, 
 
 ## Common
 
-- **Rolling-window state idiom.** IPReachabilitySensor (`RESPONSE_HISTORY_SIZE = 21`, median) and AwairElement (`MAX_PM25_READINGS = 5`, average) converge: list in `state`, drop oldest when over cap, compute the statistic, save back. Worth canonicalizing if a third instance appears.
+- **Rolling-window state idiom.** IPReachabilitySensor (`RESPONSE_HISTORY_SIZE = 21`, median) and AwairElement (`MAX_PM25_READINGS = 5`, average) converge: list in `state`, drop oldest when over cap, compute the statistic, save back. A third instance has appeared: VisiblAirSensorO and VisiblAirSensorE (`integrations/visiblair/`) carry AwairElement's 5-reading PM2.5 average line for line. No bug has come from the idiom, so it stays below the promotion bar; since three of the four copies are the same code, a shared block ([`shared/README.md`](shared/README.md)) is the way to canonicalize it, when one of them is next edited.
 
 ## Apps
 

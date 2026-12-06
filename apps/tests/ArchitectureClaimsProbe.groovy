@@ -1,7 +1,7 @@
 // Copyright (c) 2025-2026 PJ
 // SPDX-License-Identifier: MIT
 
-// Probe app for the platform claims in ARCHITECTURE.md and docs/hubitat-platform-notes.md.
+// Probe app for the platform claims in ARCHITECTURE.md and the docs/hubitat-platform-*.md notes.
 // Driven over OAuth endpoints by apps/tests/test-architecture-claims.sh
 // (the reboot checks run with --reboot). The test pushes a second copy with
 // singleThreaded: true; keep the name and singleThreaded keys below on their

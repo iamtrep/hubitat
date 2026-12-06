@@ -5,7 +5,13 @@
 
 Every bullet, paragraph and table after a file's first `##` heading must carry
 an evidence mark, `*(kind detail)*`, as defined in docs/EVIDENCE.md, and each
-mark must name a known kind with the detail that kind requires.
+mark must name a known kind with the detail that kind requires. The two index
+files (hubitat-platform-notes.md, hubitat-internal-apis.md) hold no facts and
+are not checked for marks.
+
+No line outside a code block may be longer than LINE_CAP characters, link URLs
+not counted, so that a search hit stays one claim: write a long bullet as a lead
+line with nested bullets of one claim each.
 
     scripts/check-doc-evidence.py                 # docs/hubitat-*.md
     scripts/check-doc-evidence.py docs/x.md ...   # named files
@@ -36,6 +42,27 @@ LEGACY = re.compile(r"\((?:verified|tested|checked|observed|measured)\s+(?:on\s+
 HEADING = re.compile(r"^(#{1,6})\s")
 ITEM = re.compile(r"^(\s*)(?:[-*+]|\d+\.)\s+")
 SECTION_MARK = re.compile(r"^<!--\s*evidence:\s*(.*?)\s*-->\s*$")
+URL = re.compile(r"https?://[^\s)]+(?:\([^\s)]*\)[^\s)]*)*")
+LINE_CAP = 600
+INDEX_FILES = {"hubitat-platform-notes.md", "hubitat-internal-apis.md"}
+
+
+def line_length(line: str) -> int:
+    """Length of a line with link URLs left out."""
+    return len(URL.sub("", line))
+
+
+def check_line_lengths(lines: list[str], rel) -> list[str]:
+    errors, in_code = [], False
+    for n, line in enumerate(lines, 1):
+        if line.lstrip().startswith("```"):
+            in_code = not in_code
+            continue
+        if not in_code and (size := line_length(line)) > LINE_CAP:
+            errors.append(f"{rel}:{n}: line is {size} characters, over the {LINE_CAP} cap "
+                          "(link URLs not counted); split it into a lead line and nested "
+                          "bullets of one claim each")
+    return errors
 
 
 def find_marks(text: str) -> list[str]:
@@ -196,6 +223,9 @@ def check_file(path: Path, stats: Counter) -> list[str]:
     errors = []
     lines = path.read_text(encoding="utf-8").splitlines()
     rel = path.relative_to(REPO) if path.is_relative_to(REPO) else path
+    errors += check_line_lengths(lines, rel)
+    if path.name in INDEX_FILES:
+        return errors
     seq = list(blocks(lines))
     parents: list[tuple[int, bool]] = []   # (indent, marked) stack for items
     for idx, (kind, n, text, indent, section_marked) in enumerate(seq):

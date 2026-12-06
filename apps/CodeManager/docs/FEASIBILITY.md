@@ -33,7 +33,7 @@ Timings above were taken while the hub was under load from the preceding compile
 
 Consequences:
 
-- The ceiling on total source size is far above HubDiagnostics' 213 KB and HPM's 159 KB: 786 KB of ordinary method-shaped code compiles. Raw capacity is not what limits a combined app.
+- The ceiling on total source size is far above HubInspector's 213 KB and HPM's 159 KB: 786 KB of ordinary method-shaped code compiles. Raw capacity is not what limits a combined app.
 - The hard per-class limits are the JVM's, not Hubitat's: a string literal is capped at 65,535 UTF-16 code units (measured), and bytecode per method is capped at 64 KB by the JVM class-file format (the on-hub measurement of that limit did not return; the limit itself is a JVM constant). Embedding the SPA HTML as a Groovy string is therefore impossible above 64 KB, which confirms the File Manager pattern.
 - A compile that fails or runs long is not free. While the oversized-literal compile was outstanding, every subsequent code save on the hub, including a 413-byte one, timed out for roughly two hours, and `/hub2/hubData` response time rose from its usual ~1 s to ~3 s while the cheap listing endpoints stayed under 100 ms. The hub recovered without a reboot. Code Manager must therefore refuse to push sources it can predict will fail (a quoted literal over 65,535 units is detectable by regex before the push) and must never push more than one component at a time.
 - State size has no documented limit; the one recorded data point is a 244 KB `state` that aborted the execution reading it. HPM's state on the test hub is 55 KB for 15 packages (26.5 KB of trimmed manifests, 26.7 KB of master-manifest copy). A 160-component inventory with hashes fits in ~25 KB if only identity and last-known values are stored there; sweep results, catalog, and snapshots must not live in `state`.
@@ -44,7 +44,7 @@ Consequences:
 
 **Parent/child apps — rejected.** A child app type would bring its own 8-slot async pool and its own `state`, which is the only benefit. The sweep does not need a second pool: a 200-item sweep at 6 in flight and ~1 s per fetch completes in under a minute, and conditional requests (`If-None-Match`, supported by raw.githubusercontent.com with a 304 response) make unchanged items cost no body transfer. The cost is a second app type to install, keep in lockstep, and explain, plus parent↔child method calls for every engine operation.
 
-**Libraries via `#include` — rejected for this app.** The hub flattens includes into the consumer's compiled class (`/driver/downloadFull/{id}` returns the flattened source with `// library marker` lines; `/driver/ajax/code` returns the original with `#include` lines), so a library changes nothing about per-class limits. Libraries also cannot be installed by HPM except inside a bundle, which would make Code Manager's own install path bundle-only. The repo's three existing copies of the GitHub version poll (HubDiagnostics, MultiHubInventory, WellMonitor) are a separate refactoring question.
+**Libraries via `#include` — rejected for this app.** The hub flattens includes into the consumer's compiled class (`/driver/downloadFull/{id}` returns the flattened source with `// library marker` lines; `/driver/ajax/code` returns the original with `#include` lines), so a library changes nothing about per-class limits. Libraries also cannot be installed by HPM except inside a bundle, which would make Code Manager's own install path bundle-only. The repo's three existing copies of the GitHub version poll (HubInspector, MultiHubInventory, WellMonitor) are a separate refactoring question.
 
 **Off-hub into the SPA — adopted.** Everything that is not hub-local I/O, not scheduled, and not secret-bearing moves to the browser: catalog browsing and search, diff rendering, sort/filter/classification display, install planning, and the fingerprint lookup. Two facts make this more than a rendering split: raw.githubusercontent.com serves `Access-Control-Allow-Origin: *`, so the browser can fetch manifests and sources directly for interactive use (no async-pool pressure, no hub timeouts, no hub CPU), and the hub only needs to fetch during the scheduled sweep and at apply time, where it re-fetches and re-hashes what the user reviewed. Hosts that do not send CORS headers (the master list includes codeberg.org, bitbucket.org, and several self-hosted servers) fall back to a hub-side fetch endpoint restricted to URLs already present in the registry or catalog.
 
@@ -60,7 +60,7 @@ Consequences:
 | `state` | ≤ 60 KB | package registry (identity, hub ids, installed version, installed hash per component), settings, HPM transition flags |
 | fingerprint index (GitHub) | ≤ 5 MB | generated off-hub; fetched by the SPA only |
 
-The Groovy budget is a policy ceiling chosen to stay well under HubDiagnostics' 213 KB, which this repository already treats as the limit for one file; it is not a compile limit.
+The Groovy budget is a policy ceiling chosen to stay well under HubInspector's 213 KB, which this repository already treats as the limit for one file; it is not a compile limit.
 
 ## Platform verification (firmware 2.5.1.147)
 
