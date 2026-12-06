@@ -31,7 +31,7 @@ abstract class StubApp extends Script {
         def sink = { String lvl -> { String m -> logs << [lvl, m] } }
         new Expando(debug: sink('debug'), info: sink('info'), warn: sink('warn'), error: sink('error'), trace: sink('trace'))
     }
-    void runIn(Number s, String h) { scheduled << [s, h] }
+    void runIn(Number s, String h, Map o = null) { scheduled << [s, h] }
     void unschedule(Object... a) {}
     void asynchttpGet(String cb, Map params, Map data) { requests << [method: 'GET', callback: cb, params: params, data: data] }
     void asynchttpPost(String cb, Map params, Map data) { requests << [method: 'POST', callback: cb, params: params, data: data] }

@@ -214,14 +214,20 @@ void refresh() {
 // A push doesn't run updated(); re-run it so the poll schedule matches the new code.
 private void checkVersion(boolean reinit = true) {
     if (state.version != CODE_VERSION) {
-        logVer "New version: ${CODE_VERSION} (was: ${state.version})"
-        state.version = CODE_VERSION
         // 0.1.3 and earlier copied the full API payloads into state on every poll.
         state.remove("thermostatRuntime")
         state.remove("thermostatWeather")
         // 0.1.5 and earlier kept the PIN flow's code in state.
         state.remove("ecobeeAuthToken")
-        if (reinit) runIn(1, "updated")
+        // The version is recorded by initialize(), so a lost re-init job is scheduled again by a later poll.
+        if (!reinit) {
+            logVer "New version: ${CODE_VERSION} (was: ${state.version})"
+            state.version = CODE_VERSION
+            state.remove("reinitArmedAt")
+        } else if (now() - ((state.reinitArmedAt ?: 0L) as long) >= 60000L) {
+            state.reinitArmedAt = now()
+            runIn(1, "updated", [misfire: "ignore"])
+        }
     }
     // 0.1.1 and earlier stored the tokens in plain text.
     if (state.accessToken || state.refreshToken) storeTokens(state.accessToken as String, state.refreshToken as String)

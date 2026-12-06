@@ -181,9 +181,16 @@ void initialize() {
 
 private void checkVersion(boolean reinit = true) {
     if (state.version == CODE_VERSION) return
-    logVer "New version: ${CODE_VERSION} (was: ${state.version})"
-    state.version = CODE_VERSION
-    if (reinit) runIn(1, "updated")
+    if (!reinit) {
+        logVer "New version: ${CODE_VERSION} (was: ${state.version})"
+        state.version = CODE_VERSION
+        state.remove("reinitArmedAt")
+        return
+    }
+    // The version is recorded by initialize(), so a lost re-init job is scheduled again by a later event.
+    if (now() - ((state.reinitArmedAt ?: 0L) as long) < 60000L) return
+    state.reinitArmedAt = now()
+    runIn(1, "updated", [misfire: "ignore"])
 }
 
 // 0.3.x kept the next event in a state machine; 0.4 keeps the event list and derives the rest.

@@ -24,7 +24,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -55,7 +55,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -86,7 +86,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -117,7 +117,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -181,7 +181,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -212,7 +212,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -244,7 +244,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -291,7 +291,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -322,7 +322,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -361,7 +361,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -418,7 +418,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -456,7 +456,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -538,7 +538,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -621,7 +621,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -678,7 +678,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -735,7 +735,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -766,7 +766,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -797,7 +797,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -844,7 +844,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -901,7 +901,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -909,7 +909,7 @@
     },
     "apps/SwitchMonitor.groovy": {
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -948,7 +948,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -1012,7 +1012,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -1043,7 +1043,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -1068,7 +1068,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -1125,7 +1125,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -1156,7 +1156,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -1278,7 +1278,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -1334,7 +1334,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -1365,7 +1365,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -1396,7 +1396,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -1427,7 +1427,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -1762,6 +1762,15 @@
         }
     },
     "drivers/aqara/Aqara_WS_USC01.groovy": {
+        "digital-type": {
+            "version": 1,
+            "items": [
+                "expectDigital",
+                "reportType",
+                "clearDigital",
+                "digitalKey"
+            ]
+        },
         "logging-driver": {
             "version": 1,
             "items": [
@@ -1784,15 +1793,6 @@
             "version": 1,
             "items": [
                 "logsOff"
-            ]
-        },
-        "digital-type": {
-            "version": 1,
-            "items": [
-                "expectDigital",
-                "reportType",
-                "clearDigital",
-                "digitalKey"
             ]
         }
     },
@@ -1823,6 +1823,15 @@
         }
     },
     "drivers/sinope/Sinope_DM2500ZB.groovy": {
+        "digital-type": {
+            "version": 1,
+            "items": [
+                "expectDigital",
+                "reportType",
+                "clearDigital",
+                "digitalKey"
+            ]
+        },
         "logging-driver": {
             "version": 1,
             "items": [
@@ -1845,19 +1854,19 @@
             "version": 1,
             "items": [
                 "logsOff"
-            ]
-        },
-        "digital-type": {
-            "version": 1,
-            "items": [
-                "expectDigital",
-                "reportType",
-                "clearDigital",
-                "digitalKey"
             ]
         }
     },
     "drivers/sinope/Sinope_RM3250ZB.groovy": {
+        "digital-type": {
+            "version": 1,
+            "items": [
+                "expectDigital",
+                "reportType",
+                "clearDigital",
+                "digitalKey"
+            ]
+        },
         "logging-driver": {
             "version": 1,
             "items": [
@@ -1880,19 +1889,19 @@
             "version": 1,
             "items": [
                 "logsOff"
-            ]
-        },
-        "digital-type": {
-            "version": 1,
-            "items": [
-                "expectDigital",
-                "reportType",
-                "clearDigital",
-                "digitalKey"
             ]
         }
     },
     "drivers/sinope/Sinope_RM3500ZB.groovy": {
+        "digital-type": {
+            "version": 1,
+            "items": [
+                "expectDigital",
+                "reportType",
+                "clearDigital",
+                "digitalKey"
+            ]
+        },
         "logging-driver": {
             "version": 1,
             "items": [
@@ -1915,19 +1924,19 @@
             "version": 1,
             "items": [
                 "logsOff"
-            ]
-        },
-        "digital-type": {
-            "version": 1,
-            "items": [
-                "expectDigital",
-                "reportType",
-                "clearDigital",
-                "digitalKey"
             ]
         }
     },
     "drivers/sinope/Sinope_SP2600ZB.groovy": {
+        "digital-type": {
+            "version": 1,
+            "items": [
+                "expectDigital",
+                "reportType",
+                "clearDigital",
+                "digitalKey"
+            ]
+        },
         "logging-driver": {
             "version": 1,
             "items": [
@@ -1950,19 +1959,19 @@
             "version": 1,
             "items": [
                 "logsOff"
-            ]
-        },
-        "digital-type": {
-            "version": 1,
-            "items": [
-                "expectDigital",
-                "reportType",
-                "clearDigital",
-                "digitalKey"
             ]
         }
     },
     "drivers/sinope/Sinope_SW2500ZB.groovy": {
+        "digital-type": {
+            "version": 1,
+            "items": [
+                "expectDigital",
+                "reportType",
+                "clearDigital",
+                "digitalKey"
+            ]
+        },
         "logging-driver": {
             "version": 1,
             "items": [
@@ -1985,15 +1994,6 @@
             "version": 1,
             "items": [
                 "logsOff"
-            ]
-        },
-        "digital-type": {
-            "version": 1,
-            "items": [
-                "expectDigital",
-                "reportType",
-                "clearDigital",
-                "digitalKey"
             ]
         }
     },
@@ -2076,6 +2076,15 @@
         }
     },
     "drivers/sinope/Sinope_VA422xZB.groovy": {
+        "digital-type": {
+            "version": 1,
+            "items": [
+                "expectDigital",
+                "reportType",
+                "clearDigital",
+                "digitalKey"
+            ]
+        },
         "logging-driver": {
             "version": 1,
             "items": [
@@ -2098,19 +2107,19 @@
             "version": 1,
             "items": [
                 "logsOff"
-            ]
-        },
-        "digital-type": {
-            "version": 1,
-            "items": [
-                "expectDigital",
-                "reportType",
-                "clearDigital",
-                "digitalKey"
             ]
         }
     },
     "drivers/thirdreality/ThirdReality_3RDP01072Z.groovy": {
+        "digital-type": {
+            "version": 1,
+            "items": [
+                "expectDigital",
+                "reportType",
+                "clearDigital",
+                "digitalKey"
+            ]
+        },
         "logging-driver": {
             "version": 1,
             "items": [
@@ -2133,15 +2142,6 @@
             "version": 1,
             "items": [
                 "logsOff"
-            ]
-        },
-        "digital-type": {
-            "version": 1,
-            "items": [
-                "expectDigital",
-                "reportType",
-                "clearDigital",
-                "digitalKey"
             ]
         }
     },
@@ -2172,6 +2172,15 @@
         }
     },
     "drivers/thirdreality/ThirdReality_3RSP02028BZ.groovy": {
+        "digital-type": {
+            "version": 1,
+            "items": [
+                "expectDigital",
+                "reportType",
+                "clearDigital",
+                "digitalKey"
+            ]
+        },
         "logging-driver": {
             "version": 1,
             "items": [
@@ -2194,15 +2203,6 @@
             "version": 1,
             "items": [
                 "logsOff"
-            ]
-        },
-        "digital-type": {
-            "version": 1,
-            "items": [
-                "expectDigital",
-                "reportType",
-                "clearDigital",
-                "digitalKey"
             ]
         }
     },
@@ -2350,7 +2350,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -2408,7 +2408,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -2473,7 +2473,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -2504,7 +2504,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]
@@ -2555,7 +2555,7 @@
             ]
         },
         "version-check-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkVersion"
             ]

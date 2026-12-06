@@ -1,7 +1,8 @@
 // Copyright (c) 2026 PJ
 // SPDX-License-Identifier: MIT
 //
-// Unit tests for shared/oauth-self-enable.groovy and shared/github-version.groovy, run against
+// Unit tests for shared/oauth-self-enable.groovy, shared/github-version.groovy and
+// shared/version-check-app.groovy, run against
 // the shared sources with the hub calls they make stubbed. scripts/shared_sync.groovy --check
 // keeps the apps' copies identical to these sources.
 //   groovy shared/tests/test_platform_blocks.groovy
@@ -38,6 +39,9 @@ void httpPost(Map p, Closure c) {
     c([status: 200])
 }
 void asynchttpGet(String cb, Map p) { calls << "async ${cb} ${p.uri}".toString() }
+CODE_VERSION = "2.0.0"
+void logVer(m) { calls << "ver: ${m}".toString() }
+void runIn(long secs, String h, Map o) { calls << "runIn ${secs} ${h} ${o}".toString() }
 '''
 
 Script load(String block, Map hub) {
@@ -113,6 +117,28 @@ s.binding.calls.clear()
 s.githubVersionCallback(new Expando(hasError: { -> true }, status: 408), null)
 check('failed reply keeps the last version', s.binding.state.lastGithubVersion, '1.2.3')
 check('failed reply is logged', s.binding.calls, ['net: GitHub version check failed: HTTP 408'])
+
+// ── version-check-app ──
+hub = [now: 1_000_000L]
+s = load('version-check-app.groovy', hub)
+s.binding.state.version = '1.0.0'
+s.checkVersion()
+check('push seen: schedules updated with misfire ignore', s.binding.calls, ['runIn 1 updated [misfire:ignore]'])
+check('push seen: the version is not recorded yet', s.binding.state.version, '1.0.0')
+s.binding.calls.clear()
+hub.now += 30_000L
+s.checkVersion()
+check('a second event within a minute schedules nothing', s.binding.calls, [])
+hub.now += 31_000L
+s.checkVersion()
+check('a minute later, with the version still old (the job was lost), schedules again', s.binding.calls, ['runIn 1 updated [misfire:ignore]'])
+s.binding.calls.clear()
+s.checkVersion(false)
+check('initialize records the version and logs it', [s.binding.state.version, s.binding.calls], ['2.0.0', ['ver: New version: 2.0.0 (was: 1.0.0)']])
+check('initialize clears the re-init stamp', s.binding.state.containsKey('reinitArmedAt'), false)
+s.binding.calls.clear()
+s.checkVersion()
+check('same version: nothing', s.binding.calls, [])
 
 println "\n${passed} passed, ${failed} failed"
 System.exit(failed ? 1 : 0)
