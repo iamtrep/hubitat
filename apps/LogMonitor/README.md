@@ -38,7 +38,13 @@ The parent app (`Log Monitor`) does the filtering, deduplication, rate limiting,
 
 ### Outputs
 Each filter can send to any combination of:
-- **Notification devices**: any `capability.notification` device, such as Pushover or the Hubitat mobile app
+- **Notification devices**: any `capability.notification` device, such as Pushover or the Hubitat mobile app. A line that keeps coming back is sent once, as one incident:
+  - Repeats are counted, not sent. A repeat that arrives after the reminder delay (default 60 minutes) sends a reminder with the count, and the delay doubles after each reminder, up to 24 hours.
+  - Once the repeats stop (default 30 minutes without one, or three times the usual gap between repeats if that is longer), a last notice gives the count and the time span. A line seen only once gets no last notice; it is remembered for a day, so a repeat within that time joins it.
+  - Lines count as the same when they come from the same bridge, log type, device or app ID and level, and their messages match once numbers, hex values, UUIDs and Groovy's argument values are set aside. An exception's line number still counts.
+  - The main page lists the incidents that are repeating.
+  - An error that repeated every 2 minutes for 5½ hours sends 4 notifications this way.
+- **Notification limit**: at most 20 notifications an hour across all filters (configurable; 0 turns it off). Past it, notifications are held and each filter sends one summary of them every 15 minutes, with identical ones counted, cut to 1,000 characters.
 - **File**: appended to a File Manager file as CSV
 - **HTTP POST**: a JSON body sent to a URL, 5-second timeout. After a failure the app pauses POSTs to that URL, doubling the pause up to 60 minutes, or longer if the server sends `Retry-After`. A 401, 403, 404 or 410 stops POSTs to the URL until a filter that uses it is saved again
 
@@ -80,7 +86,7 @@ A key that only describes a secret (`tokenExpiry`, `authUrl`, `passwordSet: true
 
 An alias stays the same for a given name on a given install, and it is mixed with a random value created on install, so a guessed name can't be checked against it. Names come from the log lines themselves and, for the local hub, from its device and app lists, read each time the app is saved with **Done** and daily at about 4 AM. A name is replaced only where it stands as a whole word, longest name first. Names shorter than 3 characters, mode names, app labels left at their app's name, device names left at their driver's name, and generic names (`Home`, `Hubitat`, `Hub`, `Local Hub`) are not replaced. Loopback, link-local and documentation addresses and firmware versions such as `2.5.2.129` are left as they are. Device and app IDs and log timestamps are kept.
 
-Filters match on the original line: include and exclude patterns, ID lists and the dedupe window see the line before masking.
+Filters match on the original line: include and exclude patterns, ID lists, the dedupe window and incidents see the line before masking. The text an incident keeps for its last notice is the masked one.
 
 ## Requirements
 
@@ -162,9 +168,17 @@ The bridge device has **Connect**, **Disconnect** and **Reconnect** commands. It
 | Dedupe window | 5 s | 0 turns deduplication off |
 | Max events per minute | 30 | Per filter |
 | Send to notification device(s) | off | Pick one or more notification devices |
+| First reminder after | 60 min | For a repeating line; doubles after each reminder, up to 24 h. 0 sends every repeat |
+| Incident ends after | 30 min | Without a repeat; then the last notice is sent |
 | Append to hub log file | off | A File Manager file name, such as `logmonitor.csv` |
 | POST to URL | off | The webhook URL. It is stored encrypted and shown masked; leave the field empty to keep the stored URL |
 | Hide private details | off | Aliases and masks as described under [Privacy](#privacy) |
+
+### Notifications
+
+| Setting | Default | Description |
+|---|---|---|
+| Most notifications per hour | 20 | All filters together; 0 means no limit. Past it, a summary per filter every 15 minutes |
 
 ### App logging
 
@@ -180,6 +194,14 @@ The bridge device has **Connect**, **Disconnect** and **Reconnect** commands. It
 
 ```
 <filter>: [<bridge>/<type>/<level>] <name>: <msg>
+```
+
+A reminder, the last notice and a summary of held notifications:
+
+```
+<filter>: still happening, <count>× since <HH:mm>: [<bridge>/<type>/<level>] <name>: <msg>
+<filter>: stopped after <count>× from <HH:mm> to <HH:mm>: [<bridge>/<type>/<level>] <name>: <msg>
+<filter>: <n> notifications held back (over <limit> an hour): <count>× <line> | <line> | …
 ```
 
 ### File

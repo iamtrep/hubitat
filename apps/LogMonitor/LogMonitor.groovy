@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.regex.Matcher
 import java.util.regex.Pattern
 
-@Field static final String CODE_VERSION = "1.2.3"
+@Field static final String CODE_VERSION = "1.3.0"
 @Field static final int MAX_BRIDGES = 5
 @Field static final int MAX_FILTERS = 10
 @Field static final int MAX_DEDUPE_HISTORY = 100
@@ -145,12 +145,20 @@ Map mainPage() {
                     params: [filterIndex: -1])
             }
         }
+        section("Notifications") {
+            input name: "notifyBudget", type: "number",
+                title: "Most notifications per hour, all filters together (0 = no limit)",
+                description: "Past it, notifications are held and sent as one summary per filter every 15 minutes",
+                defaultValue: DEFAULT_NOTIFY_BUDGET, range: "0..1000"
+            List<String> open = openIncidentLines((atomicState.incidents ?: [:]) as Map, (state.filters ?: []) as List<Map>)
+            if (open) paragraph "<b>Repeating now</b><br>" + open.join("<br>")
+        }
         section("Logging") {
             input name: "txtEnable", type: "bool",
                 title: "Enable info logging", defaultValue: true
-            input name: "enableDebug", type: "bool",
+            input name: "debugEnable", type: "bool",
                 title: "Enable debug logging", defaultValue: false, submitOnChange: true
-            if (enableDebug) {
+            if (debugEnable) {
                 input name: "traceEnable", type: "bool",
                     title: "Enable trace logging", defaultValue: false
             }
@@ -305,6 +313,11 @@ Map filterPage(Map params) {
                 int settingsIdx = (idx >= 0) ? idx : ((state.filters ?: []).size())
                 input name: "notifyDevices_${settingsIdx}", type: "capability.notification",
                     title: "Notification devices", multiple: true, required: true
+                paragraph "A line that keeps coming back is one incident: the first one is sent, repeats are counted, and a reminder with the count is sent when a repeat arrives after the reminder delay, which doubles after each reminder, up to 24 hours. When the repeats stop, a last notice gives the count. File and POST outputs still get every line."
+                input name: "fRemindAfter", type: "number",
+                    title: "First reminder after (minutes; 0 sends every repeat)", defaultValue: 60, range: "0..1440"
+                input name: "fCloseAfter", type: "number",
+                    title: "Incident ends after this many minutes without a repeat", defaultValue: 30, range: "5..1440"
             }
         }
         section("Output: Log File") {
@@ -403,17 +416,23 @@ void updated() {
     savePendingBridge()
     savePendingFilter()
     initialize()
-    if (enableDebug || traceEnable) runIn(1800, "logsOff")
+    if (settings.debugEnable || settings.traceEnable) runIn(1800, "logsOff")
 }
 
 void logsOff() {
-    app.updateSetting("enableDebug", [value: "false", type: "bool"])
+    checkVersion()
+    app.updateSetting("debugEnable", [value: "false", type: "bool"])
     app.updateSetting("traceEnable", [value: "false", type: "bool"])
-    logWarn "Debug/trace logging auto-disabled"
+    logWarn "debug and trace logging disabled"
 }
 
 private void initialize() {
     checkVersion(false)
+    // 1.3.0 renamed enableDebug to debugEnable, the name the shared logging helpers read.
+    if (settings.enableDebug != null) {
+        if (settings.enableDebug) app.updateSetting("debugEnable", [value: "true", type: "bool"])
+        app.removeSetting("enableDebug")
+    }
     state.bridges = state.bridges ?: []
     state.filters = state.filters ?: []
     migrateFilters()
@@ -443,16 +462,14 @@ private void initialize() {
     drain()
 }
 
-private void checkVersion(boolean reinit = true) {
+void checkVersion(boolean reinit = true) {
     if (state.version == CODE_VERSION) return
-    migrateFilters()
     if (!reinit) {
         logVer "New version: ${CODE_VERSION} (was: ${state.version})"
         state.version = CODE_VERSION
         state.remove("reinitArmedAt")
         return
     }
-    // The version is recorded by initialize(), so a lost re-init job is scheduled again by a later event.
     if (now() - ((state.reinitArmedAt ?: 0L) as long) < 60000L) return
     state.reinitArmedAt = now()
     runIn(1, "updated", [misfire: "ignore"])
@@ -629,6 +646,8 @@ private void populateSettingsFromFilter(Map filter) {
     app.updateSetting("fDedupeWindow", [type: "number", value: filter.dedupeWindow != null ? filter.dedupeWindow : 5])
     app.updateSetting("fMaxPerMinute", [type: "number", value: filter.maxPerMinute != null ? filter.maxPerMinute : 30])
     app.updateSetting("fOutputNotify", [type: "bool", value: filter.outputNotify ?: false])
+    app.updateSetting("fRemindAfter", [type: "number", value: remindMinutes(filter)])
+    app.updateSetting("fCloseAfter", [type: "number", value: quietMinutes(filter)])
     app.updateSetting("fOutputLog", [type: "bool", value: filter.outputLog ?: false])
     app.updateSetting("fLogFile", [type: "text", value: filter.logFile ?: ""])
     app.updateSetting("fOutputHttp", [type: "bool", value: filter.outputHttp ?: false])
@@ -703,6 +722,8 @@ private Map buildFilterFromSettings(int filterIdx) {
         maxPerMinute:       settings.fMaxPerMinute != null ? settings.fMaxPerMinute as int : 30,
         outputNotify:       settings.fOutputNotify ?: false,
         notifySettingsKey:  "notifyDevices_${filterIdx}",
+        remindAfter:        settings.fRemindAfter != null ? settings.fRemindAfter as int : 60,
+        closeAfter:         settings.fCloseAfter != null ? settings.fCloseAfter as int : 30,
         outputLog:          settings.fOutputLog ?: false,
         logFile:            settings.fLogFile ?: "",
         outputHttp:         settings.fOutputHttp ?: false,
@@ -713,7 +734,7 @@ private Map buildFilterFromSettings(int filterIdx) {
 private void clearFilterSettings() {
     ["fLabel", "fBridgeDni", "fMonitorDev", "fMonitorApp", "fMonitorSys", "fLevels",
      "fDeviceIds", "fAppIds", "fIncludePattern", "fExcludePattern",
-     "fDedupeWindow", "fMaxPerMinute", "fOutputNotify",
+     "fDedupeWindow", "fMaxPerMinute", "fOutputNotify", "fRemindAfter", "fCloseAfter",
      "fOutputLog", "fLogFile", "fOutputHttp", "fHttpUrl", "fHidePrivate"].each {
         app.removeSetting(it)
     }
@@ -756,7 +777,10 @@ private void pushWanted() {
 }
 
 void processLogEntry(String bridgeDni, Map logEntry) {
-    if (state.version != CODE_VERSION && VERSION_CHECKED.put(app.id.toString(), CODE_VERSION) != CODE_VERSION) checkVersion()
+    if (state.version != CODE_VERSION && VERSION_CHECKED.put(app.id.toString(), CODE_VERSION) != CODE_VERSION) {
+        migrateFilters()   // before the re-init, so this and the next lines see migrated filters
+        checkVersion()
+    }
     // Self-monitoring guard: skip own app logs. Ids repeat across hubs, so only a local bridge's entry is ours.
     if (logEntry.type == "app" && logEntry.id?.toString() == app.id.toString() &&
         isLocalBridge((state.bridges ?: []) as List<Map>, bridgeDni)) return
@@ -823,9 +847,17 @@ private Map runtime() {
     // Filters saved before 1.2.1 that checkVersion has not migrated yet
     (state.filters ?: []).each { Map f -> if (f.eventsMatched != null) counts.putIfAbsent(f.id.toString(), f.eventsMatched as Long) }
     rt = [counts: counts, aliases: new LinkedHashMap<String, String>((state.nameAliases ?: [:]) as Map),
-          backoff: new HashMap<String, Map>((state.httpBackoff ?: [:]) as Map), salt: atomicState.aliasSalt as String]
+          backoff: new HashMap<String, Map>((state.httpBackoff ?: [:]) as Map), salt: atomicState.aliasSalt as String,
+          incidents: loadIncidents(), sent: [], held: [:], digestAt: 0L]
     RUNTIME.put(k, rt)
     return rt
+}
+
+// Saved incidents, copied so the drain thread owns its maps.
+private Map<String, Map> loadIncidents() {
+    Map<String, Map> m = new LinkedHashMap<>()
+    ((atomicState.incidents ?: [:]) as Map).each { k, v -> m.put(k as String, new LinkedHashMap((v ?: [:]) as Map)) }
+    return m
 }
 
 private long matchCount(Map filter) {
@@ -868,6 +900,10 @@ private void drainPass(ConcurrentLinkedQueue<Map> q) {
                     recordPostResult(rt, item)
                     dirty << "backoff"
                     break
+                case "tick":
+                    incidentTick(rt, filters)
+                    if (rt.incTouched) dirty << "incidents"
+                    break
                 case "prune":
                     Set keep = (item.keep ?: []) as Set
                     if ((rt.backoff as Map).keySet().removeIf { !(it in keep) }) dirty << "backoff"
@@ -895,6 +931,12 @@ private void drainPass(ConcurrentLinkedQueue<Map> q) {
         else atomicState.remove("nameAliases")
     }
     if ("backoff" in dirty) atomicState.httpBackoff = new HashMap(rt.backoff as Map)
+    if (rt.incChanged) dirty << "incidents"
+    if ("incidents" in dirty) {
+        atomicState.incidents = new LinkedHashMap(rt.incidents as Map)
+        rt.incChanged = false
+        rt.incTouched = false
+    }
 }
 
 // ============================================================================
@@ -1012,6 +1054,154 @@ private boolean isRateLimited(Map filter) {
 }
 
 // ============================================================================
+// Notification incidents
+// ============================================================================
+// A line that repeats is one incident, as in Alertmanager or Sentry: the first occurrence notifies,
+// repeats are counted, a repeat that arrives after the reminder delay sends a reminder with the count
+// (the delay doubles each time, up to 24 h), and once the repeats stop a last notice gives the count.
+// Only the notification output works this way; file and POST outputs get every line. Incidents live
+// on the drain thread (RUNTIME) and are saved to atomicState on open, reminder and close, and once a
+// minute while repeats are being counted. A notification budget across all filters holds the rest
+// and sends them as one summary per filter every 15 minutes.
+// Everything from here to "End of incidents" is static, so tests/test-incidents.groovy runs it off the hub.
+
+@Field static final int DEFAULT_NOTIFY_BUDGET = 20
+@Field static final long MAX_REMIND_MS = 86400000L
+// A line seen once stays known this long, so an hourly or daily repeat joins its incident.
+@Field static final long SINGLE_KEEP_MS = 86400000L
+@Field static final int MAX_INCIDENTS = 50
+@Field static final int INCIDENT_TEXT_MAX = 200
+@Field static final int SUMMARY_MAX = 1000      // Pushover's message limit is 1024
+@Field static final long DIGEST_INTERVAL_MS = 900000L
+@Field static final int MAX_HELD = 50
+
+// Groovy's MissingMethodException lists the argument values, which change with the data.
+@Field static final Pattern FP_ARG_VALUES = ~/(argument types: \(.*?\)) values: .*$/
+@Field static final Pattern FP_UUID = ~/(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/
+@Field static final Pattern FP_HEX = ~/(?i)\b0x[0-9a-f]+\b/
+// Numbers vary between repeats of one fault, except the source line of an exception.
+@Field static final Pattern FP_NUM = ~/(?<![\d.])(?<!line )\d+(?:\.\d+)?/
+
+static int remindMinutes(Map filter) { return filter.remindAfter != null ? filter.remindAfter as int : 60 }
+static int quietMinutes(Map filter) { return filter.closeAfter != null ? filter.closeAfter as int : 30 }
+
+// What makes two lines the same incident: where they come from (bridge, type, id, level, not the
+// name, which can change) and the message with its varying parts replaced.
+static String fingerprint(String bridgeDni, Map e) {
+    String msg = e.msg as String ?: ""
+    msg = FP_ARG_VALUES.matcher(msg).replaceFirst('$1')
+    msg = FP_UUID.matcher(msg).replaceAll("#")
+    msg = FP_HEX.matcher(msg).replaceAll("#")
+    msg = FP_NUM.matcher(msg).replaceAll("#")
+    msg = msg.replaceAll(/\s+/, " ").trim()
+    if (msg.length() > 200) msg = msg.substring(0, 200)
+    return "${bridgeDni}|${e.type}|${e.id != null ? e.id : e.name}|${e.level}|${msg}".toString()
+}
+
+static String clip(String s, int max) {
+    if (s == null || s.length() <= max) return s
+    return s.substring(0, max - 1) + "…"
+}
+
+// One notifiable occurrence. Returns [action: "notify" | "remind" | "suppress", count, firstAt].
+// remindMs <= 0 turns incidents off for the filter: every occurrence notifies.
+static Map incidentStep(Map<String, Map> incidents, String key, Object filterId, long nowMs, long remindMs, String text) {
+    Map inc = incidents[key]
+    if (remindMs <= 0) {
+        if (inc != null) incidents.remove(key)
+        return [action: "notify", count: 1, firstAt: nowMs]
+    }
+    if (inc == null) {
+        incidents[key] = [filterId: filterId?.toString(), firstAt: nowMs, lastAt: nowMs, count: 1, step: 0,
+                          remindAt: nowMs + remindMs, text: clip(text, INCIDENT_TEXT_MAX)]
+        return [action: "notify", count: 1, firstAt: nowMs]
+    }
+    int count = (inc.count as int) + 1
+    inc.count = count
+    inc.lastAt = nowMs
+    inc.text = clip(text, INCIDENT_TEXT_MAX)
+    if (nowMs < (inc.remindAt as long)) return [action: "suppress", count: count, firstAt: inc.firstAt as long]
+    int step = (inc.step as int) + 1
+    inc.step = step
+    inc.remindAt = nowMs + Math.min(remindMs << Math.min(step, 10), MAX_REMIND_MS)
+    return [action: "remind", count: count, firstAt: inc.firstAt as long]
+}
+
+// How long an incident waits for a repeat before it ends: a day for a line seen once, else the
+// quiet period or three mean intervals between repeats, whichever is longer.
+static long idleLimit(Map inc, long quietMs) {
+    int count = inc.count as int
+    if (count <= 1) return SINGLE_KEEP_MS
+    long mean = ((inc.lastAt as long) - (inc.firstAt as long)).intdiv(count - 1)
+    return Math.max(quietMs, 3L * mean)
+}
+
+// Ends idle incidents. quietMsFor(filterId) gives the filter's quiet period, or null when the filter
+// is gone or no longer uses incidents, which drops its incidents silently. Beyond MAX_INCIDENTS the
+// least recent go silently too. Returns [ended: incidents that repeated, so get a last notice; changed].
+static Map endIdle(Map<String, Map> incidents, long nowMs, Closure<Long> quietMsFor) {
+    List<Map> ended = []
+    boolean changed = false
+    for (String key : (incidents.keySet() as List<String>)) {
+        Map inc = incidents[key]
+        Long quietMs = quietMsFor(inc.filterId)
+        if (quietMs == null) { incidents.remove(key); changed = true; continue }
+        if (nowMs - (inc.lastAt as long) >= idleLimit(inc, quietMs)) {
+            incidents.remove(key)
+            changed = true
+            if ((inc.count as int) > 1) ended << inc
+        }
+    }
+    int excess = incidents.size() - MAX_INCIDENTS
+    if (excess > 0) {
+        (incidents.entrySet() as List).sort { (it.value as Map).lastAt as long }.take(excess).each { incidents.remove(it.key) }
+        changed = true
+    }
+    return [ended: ended, changed: changed]
+}
+
+static String clock(long ms, long nowMs, TimeZone tz) {
+    return new Date(ms).format(nowMs - ms < 86400000L ? "HH:mm" : "MMM d HH:mm", tz)
+}
+
+static String reminderText(String label, Map step, String formatted, long nowMs, TimeZone tz) {
+    return "${label}: still happening, ${step.count}× since ${clock(step.firstAt as long, nowMs, tz)}: ${formatted}".toString()
+}
+
+static String endedText(String label, Map inc, long nowMs, TimeZone tz) {
+    return "${label}: stopped after ${inc.count}× from ${clock(inc.firstAt as long, nowMs, tz)} to ${clock(inc.lastAt as long, nowMs, tz)}: ${inc.text}".toString()
+}
+
+// True when the hour's budget is used up. Drops send times older than an hour.
+static boolean budgetFull(List<Long> sent, long nowMs, int perHour) {
+    sent.removeAll { Long t -> nowMs - t >= 3600000L }
+    return perHour > 0 && sent.size() >= perHour
+}
+
+// One summary of held notifications, identical ones counted, cut to SUMMARY_MAX.
+static String digestText(String label, List<String> held, int dropped, int perHour) {
+    int total = held.size() + dropped
+    Map<String, Integer> counts = new LinkedHashMap<>()
+    String prefix = "${label}: "
+    held.each { String h -> String k = h.startsWith(prefix) ? h.substring(prefix.length()) : h; counts[k] = (counts[k] ?: 0) + 1 }
+    String body = counts.collect { String k, Integer n -> n > 1 ? "${n}× ${k}" : k }.join(" | ")
+    String head = "${label}: ${total} notification${total == 1 ? '' : 's'} held back (over ${perHour} an hour): "
+    return clip(head + body, SUMMARY_MAX)
+}
+
+// Main-page lines for incidents that have repeated.
+static List<String> incidentLines(Map incidents, List<Map> filters, long nowMs, TimeZone tz) {
+    Map<String, String> labels = filters.collectEntries { Map f -> [(f.id?.toString()): f.label as String] }
+    return incidents.values().findAll { Map inc -> (inc.count as int) > 1 }
+        .sort { Map inc -> -(inc.lastAt as long) }
+        .collect { Map inc ->
+            "${labels[inc.filterId as String] ?: '?'}: ${inc.count}× since ${clock(inc.firstAt as long, nowMs, tz)}, last ${clock(inc.lastAt as long, nowMs, tz)}: ${clip(inc.text as String, 120)}".toString()
+        }
+}
+
+// End of incidents
+
+// ============================================================================
 // Output Actions
 // ============================================================================
 
@@ -1058,13 +1248,21 @@ private void executeOutputs(Map item, Map filter, Map views, Map rt, Map<String,
         currentNotifyDeviceIds().contains(logEntry.id?.toString()) &&
         isLocalBridge((state.bridges ?: []) as List<Map>, bridgeDni)
     if (filter.outputNotify && filter.notifySettingsKey && !fromNotifier) {
-        try {
-            List devices = settings[filter.notifySettingsKey] ?: []
-            devices.each { dev ->
-                dev.deviceNotification("${filter.label}: ${formatted}")
-            }
-        } catch (Exception e) {
-            logDebug "Notification error for ${filter.label}: ${maskSecrets(e.message)}"
+        long at = item.at as long
+        String key = "${filter.id}|${fingerprint(bridgeDni, logEntry)}".toString()
+        Map step = incidentStep(rt.incidents as Map, key, filter.id, at, remindMinutes(filter) * 60000L, formatted)
+        switch (step.action) {
+            case "notify":
+                if (remindMinutes(filter) > 0) rt.incChanged = true
+                sendNotice(rt, filter, "${filter.label}: ${formatted}".toString())
+                break
+            case "remind":
+                rt.incChanged = true
+                sendNotice(rt, filter, reminderText(filter.label as String, step, formatted, at, location.timeZone))
+                break
+            default:
+                rt.incTouched = true
+                logDebug "${filter.label}: repeat ${step.count} of an open incident, not notified"
         }
     }
 
@@ -1103,6 +1301,57 @@ private void executeOutputs(Map item, Map filter, Map views, Map rt, Map<String,
             // A URISyntaxException quotes the whole URL.
             logNet "HTTP POST error for ${filter.label}: ${maskSecrets(e.message)}"
         }
+    }
+}
+
+// Sends one notification to the filter's devices, or holds it for the next summary when the
+// hour's budget is used up. Summaries themselves are never held. Drain thread only.
+private void sendNotice(Map rt, Map filter, String text, boolean summary = false) {
+    long t = now()
+    int budget = settings.notifyBudget != null ? settings.notifyBudget as int : DEFAULT_NOTIFY_BUDGET
+    List<Long> sent = rt.sent as List<Long>
+    if (!summary && budgetFull(sent, t, budget)) {
+        Map held = rt.held as Map
+        if (held.isEmpty()) rt.digestAt = t + DIGEST_INTERVAL_MS
+        Map h = (held[filter.id.toString()] ?: [texts: [], dropped: 0]) as Map
+        if ((h.texts as List).size() < MAX_HELD) (h.texts as List) << text
+        else h.dropped = (h.dropped as int) + 1
+        held[filter.id.toString()] = h
+        logDebug "${filter.label}: notification held, ${budget} already sent this hour"
+        return
+    }
+    sent << t
+    try {
+        List devices = settings[filter.notifySettingsKey] ?: []
+        devices.each { dev -> dev.deviceNotification(text) }
+    } catch (Exception e) {
+        logDebug "Notification error for ${filter.label}: ${maskSecrets(e.message)}"
+    }
+}
+
+// Once a minute on the drain thread: ends idle incidents with a last notice, and sends the
+// summaries of held notifications when they are due.
+private void incidentTick(Map rt, List<Map> filters) {
+    long t = now()
+    TimeZone tz = location.timeZone
+    Map<String, Map> byId = filters.collectEntries { Map f -> [(f.id?.toString()): f] }
+    Map r = endIdle(rt.incidents as Map, t, { Object id ->
+        Map f = byId[id?.toString()]
+        (f?.outputNotify && remindMinutes(f) > 0) ? quietMinutes(f) * 60000L : null
+    })
+    if (r.changed) rt.incChanged = true
+    (r.ended as List<Map>).each { Map inc ->
+        Map f = byId[inc.filterId as String]
+        if (f) sendNotice(rt, f, endedText(f.label as String, inc, t, tz))
+    }
+    Map held = rt.held as Map
+    if (held && t >= (rt.digestAt as long)) {
+        int budget = settings.notifyBudget != null ? settings.notifyBudget as int : DEFAULT_NOTIFY_BUDGET
+        held.each { String id, Map h ->
+            Map f = byId[id]
+            if (f) sendNotice(rt, f, digestText(f.label as String, h.texts as List<String>, h.dropped as int, budget), true)
+        }
+        held.clear()
     }
 }
 
@@ -1578,10 +1827,17 @@ private void appendToFile(String fileName, String data) {
 // ============================================================================
 
 void resetRateLimitCounters() {
+    if (state.version != CODE_VERSION) migrateFilters()
     checkVersion()
     (state.filters ?: []).each { Map filter ->
         EVENTS_THIS_MINUTE.get(filterKey(filter))?.set(0)
     }
+    queueWork([kind: "tick"])
+    drain()
+}
+
+private List<String> openIncidentLines(Map incidents, List<Map> filters) {
+    return incidentLines(incidents, filters, now(), location.timeZone)
 }
 
 // ============================================================================
@@ -1617,15 +1873,15 @@ private static String buildOutputsSummary(Map filter) {
 //   ⬇️ Evt  ⬆️ Cmd  🔧 Cfg  🌐 Net  ⏰ Sched  🏷️ Ver  ·  ⚠️ Warn  🛑 Error  🔬 Trace
 private String logp(String e) { "${e} ${app.getLabel()}: " }
 
-void logEvt  (String m) { if (enableDebug) log.debug logp('⬇️') + m }
+void logEvt  (String m) { if (debugEnable) log.debug logp('⬇️') + m }
 void logCmd  (String m) { if (txtEnable != false) log.info  logp('⬆️') + m }
 void logCfg  (String m) { if (txtEnable != false) log.info  logp('🔧') + m }
-void logNet  (String m) { if (enableDebug) log.debug logp('🌐') + m }
-void logSched(String m) { if (enableDebug) log.debug logp('⏰') + m }
+void logNet  (String m) { if (debugEnable) log.debug logp('🌐') + m }
+void logSched(String m) { if (debugEnable) log.debug logp('⏰') + m }
 void logVer  (String m) { log.warn  logp('🏷️') + m }
 
 void logWarn (String m) { log.warn  logp('⚠️') + m }
 void logError(String m) { log.error logp('🛑') + m }
 void logTrace(String m) { if (traceEnable) log.trace logp('🔬') + m }
 void logInfo (String m) { if (txtEnable != false) log.info  "${app.getLabel()}: ${m}" }
-void logDebug(String m) { if (enableDebug) log.debug "${app.getLabel()}: ${m}" }
+void logDebug(String m) { if (debugEnable) log.debug "${app.getLabel()}: ${m}" }

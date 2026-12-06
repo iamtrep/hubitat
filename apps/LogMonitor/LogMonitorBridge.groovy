@@ -19,7 +19,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 
-@Field static final String CODE_VERSION = "1.0.8"
+@Field static final String CODE_VERSION = "1.0.9"
 @Field static final int STARTUP_DELAY_SECS = 60
 // Set by disconnect() so the socket-closed callback doesn't reconnect. Not atomicState: in a
 // driver, a state write-back at method exit overwrites atomicState keys written after the
@@ -106,9 +106,9 @@ metadata {
             defaultValue: 30, range: "10..300"
         input name: "txtEnable", type: "bool",
             title: "Enable info logging", defaultValue: true
-        input name: "enableDebug", type: "bool",
+        input name: "debugEnable", type: "bool",
             title: "Enable debug logging", defaultValue: false, submitOnChange: true
-        input name: "enableTrace", type: "bool",
+        input name: "traceEnable", type: "bool",
             title: "Enable trace logging (very verbose)", defaultValue: false
     }
 }
@@ -129,13 +129,13 @@ void updated() {
     unschedule()      // before disconnect(), which schedules its own close check
     disconnect()
     initialize()
-    if (enableDebug || enableTrace) runIn(1800, "logsOff")
+    if (settings.debugEnable || settings.traceEnable) runIn(1800, "logsOff")
 }
 
 void logsOff() {
-    device.updateSetting("enableDebug", [value: "false", type: "bool"])
-    device.updateSetting("enableTrace", [value: "false", type: "bool"])
-    logWarn "Debug/trace logging auto-disabled"
+    device.updateSetting("debugEnable", [value: "false", type: "bool"])
+    device.updateSetting("traceEnable", [value: "false", type: "bool"])
+    logWarn "debug and trace logging disabled"
 }
 
 void uninstalled() {
@@ -154,6 +154,15 @@ void deviceTypeUpdated() {
 
 void initialize() {
     checkVersion(false)
+    // State and settings left by earlier versions. 1.0.9 renamed enableDebug and enableTrace to
+    // debugEnable and traceEnable, the names the shared logging helpers read.
+    ["intentionalDisconnect", "codeVersion", "reconnectAttempts"].each { state.remove(it) }
+    [enableDebug: "debugEnable", enableTrace: "traceEnable"].each { String old, String name ->
+        if (settings[old] != null) {
+            if (settings[old]) device.updateSetting(name, [value: "true", type: "bool"])
+            device.removeSetting(old)
+        }
+    }
     logDebug "initialize()"
 
     // Close any open socket first: connecting over an open one makes the old socket's close
@@ -179,18 +188,14 @@ void initialize() {
     runEvery1Minute("checkSilence")
 }
 
-private void checkVersion(boolean reinit = true) {
+void checkVersion(boolean reinit = true) {
     if (state.version == CODE_VERSION) return
-    state.remove("intentionalDisconnect")
-    state.remove('codeVersion')
-    state.remove("reconnectAttempts")
     if (!reinit) {
         logVer "New version: ${CODE_VERSION} (was: ${state.version})"
         state.version = CODE_VERSION
         state.remove("reinitArmedAt")
         return
     }
-    // The version is recorded by initialize(), so a lost re-init job is scheduled again by a later event.
     if (now() - ((state.reinitArmedAt ?: 0L) as long) < 60000L) return
     state.reinitArmedAt = now()
     runIn(1, "updated", [misfire: "ignore"])
@@ -682,16 +687,16 @@ private AtomicInteger logsReceived() {
 //   ⬇️ Rx  ⬆️ Cmd  🔧 Cfg  🌐 Net  ⏰ Sched  📦 Ota  🏷️ Ver  ·  ⚠️ Warn  🛑 Error  🔬 Trace
 private String logp(String e) { "${e} ${device.displayName}: " }
 
-void logRx   (String m) { if (enableDebug) log.debug logp('⬇️') + m }
+void logRx   (String m) { if (debugEnable) log.debug logp('⬇️') + m }
 void logCmd  (String m) { if (txtEnable != false) log.info  logp('⬆️') + m }
 void logCfg  (String m) { if (txtEnable != false) log.info  logp('🔧') + m }
-void logNet  (String m) { if (enableDebug) log.debug logp('🌐') + m }
-void logSched(String m) { if (enableDebug) log.debug logp('⏰') + m }
+void logNet  (String m) { if (debugEnable) log.debug logp('🌐') + m }
+void logSched(String m) { if (debugEnable) log.debug logp('⏰') + m }
 void logOta  (String m) { if (txtEnable != false) log.info  logp('📦') + m }
 void logVer  (String m) { log.warn  logp('🏷️') + m }
 
 void logWarn (String m) { log.warn  logp('⚠️') + m }
 void logError(String m) { log.error logp('🛑') + m }
-void logTrace(String m) { if (enableTrace) log.trace logp('🔬') + m }
+void logTrace(String m) { if (traceEnable) log.trace logp('🔬') + m }
 void logInfo (String m) { if (txtEnable != false) log.info  "${device.displayName}: ${m}" }
-void logDebug(String m) { if (enableDebug) log.debug "${device.displayName}: ${m}" }
+void logDebug(String m) { if (debugEnable) log.debug "${device.displayName}: ${m}" }
