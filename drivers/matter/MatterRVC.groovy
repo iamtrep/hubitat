@@ -259,9 +259,20 @@ private void startPendingClean(String how) {
     if (!p) return
     state.remove('pendingClean')
     unschedule('selectAreasTimeout')
+    // A selection older than both timeouts lost its timeout job; starting it now would surprise
+    // (ARCHITECTURE.md, Shared hub resources, rule 4).
+    if (pendingExpired(p.at as Long, now())) {
+        raiseError("robot did not confirm the room selection for ${p.label} in time; not started")
+        return
+    }
     Integer cleaning = modeByTag(state.runModes, TAG_CLEANING)
     logDebug "selection confirmed (${how}); starting ${p.label}"
     sendCommands([changeModeCmd(CL_RUN_MODE, cleaning)])
+}
+
+// The selection waits at most two timeouts (the response, then a read-back); a minute more allows a late job.
+static boolean pendingExpired(Long at, long nowMs) {
+    return at == null || nowMs - at > 2000L * SELECT_TIMEOUT_S + 60000L
 }
 
 // ── Matter command builders ───────────────────────────────────────────
