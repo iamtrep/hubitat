@@ -1,8 +1,9 @@
 // Copyright (c) 2025-2026 PJ
 // SPDX-License-Identifier: MIT
-// Extraction test: loads startRecovery(), checkLowLoad(), scheduleLoadCheck() and the static guards from the
-// shipped SwitchMonitor source and runs them against stubbed state and devices. Covers one recovery chain per
-// group, per-switch and per-load grace, and one pending low-load check per group.
+// Extraction test: loads startRecovery(), recoveryWatchdog(), checkLowLoad(), scheduleLoadCheck() and the static
+// guards from the shipped SwitchMonitor source and runs them against stubbed state and devices. Covers one recovery
+// chain per group, a stuck chain expiring, the watchdog, per-switch and per-load grace, and one pending low-load
+// check per group.
 // Run: groovy apps/tests/test-switch-monitor-guards.groovy      (no hub)
 import groovy.transform.Field
 @Field int pass = 0
@@ -16,11 +17,14 @@ String grab(String head) {
 }
 String body = ['static boolean graceElapsed', 'static Long nextLoadCheckAt', 'static boolean isOrphanLoadCheck',
                'void startRecovery(Map data)', 'void checkLowLoad(Map data)', 'private void scheduleLoadCheck',
-               'private List getActionableSwitches'].collect { grab(it) }.join('\n')
+               'private List getActionableSwitches', 'static boolean recoveryStale', 'private long recoveryLongestWaitMs',
+               'void recoveryWatchdog()'].collect { grab(it) }.join('\n')
 body = body.replace('DeviceWrapper', 'Object')    // the stub devices are maps; only the type name changes
 String stubs = '''
     static final Integer DEFAULT_LOAD_GRACE_MINUTES = 2
     static final Integer DEFAULT_LOAD_REMINDER_MINUTES = 30
+    static final Integer DEFAULT_VERIFY_DELAY_SECONDS = 10
+    static final Integer DEFAULT_RETRY_INTERVAL_SECONDS = 30
     Map state = [:]
     Map settings = [:]
     long clock = 1_000_000_000L
@@ -63,7 +67,47 @@ t('startRecovery: a second job does nothing while a chain runs') {
     def a = C.newInstance()
     a.devices = [a.sw("A", "off", a.clock - 400_000L)]
     a.getGroupState(1).recoveryActive = true
+    a.getGroupState(1).recoveryStepAt = a.clock - 20_000L
     a.startRecovery([groupNum: 1])
+    assert a.calls == [] && a.notes == []
+}
+t('startRecovery: a chain whose step is overdue past its longest wait plus 5 min no longer blocks') {
+    def a = C.newInstance()
+    a.devices = [a.sw("A", "off", a.clock - 4_000_000L)]
+    a.getGroupState(1).recoveryActive = true
+    a.getGroupState(1).recoveryStepAt = a.clock - 331_000L    // 30 s retry interval + 300 s, plus 1 s
+    a.startRecovery([groupNum: 1])
+    assert a.calls == ["attempt"]
+    assert a.getGroupState(1).recoveryStepAt == a.clock
+}
+t('recoveryStale: bounds') {
+    assert C.recoveryStale(null, 1_000_000L, 30_000L)
+    assert !C.recoveryStale(1_000_000L - 330_000L, 1_000_000L, 30_000L)
+    assert C.recoveryStale(1_000_000L - 330_001L, 1_000_000L, 30_000L)
+}
+t('recoveryWatchdog: a switch past grace with no chain gets one') {
+    def a = C.newInstance()
+    a.state.groups = [1]
+    a.devices = [a.sw("A", "off", a.clock - 400_000L)]
+    a.recoveryWatchdog()
+    assert a.calls == ["attempt"] && a.getGroupState(1).recoveryActive
+}
+t('recoveryWatchdog: leaves a live chain, a group that gave up, a switch within grace, and an outage alone') {
+    def a = C.newInstance()
+    a.state.groups = [1]
+    a.devices = [a.sw("A", "off", a.clock - 400_000L)]
+    a.getGroupState(1).recoveryActive = true
+    a.getGroupState(1).recoveryStepAt = a.clock - 20_000L
+    a.recoveryWatchdog()
+    a.getGroupState(1).recoveryActive = false
+    a.getGroupState(1).gaveUp = true
+    a.recoveryWatchdog()
+    a.getGroupState(1).gaveUp = false
+    a.devices = [a.sw("A", "off", a.clock - 60_000L)]
+    a.recoveryWatchdog()
+    a.devices = [a.sw("A", "off", a.clock - 400_000L)]
+    a.state.powerOutage = true
+    a.recoveryWatchdog()
     assert a.calls == [] && a.notes == []
 }
 t('startRecovery: starts a chain when none runs') {

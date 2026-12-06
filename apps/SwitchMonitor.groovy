@@ -335,6 +335,7 @@ void initialize() {
         } else {
             Map gs = (Map) allGroupState[key]
             gs.recoveryActive = false
+            gs.gaveUp = false
             gs.retryCount = 0
             gs.loadCheckDueAt = null    // unschedule() in updated() dropped the pending check
             // Prune low-load devices no longer monitored
@@ -376,6 +377,9 @@ void initialize() {
     state.groupState = allGroupState
 
     subscribe(location, "systemStart", "systemStartHandler")
+    // Watchdog for the recovery chain (ARCHITECTURE.md, Shared hub resources, rule 6); random offset.
+    Random rng = new Random()
+    schedule("${rng.nextInt(60)} ${rng.nextInt(30)}/30 * ? * *", "recoveryWatchdog")
 
     if (outageIndicatorSwitch) {
         subscribe(outageIndicatorSwitch, "switch", "outageIndicatorSwitchHandler")
@@ -451,7 +455,7 @@ void switchDeviatedHandler(evt) {
 
         int delaySecs = getGroupGracePeriodSeconds(groupNum)
         logSched "[${groupLabel}] Scheduling recovery check in ${getGroupGracePeriodLabel(groupNum)}"
-        runIn(delaySecs, "startRecovery", [data: [groupNum: groupNum], overwrite: false])
+        runIn(delaySecs, "startRecovery", [data: [groupNum: groupNum], overwrite: false, misfire: "ignore"])
     }
 }
 
@@ -476,6 +480,7 @@ void switchRestoredHandler(evt) {
             logInfo "[${groupLabel}] All switches are back ${targetState} — recovery complete"
         }
         gs.recoveryActive = false
+        gs.gaveUp = false
         gs.retryCount = 0
         saveGroupState(groupNum, gs)
     }
@@ -535,12 +540,44 @@ private void powerOutageEnded() {
         logTrace "Refreshing ${refreshable.size()} switch(es)"
         refreshable.each { it.refresh() }
     }
-    runIn(POST_OUTAGE_REFRESH_DELAY_SECONDS, "postOutageCheck")
+    runIn(POST_OUTAGE_REFRESH_DELAY_SECONDS, "postOutageCheck", [misfire: "ignore"])
 }
 
 void postOutageCheck() {
     checkVersion()
     evaluateGroups("Power restored")
+}
+
+// Cron every 30 min: a switch past its grace period with no live recovery chain (a lost job, an
+// exception before the re-arm) gets one. A group that gave up stays given up, as before.
+void recoveryWatchdog() {
+    checkVersion()
+    long nowMs = now()
+    ((List<Integer>)(state.groups ?: [])).each { Integer groupNum ->
+        String targetState = getGroupTargetState(groupNum)
+        if (state.powerOutage && targetState == "on") return
+        long graceMs = getGroupGracePeriodSeconds(groupNum) * 1000L
+        List due = getActionableSwitches(getGroupDevices(groupNum), targetState)
+            .findAll { graceElapsed(it.currentState("switch")?.date?.time as Long, nowMs, graceMs) }
+        if (due.isEmpty()) return
+        Map gs = getGroupState(groupNum)
+        if (gs.gaveUp) return
+        if (gs.recoveryActive && !recoveryStale(gs.recoveryStepAt as Long, nowMs, recoveryLongestWaitMs(groupNum))) return
+        logWarn "[${getGroupLabel(groupNum)}] ${due.collect { it.displayName }.join(', ')} not ${targetState} and no recovery running — starting one"
+        startRecovery([groupNum: groupNum])
+    }
+}
+
+// A recovery chain records the time of each step. One whose next step is overdue by more than its
+// longest wait plus 5 min lost that step and no longer blocks a new chain. No recorded time counts as lost.
+static boolean recoveryStale(Long stepAtMs, long nowMs, long longestWaitMs) {
+    return stepAtMs == null || nowMs - stepAtMs > longestWaitMs + 300000L
+}
+
+// The longest wait between two steps of a group's recovery chain.
+private long recoveryLongestWaitMs(int groupNum) {
+    return 1000L * Math.max(getIntGroupSetting(groupNum, "verifyDelay", DEFAULT_VERIFY_DELAY_SECONDS),
+                            getIntGroupSetting(groupNum, "retryInterval", DEFAULT_RETRY_INTERVAL_SECONDS))
 }
 
 // ── Recovery Logic (Unified) ─────────────────────────────────────────────────
@@ -591,8 +628,11 @@ void startRecovery(Map data) {
     // parallel chain that shares the retry counter.
     Map gs = getGroupState(groupNum)
     if (gs.recoveryActive) {
-        logDebug "[${groupLabel}] Recovery already running — nothing to start"
-        return
+        if (!recoveryStale(gs.recoveryStepAt as Long, now(), recoveryLongestWaitMs(groupNum))) {
+            logDebug "[${groupLabel}] Recovery already running — nothing to start"
+            return
+        }
+        logWarn "[${groupLabel}] The running recovery stopped without finishing — starting a new one"
     }
 
     // A switch that was restored and deviated again has its own job; skip it until its own grace has run.
@@ -611,6 +651,8 @@ void startRecovery(Map data) {
     }
 
     gs.recoveryActive = true
+    gs.recoveryStepAt = nowMs
+    gs.gaveUp = false
     gs.retryCount = 0
     saveGroupState(groupNum, gs)
     attemptRecovery(data)
@@ -645,6 +687,7 @@ void attemptRecovery(Map data) {
     Map gs = getGroupState(groupNum)
     int count = ((int)(gs.retryCount ?: 0)) + 1
     gs.retryCount = count
+    gs.recoveryStepAt = now()
     saveGroupState(groupNum, gs)
 
     int max = getIntGroupSetting(groupNum, "maxRetries", DEFAULT_MAX_RETRIES)
@@ -657,6 +700,7 @@ void attemptRecovery(Map data) {
             sendGroupNotification(groupNum, msg)
         }
         gs.recoveryActive = false
+        gs.gaveUp = true    // the watchdog leaves it alone until the switch changes or a new chain starts
         gs.retryCount = 0
         saveGroupState(groupNum, gs)
         return
@@ -668,7 +712,7 @@ void attemptRecovery(Map data) {
     actionable.each { targetState == "on" ? it.on() : it.off() }
 
     int delay = getIntGroupSetting(groupNum, "verifyDelay", DEFAULT_VERIFY_DELAY_SECONDS)
-    runIn(delay, "verifyRecovery", [data: data, overwrite: false])
+    runIn(delay, "verifyRecovery", [data: data, overwrite: false, misfire: "ignore"])
 }
 
 void verifyRecovery(Map data) {
@@ -695,8 +739,10 @@ void verifyRecovery(Map data) {
         sendGroupNotification(groupNum, "${names} did not turn back ${targetState}!")
     }
 
+    gs.recoveryStepAt = now()
+    saveGroupState(groupNum, gs)
     int interval = getIntGroupSetting(groupNum, "retryInterval", DEFAULT_RETRY_INTERVAL_SECONDS)
-    runIn(interval, "attemptRecovery", [data: data, overwrite: false])
+    runIn(interval, "attemptRecovery", [data: data, overwrite: false, misfire: "ignore"])
 }
 
 // ── Load Monitoring ──────────────────────────────────────────────────────────
@@ -926,6 +972,8 @@ private boolean evaluateGroupSwitches(int groupNum, List devices, String targetS
         }
         Map gs = getGroupState(groupNum)
         gs.recoveryActive = true
+        gs.recoveryStepAt = nowMs
+        gs.gaveUp = false
         gs.retryCount = 0
         saveGroupState(groupNum, gs)
         attemptRecovery([groupNum: groupNum])
@@ -933,7 +981,7 @@ private boolean evaluateGroupSwitches(int groupNum, List devices, String targetS
 
     if (soonestDelaySecs < Integer.MAX_VALUE) {
         logTrace "[${groupLabel}] ${context}: scheduling delayed check in ${soonestDelaySecs}s for recently changed switches"
-        runIn(soonestDelaySecs, "startRecovery", [data: [groupNum: groupNum], overwrite: false])
+        runIn(soonestDelaySecs, "startRecovery", [data: [groupNum: groupNum], overwrite: false, misfire: "ignore"])
     }
 
     return true
