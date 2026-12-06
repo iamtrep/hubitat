@@ -259,7 +259,7 @@ private void armPending(String handler, Integer seconds) {
     state.pendingInactive = true
     state.pendingHandler = handler
     state.pendingDueAt = now() + seconds * 1000L
-    runIn(seconds, handler)
+    runIn(seconds, handler, [misfire: "ignore"])
 }
 
 private void clearPending() {
@@ -278,7 +278,7 @@ private void servicePending() {
     }
     long remainingMs = dueAt - now()
     if (remainingMs > 0) {
-        runIn((remainingMs.intdiv(1000) as int) + 1, handler)
+        runIn((remainingMs.intdiv(1000) as int) + 1, handler, [misfire: "ignore"])
         return
     }
     unschedule(handler)

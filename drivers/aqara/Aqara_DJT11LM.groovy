@@ -138,7 +138,7 @@ void initialize() {
     // unschedule() also cancels a pending accelerationInactive; re-arm it so
     // acceleration can't stay active until the next vibration.
     if (device.currentValue("acceleration") == "active") {
-        runIn((settings.vibrationTimeout ?: 90) as int, "accelerationInactive")
+        runIn((settings.vibrationTimeout ?: 90) as int, "accelerationInactive", [misfire: "ignore"])
     }
 
     // Seed to install/upgrade time so the normal "overdue" grace window
@@ -617,7 +617,7 @@ private void parseMotion(Map map) {
                     logInfo("Vibration : active for ${seconds} s")
                     sendEvent(name: "lastEvent", value: "vibration", isStateChange: true)
                     sendEvent(name: "acceleration", value: "active")
-                    runIn(seconds, "accelerationInactive")
+                    runIn(seconds, "accelerationInactive", [misfire: "ignore"])
                     break
                 case 2:
                     logInfo("Tilt")

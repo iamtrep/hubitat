@@ -294,7 +294,7 @@ void reschedulePing() {
     unschedule("ping")
 
     if (deviceIP || checkUrl()) {
-        runIn(INITIAL_PING_DELAY, "ping")
+        runIn(INITIAL_PING_DELAY, "ping", [misfire: "ignore"])
     } else {
         logWarn "No device IP or HTTP URL specified. Pings will not be scheduled."
     }
@@ -404,7 +404,7 @@ private boolean sendHttpRequest(int seq, long pingRT) {
             ignoreSSLIssues: true
         ] + splitQuery(checkUrl())
         // A lost callback would end the ping chain; scheduleNextPing() replaces this runIn.
-        runIn(timeout + 30, "ping")
+        runIn(timeout + 30, "ping", [misfire: "ignore"])
         asynchttpGet("httpResponse", params, [seq: seq, pingRT: pingRT, start: now()])
         return true
     } catch (Exception e) {
@@ -537,7 +537,7 @@ private void scheduleNextPing() {
         delay = retryAfter
         logSched "Server asked to retry after ${delay} seconds"
     }
-    runIn(delay, "ping")
+    runIn(delay, "ping", [misfire: "ignore"])
 }
 
 void handleRetry() {

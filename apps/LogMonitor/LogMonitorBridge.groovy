@@ -174,19 +174,26 @@ void initialize() {
 
     sendEvent(name: "connectionStatus", value: "initializing")
 
-    runIn(location.hub.uptime < STARTUP_DELAY_SECS ? STARTUP_DELAY_SECS : 2, "connect")
+    runIn(location.hub.uptime < STARTUP_DELAY_SECS ? STARTUP_DELAY_SECS : 2, "connect", [misfire: "ignore"])
     // Every minute, not every 5: the check also restarts a drain chain that died.
     runEvery1Minute("checkSilence")
 }
 
 private void checkVersion(boolean reinit = true) {
     if (state.version == CODE_VERSION) return
-    logVer "New version: ${CODE_VERSION} (was: ${state.version})"
-    state.version = CODE_VERSION
     state.remove("intentionalDisconnect")
     state.remove('codeVersion')
     state.remove("reconnectAttempts")
-    if (reinit) runIn(1, "updated")
+    if (!reinit) {
+        logVer "New version: ${CODE_VERSION} (was: ${state.version})"
+        state.version = CODE_VERSION
+        state.remove("reinitArmedAt")
+        return
+    }
+    // The version is recorded by initialize(), so a lost re-init job is scheduled again by a later event.
+    if (now() - ((state.reinitArmedAt ?: 0L) as long) < 60000L) return
+    state.reinitArmedAt = now()
+    runIn(1, "updated", [misfire: "ignore"])
 }
 
 // ============================================================================
@@ -269,7 +276,7 @@ void closeCheck() {
 void reconnect() {
     logNet "Manual reconnect triggered"
     disconnect()
-    runIn(2, "connect")
+    runIn(2, "connect", [misfire: "ignore"])
 }
 
 private void scheduleReconnect() {
@@ -278,7 +285,7 @@ private void scheduleReconnect() {
     int delay = Math.min(300, 5 * (2 ** Math.min(attempts - 1, 6)))
     logInfo "Scheduling reconnect in ${delay}s (attempt ${attempts})"
     sendEvent(name: "connectionStatus", value: "reconnecting")
-    runIn(delay, "connect")
+    runIn(delay, "connect", [misfire: "ignore"])
 }
 
 // ============================================================================

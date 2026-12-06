@@ -102,7 +102,7 @@ void deviceTypeUpdated() {
 void initialize() {
     initState()
     configure()
-    runIn(2, "poll")
+    runIn(2, "poll", [misfire: "ignore"])
 }
 
 void refresh() {
@@ -181,7 +181,7 @@ void poll() {
         pollFailed("poll(): ${e}")
     }
 
-    runIn((pollingInterval ?: 300) as int, "poll")
+    runIn((pollingInterval ?: 300) as int, "poll", [misfire: "ignore"])
 }
 
 

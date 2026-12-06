@@ -182,7 +182,7 @@ private void scheduleNextRefresh() {
     unschedule("refresh")
     if (pollRate > 0) {
         int delay = (pollRate as int) * 60 - 7 + new Random().nextInt(15)
-        runIn(delay, "refresh")
+        runIn(delay, "refresh", [misfire: "ignore"])
     }
 }
 

@@ -432,7 +432,7 @@ private void schedulePolling() {
     if (rate < 60) {
         logSched "schedulePolling: ${rate}s loop"
         unschedule("pollTick")
-        runIn(rate, "pollTick")
+        runIn(rate, "pollTick", [misfire: "ignore"])
     } else {
         logSched "schedulePolling: cron '${cron}'"
         unschedule("pollTick")
@@ -446,7 +446,7 @@ void pollTick() {
     // Re-arm first so an error below can't end the loop.
     if (rate < 60) {
         int jitter = -7 + new Random().nextInt(15)
-        runIn(Math.max(15, rate + jitter), "pollTick")
+        runIn(Math.max(15, rate + jitter), "pollTick", [misfire: "ignore"])
     }
     // Skip this poll after a push; updated() re-arms polling.
     if (state.version != CODE_VERSION) {

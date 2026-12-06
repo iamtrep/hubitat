@@ -226,14 +226,14 @@ private void takeTv(Map e, String address, boolean pair) {
         logInfo "This is a different TV; pair it with Start Pairing"
     }
     applyTv(e, address)
-    if (state.paired) runIn(2, "connect")
+    if (state.paired) runIn(2, "connect", [misfire: "ignore"])
     else if (pair) runIn(1, "startPairing")
 }
 
 void initialize() {
     device.updateDataValue("driverVersion", CODE_VERSION)
     state.retry = 0
-    if (state.paired && tvIP) runIn(2, "connect")
+    if (state.paired && tvIP) runIn(2, "connect", [misfire: "ignore"])
 }
 
 void logsOff() {
@@ -445,7 +445,7 @@ private void endPairing() {
     closeSocketLater()
     rt().mode = null
     sendEvent(name: "pairing", value: state.paired ? "paired" : "unpaired")
-    if (state.paired) runIn(2, "connect")
+    if (state.paired) runIn(2, "connect", [misfire: "ignore"])
 }
 
 void openPairingSession() {
@@ -559,7 +559,7 @@ private void handlePairingMessage(String hex) {
         state.paired = true
         sendEvent(name: "pairing", value: "paired")
         closeSocketLater()
-        runIn(2, "connect")
+        runIn(2, "connect", [misfire: "ignore"])
     } else {
         logDebug "Unhandled pairing message ${hex}"
     }
@@ -605,7 +605,7 @@ void connect() {
         scheduleReconnect()
         return
     }
-    runIn(WATCHDOG_SECONDS, "watchdog")
+    runIn(WATCHDOG_SECONDS, "watchdog", [misfire: "ignore"])
 }
 
 // What `pairing` becomes when a pairing is cut short, or null when none is open.
@@ -635,7 +635,7 @@ void watchdog() {
         // runIn replaces a connect already scheduled, such as initialize()'s after a reboot.
         logNet "The driver code changed; reconnecting"
         sendEvent(name: "networkStatus", value: "offline")
-        runIn(1, "connect")
+        runIn(1, "connect", [misfire: "ignore"])
         return
     }
     if (r.mode != "remote") return
@@ -646,7 +646,7 @@ void watchdog() {
         scheduleReconnect()
         return
     }
-    runIn(WATCHDOG_SECONDS, "watchdog")
+    runIn(WATCHDOG_SECONDS, "watchdog", [misfire: "ignore"])
 }
 
 private void scheduleReconnect() {
@@ -657,9 +657,9 @@ private void scheduleReconnect() {
     logSched "Reconnecting in ${delay} s"
     if (state.paired && state.tvId && searchDue(state.lastSearch as Long, now(), REPAIR_SEARCH_MS)) {
         // The search schedules the connect: a connect queued behind a running search would run twice
-        runIn(1, "repairSearch", [data: [delay: delay]])
+        runIn(1, "repairSearch", [data: [delay: delay], misfire: "ignore"])
     } else {
-        runIn(delay, "connect")
+        runIn(delay, "connect", [misfire: "ignore"])
     }
 }
 
@@ -668,13 +668,13 @@ void repairSearch(Map data) {
     List<Map> found = searchTvs()
     String ip = repairAddress(found, state.tvId as String, tvIP as String)
     if (!ip) {
-        runIn((data?.delay ?: 5) as int, "connect")
+        runIn((data?.delay ?: 5) as int, "connect", [misfire: "ignore"])
         return
     }
     logInfo "${state.tvName ?: 'The TV'} moved from ${tvIP} to ${ip}"
     applyTv(entryWithId(found, state.tvId as String), ip)
     state.retry = 0
-    runIn(1, "connect")
+    runIn(1, "connect", [misfire: "ignore"])
 }
 
 // A device set up with a typed address: find which TV answers there.
@@ -739,7 +739,7 @@ private void handleRemoteMessage(String hex) {
         // The session went quiet or closed within 45 s of every error seen, so start a fresh one now.
         closeSocketLater()
         r.mode = null
-        runIn(1, "connect")
+        runIn(1, "connect", [misfire: "ignore"])
     } else if (m.containsKey(20)) {                             // remote_ime_key_inject: app, and the text field with focus
         Map<Integer, List> ime = pDecode(pFirst(m, 20) as String)
         if (ime.containsKey(1)) {
@@ -960,7 +960,7 @@ void socketStatus(String message) {
     // Work after close() here threw InterruptedException, so close and recover on another thread.
     r.droppedMode = r.mode
     r.mode = null
-    runInMillis(100, "socketDropped")
+    runInMillis(100, "socketDropped", [misfire: "ignore"])
 }
 
 void socketDropped() {

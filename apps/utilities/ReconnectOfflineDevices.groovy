@@ -319,7 +319,7 @@ private void scheduleCheck() {
     long due = dues.min()
     long secs = Math.max(1L, (long) ((due - now()) / 1000L) + 1L)
     logSched "next check in ${secs} s"
-    runIn(secs, "checkOffline")
+    runIn(secs, "checkOffline", [misfire: "ignore"])
 }
 
 void checkOffline() {

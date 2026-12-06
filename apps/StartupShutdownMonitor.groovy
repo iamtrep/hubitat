@@ -154,7 +154,7 @@ void eventHandler(Event evt) {
             logInfo "${evt.descriptionText} - Deferring close by ${delay}s"
             state.closeDueAt = now() + delay * 1000L
             state.closeMessage = evt.descriptionText
-            runIn(delay, "closeContactDelayed", [data: [message: evt.descriptionText]])
+            runIn(delay, "closeContactDelayed", [data: [message: evt.descriptionText], misfire: "ignore"])
         } else {
             closeContact(evt.descriptionText)
         }
@@ -180,7 +180,7 @@ private void servicePendingClose() {
     if (remainingMs <= 0) {
         closeContactDelayed([message: message])
     } else {
-        runIn((long) Math.ceil(remainingMs / 1000d), "closeContactDelayed", [data: [message: message]])
+        runIn((long) Math.ceil(remainingMs / 1000d), "closeContactDelayed", [data: [message: message], misfire: "ignore"])
     }
 }
 

@@ -826,13 +826,13 @@ void initialize() {
     runIn(5, "poll")
     if (settings.wcEnable) peakInitialize()
     subscribe(location, "systemStart", "hubStarted")
-    runIn(2, "pushStreamToken")
+    runIn(2, "pushStreamToken", [misfire: "ignore"])
 }
 
 // systemStart arrives about two minutes into uptime; the jitter keeps the first token refresh
 // and stream connect off the moment every other integration starts.
 void hubStarted(evt) {
-    runIn(1 + new Random().nextInt(60), "pushStreamToken")
+    runIn(1 + new Random().nextInt(60), "pushStreamToken", [misfire: "ignore"])
 }
 
 void checkVersion(boolean reinit = true) {
@@ -972,7 +972,7 @@ String hiloAccessToken(boolean fresh = false) {
 // stream with it. The meter never asks: a child calling into this single-threaded app waits for
 // as long as the app is busy, and the platform counts that wait as the child's own hub load.
 void pushStreamToken() {
-    runIn(STREAM_TOKEN_SECS, "pushStreamToken")
+    runIn(STREAM_TOKEN_SECS, "pushStreamToken", [misfire: "ignore"])
     ChildDeviceWrapper meter = meterChild()
     if (!meter) return
     String token = hiloAccessToken(true)
