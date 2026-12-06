@@ -32,7 +32,7 @@ t('numbers, hex and UUIDs are normalized, an exception line number is kept') {
     assert I.fingerprint('b', entry('timeout after 5012 ms, id 0x1F, token 3f2a1b4c-1234-4abc-9def-0123456789ab')) ==
            I.fingerprint('b', entry('timeout after 731 ms, id 0x2A, token 00000000-1111-4222-8333-444444444444'))
     assert I.fingerprint('b', entry('boom on line 123 (method poll)')) != I.fingerprint('b', entry('boom on line 456 (method poll)'))
-    assert I.fingerprint('b', entry('boom on line 123 (method poll)')).contains('line 123')
+    assert I.fingerprint('b', entry('boom on line 123 (method poll)')) == I.fingerprint('b', entry('boom on line 123  (method poll) '))
 }
 t('source, level and bridge separate incidents; the name does not') {
     String a = I.fingerprint('b', entry('x'))
@@ -84,6 +84,19 @@ t('the last notice keeps a long line whole, up to the summary limit') {
     String huge = I.endedText('all errors', [count: 2, firstAt: 0L, lastAt: MIN, text: I.clip('x' * 5000, I.INCIDENT_TEXT_MAX)], 2 * MIN, utc)
     assert huge.length() <= I.SUMMARY_MAX
     assert I.reminderText('all errors', [count: 2, firstAt: 0L], 'x' * 5000, MIN, utc).length() <= I.SUMMARY_MAX
+}
+t('a line seen once keeps no text, and the key stays short') {
+    Map inc = [:]
+    String line = 'x' * 3000
+    I.incidentStep(inc, I.fingerprint('b', entry(line)), 1, 0L, 60 * MIN, line)
+    String k = inc.keySet().first()
+    assert inc[k].text == null && k.length() < 40
+    I.incidentStep(inc, k, 1, MIN, 60 * MIN, line)
+    assert inc[k].text.length() == I.INCIDENT_TEXT_MAX
+}
+t('messages that share a long beginning stay separate incidents') {
+    String head = 'y' * 300
+    assert I.fingerprint('b', entry(head + ' A')) != I.fingerprint('b', entry(head + ' B'))
 }
 t('a reminder delay of 0 notifies every repeat and keeps no incident') {
     Map inc = [:]

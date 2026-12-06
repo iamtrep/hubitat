@@ -1086,7 +1086,8 @@ static int remindMinutes(Map filter) { return filter.remindAfter != null ? filte
 static int quietMinutes(Map filter) { return filter.closeAfter != null ? filter.closeAfter as int : 30 }
 
 // What makes two lines the same incident: where they come from (bridge, type, id, level, not the
-// name, which can change) and the message with its varying parts replaced.
+// name, which can change) and the message with its varying parts replaced. The message goes into
+// the key as a hash, since every incident's key is saved with the app's state.
 static String fingerprint(String bridgeDni, Map e) {
     String msg = e.msg as String ?: ""
     msg = FP_ARG_VALUES.matcher(msg).replaceFirst('$1')
@@ -1094,8 +1095,9 @@ static String fingerprint(String bridgeDni, Map e) {
     msg = FP_HEX.matcher(msg).replaceAll("#")
     msg = FP_NUM.matcher(msg).replaceAll("#")
     msg = msg.replaceAll(/\s+/, " ").trim()
-    if (msg.length() > 200) msg = msg.substring(0, 200)
-    return "${bridgeDni}|${e.type}|${e.id != null ? e.id : e.name}|${e.level}|${msg}".toString()
+    byte[] digest = java.security.MessageDigest.getInstance("MD5").digest(msg.getBytes("UTF-8"))
+    String hash = (0..<8).collect { int i -> String.format("%02x", digest[i] & 0xff) }.join()
+    return "${bridgeDni}|${e.type}|${e.id != null ? e.id : e.name}|${e.level}|${hash}".toString()
 }
 
 static String clip(String s, int max) {
@@ -1104,7 +1106,8 @@ static String clip(String s, int max) {
 }
 
 // One notifiable occurrence. Returns [action: "notify" | "remind" | "suppress", count, firstAt].
-// remindMs <= 0 turns incidents off for the filter: every occurrence notifies.
+// remindMs <= 0 turns incidents off for the filter: every occurrence notifies. The text is kept from
+// the first repeat on: only an incident that repeated shows it (last notice, main page).
 static Map incidentStep(Map<String, Map> incidents, String key, Object filterId, long nowMs, long remindMs, String text) {
     Map inc = incidents[key]
     if (remindMs <= 0) {
@@ -1113,7 +1116,7 @@ static Map incidentStep(Map<String, Map> incidents, String key, Object filterId,
     }
     if (inc == null) {
         incidents[key] = [filterId: filterId?.toString(), firstAt: nowMs, lastAt: nowMs, count: 1, step: 0,
-                          remindAt: nowMs + remindMs, text: clip(text, INCIDENT_TEXT_MAX)]
+                          remindAt: nowMs + remindMs]
         return [action: "notify", count: 1, firstAt: nowMs]
     }
     int count = (inc.count as int) + 1
