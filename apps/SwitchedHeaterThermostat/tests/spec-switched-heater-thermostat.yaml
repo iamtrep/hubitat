@@ -142,6 +142,8 @@ cases:
       - settings: { aggregate: "average", maxHeatMinutes: "none", minOnMinutes: "none", minOffMinutes: "none", frostTemp: -50, keepAliveMinutes: "none", noRiseMinutes: "none" }
       - { device: test-sht-temp1, command: setTemperature, args: [18] }
       - { device: test-sht-temp2, command: setTemperature, args: [18] }
+      - { await: { device: test-sht-heater1, attribute: switch, value: "on" } }
+      - { await: { device: test-sht-heater2, attribute: switch, value: "on" } }
     command_spacing_seconds: 1
     actions:
       - { device: test-sht-th, command: "off" }
@@ -175,6 +177,10 @@ cases:
       - { attribute: "^switch$", value: "on", source: "test-sht-limitfault" }
       - { attribute: "^switch$", value: "on", source: "test-sht-risefault" }
 
+  # The heat command comes while the room reads 18, so the heaters turn on until the 21
+  # readings make the thermostat idle; setup awaits that, so the limit counts only the run
+  # the actions start. The awaits follow the run and the limit as they happen, and the asserts
+  # come right after the heaters turn off, inside the 5 s rest.
   - name: limit-rests
     setup:
       - settings: { aggregate: "average", maxHeatMinutes: 10, minOnMinutes: "none", minOffMinutes: "none", frostTemp: -50, keepAliveMinutes: "none", noRiseMinutes: "none" }
@@ -182,12 +188,18 @@ cases:
       - { device: test-sht-th, command: heat }
       - { device: test-sht-temp1, command: setTemperature, args: [21] }
       - { device: test-sht-temp2, command: setTemperature, args: [21] }
+      - { await: { device: test-sht-th, attribute: thermostatOperatingState, value: idle } }
+      - { await: { device: test-sht-heater1, attribute: switch, value: "off" } }
       - { button: btnCheck }
     command_spacing_seconds: 1
     actions:
       - { device: test-sht-temp1, command: setTemperature, args: [18] }
       - { device: test-sht-temp2, command: setTemperature, args: [18] }
-    wait_seconds: 14
+      - { await: { device: test-sht-heater1, attribute: switch, value: "on" } }
+      - { await: { device: test-sht-limitfault, attribute: switch, value: "on", timeout_seconds: 20 } }
+      - { await: { device: test-sht-heater1, attribute: switch, value: "off" } }
+      - { await: { device: test-sht-heater2, attribute: switch, value: "off" } }
+    wait_seconds: 0
     allow_log_patterns: ["the limit\\. Off for"]
     assert:
       - { device: test-sht-heater1, attribute: switch, value: "off" }
@@ -196,12 +208,13 @@ cases:
       - { device: test-sht-notify, attribute: lastMessage, value: "test-sht: heaters on for 10 minutes, the limit. Off for 5 minutes." }
 
   # Starts during limit-rests' 5 s rest; the heaters follow the thermostat again after it.
-  # The heaters' next 10 s run ends a limit again, so the wait leaves limit-fault-clears time to
-  # stop them first.
+  # The awaits return as the rest ends, which leaves limit-fault-clears most of the heaters'
+  # next 10 s run to stop them before it ends a limit again.
   - name: limit-resumes
     actions:
-      - { device: test-sht-notify, command: setFailing, args: ["false"] }
-    wait_seconds: 5
+      - { await: { device: test-sht-heater1, attribute: switch, value: "on", timeout_seconds: 15 } }
+      - { await: { device: test-sht-heater2, attribute: switch, value: "on" } }
+    wait_seconds: 0
     assert:
       - { device: test-sht-heater1, attribute: switch, value: "on" }
       - { device: test-sht-heater2, attribute: switch, value: "on" }
@@ -220,43 +233,56 @@ cases:
       - { device: test-sht-notify, attribute: lastMessage, value: "test-sht: heating time back to normal." }
 
   # The heaters turn off before the minimum is set, then on again at the last setup step;
-  # the room warms right after, and minOnMinutes 8 (8 s) holds them on.
+  # the room warms right after, and minOnMinutes 20 (20 s) holds them on. A reading the
+  # thermostat gets within a second of the previous one moves its evaluation and skips the
+  # state in between, so each step that needs the thermostat's or the app's reaction awaits
+  # it. The hold starts before the last setup await returns; the actions, the await and the
+  # 2 s left for the app to react to "idle" take well under 20 s.
   - name: min-on-holds
     setup:
       - settings: { aggregate: "average", maxHeatMinutes: "none", minOnMinutes: "none", minOffMinutes: "none", frostTemp: -50, keepAliveMinutes: "none", noRiseMinutes: "none" }
       - { device: test-sht-th, command: heat }
       - { device: test-sht-temp1, command: setTemperature, args: [21] }
       - { device: test-sht-temp2, command: setTemperature, args: [21] }
-      - settings: { minOnMinutes: 8 }
+      - { await: { device: test-sht-heater1, attribute: switch, value: "off" } }
+      - settings: { minOnMinutes: 20 }
       - { device: test-sht-temp1, command: setTemperature, args: [18] }
       - { device: test-sht-temp2, command: setTemperature, args: [18] }
+      - { await: { device: test-sht-th, attribute: thermostatOperatingState, value: heating } }
+      - { await: { device: test-sht-heater1, attribute: switch, value: "on" } }
     command_spacing_seconds: 1
     actions:
       - { device: test-sht-temp1, command: setTemperature, args: [21] }
       - { device: test-sht-temp2, command: setTemperature, args: [21] }
-    wait_seconds: 4
+      - { await: { device: test-sht-th, attribute: thermostatOperatingState, value: idle } }
+    wait_seconds: 2
     assert:
       - { device: test-sht-th, attribute: thermostatOperatingState, value: idle }
       - { device: test-sht-heater1, attribute: switch, value: "on" }
 
   - name: min-on-releases
     actions:
-      - { device: test-sht-notify, command: setFailing, args: ["false"] }
-    wait_seconds: 6
+      - { await: { device: test-sht-heater1, attribute: switch, value: "off", timeout_seconds: 30 } }
+      - { await: { device: test-sht-heater2, attribute: switch, value: "off" } }
+    wait_seconds: 0
     assert:
       - { device: test-sht-heater1, attribute: switch, value: "off" }
       - { device: test-sht-heater2, attribute: switch, value: "off" }
 
-  # Mode off during a minimum-on hold turns the heaters off at once.
+  # Mode off during a minimum-on hold turns the heaters off at once. The heaters are on
+  # (the hold running) before the mode changes.
   - name: mode-off-overrides-min-on
     setup:
       - settings: { aggregate: "average", maxHeatMinutes: "none", minOnMinutes: "none", minOffMinutes: "none", frostTemp: -50, keepAliveMinutes: "none", noRiseMinutes: "none" }
       - { device: test-sht-th, command: heat }
       - { device: test-sht-temp1, command: setTemperature, args: [21] }
       - { device: test-sht-temp2, command: setTemperature, args: [21] }
+      - { await: { device: test-sht-heater1, attribute: switch, value: "off" } }
       - settings: { minOnMinutes: 30 }
       - { device: test-sht-temp1, command: setTemperature, args: [18] }
       - { device: test-sht-temp2, command: setTemperature, args: [18] }
+      - { await: { device: test-sht-heater1, attribute: switch, value: "on" } }
+      - { await: { device: test-sht-heater2, attribute: switch, value: "on" } }
     command_spacing_seconds: 1
     actions:
       - { device: test-sht-th, command: "off" }
@@ -266,29 +292,38 @@ cases:
       - { device: test-sht-heater2, attribute: switch, value: "off" }
 
   # Mirror of min-on-holds: the heaters turn on, then off at the last setup step; the room
-  # cools right after, and minOffMinutes 8 (8 s) holds them off.
+  # cools right after, and minOffMinutes 20 (20 s) holds them off. Each step that needs the
+  # thermostat's or the app's reaction awaits it: the thermostat evaluates a reading 1 s
+  # later, and a reading in that second moves the evaluation and skips the state between.
+  # The hold starts before the second await returns; the actions and the 2 s for the app
+  # to react to "heating" take well under 20 s.
   - name: min-off-holds
     setup:
       - settings: { aggregate: "average", maxHeatMinutes: "none", minOnMinutes: "none", minOffMinutes: "none", frostTemp: -50, keepAliveMinutes: "none", noRiseMinutes: "none" }
       - { device: test-sht-th, command: heat }
       - { device: test-sht-temp1, command: setTemperature, args: [18] }
       - { device: test-sht-temp2, command: setTemperature, args: [18] }
-      - settings: { minOffMinutes: 8 }
+      - { await: { device: test-sht-heater1, attribute: switch, value: "on" } }
+      - settings: { minOffMinutes: 20 }
       - { device: test-sht-temp1, command: setTemperature, args: [21] }
       - { device: test-sht-temp2, command: setTemperature, args: [21] }
+      - { await: { device: test-sht-th, attribute: thermostatOperatingState, value: idle } }
+      - { await: { device: test-sht-heater1, attribute: switch, value: "off" } }
     command_spacing_seconds: 1
     actions:
       - { device: test-sht-temp1, command: setTemperature, args: [18] }
       - { device: test-sht-temp2, command: setTemperature, args: [18] }
-    wait_seconds: 4
+      - { await: { device: test-sht-th, attribute: thermostatOperatingState, value: heating } }
+    wait_seconds: 2
     assert:
       - { device: test-sht-th, attribute: thermostatOperatingState, value: heating }
       - { device: test-sht-heater1, attribute: switch, value: "off" }
 
   - name: min-off-releases
     actions:
-      - { device: test-sht-notify, command: setFailing, args: ["false"] }
-    wait_seconds: 6
+      - { await: { device: test-sht-heater1, attribute: switch, value: "on", timeout_seconds: 30 } }
+      - { await: { device: test-sht-heater2, attribute: switch, value: "on" } }
+    wait_seconds: 0
     assert:
       - { device: test-sht-heater1, attribute: switch, value: "on" }
       - { device: test-sht-heater2, attribute: switch, value: "on" }
@@ -342,9 +377,12 @@ cases:
 
   # Starts from warming-clears, heaters still on since 18.0. Setup drops the average back to
   # 18.0, which raises the warming fault again at once; blanking noRiseMinutes clears it.
+  # Setup awaits the fault, so its warning comes before the actions and the settings save
+  # clears a raised fault.
   - name: warming-check-off-clears
     setup:
       - { device: test-sht-temp1, command: setTemperature, args: [19] }
+      - { await: { device: test-sht-risefault, attribute: switch, value: "on" } }
     actions:
       - settings: { noRiseMinutes: "none" }
     wait_seconds: 2

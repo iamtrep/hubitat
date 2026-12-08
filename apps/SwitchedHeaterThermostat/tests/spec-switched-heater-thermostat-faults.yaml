@@ -26,8 +26,8 @@
 # in heat mode, so cases that need heating set readings that change after it.
 # Cases run in order. load-fault-no-repeat, load-fault-clears, load-fault-clear-no-repeat,
 # stuck-on-clears-with-failing-notifier, power-fault-clears, sensor-back-clears-fault,
-# warming-window-starts-at-return, warming-fault-after-return, cycle-off-phase and
-# one-sensor-reporting-again start from the previous case's end state.
+# warming-window-starts-at-return, warming-fault-after-return, limit-under-keep-on-rests,
+# cycle-off-phase and one-sensor-reporting-again start from the previous case's end state.
 app:
   source: apps/SwitchedHeaterThermostat/SwitchedHeaterThermostat.groovy
   type_name: "Switched Heater Thermostat"
@@ -356,8 +356,10 @@ cases:
   # and the app sets the thermostat idle. The limit is set once the heaters are off, so the
   # previous cases' run doesn't count toward it. 6 s spacing; the check comes more than
   # 30 s after the last reading. The app's own 5-minute check (at a random second) can raise
-  # the fault up to ~20 s before btnCheck, and the limit then comes as early. The 30 s rest
-  # covers the asserts either way; an 8 s rest could end before them.
+  # the fault from 30 s after the last reading, up to ~25 s before btnCheck, and the limit
+  # comes 10 s after the fault. limit-under-keep-on-rests awaits the limit, so no fixed wait
+  # after btnCheck has to cover it; its asserts run inside the 30 s rest, of which at most
+  # ~15 s have passed when btnCheck is pressed.
   - name: limit-under-keep-on
     setup:
       - settings: { quietAfter: 30, onSensorFault: "on", maxHeatMinutes: "none", frostTemp: -50, noRiseMinutes: "none", usePower: true, notifyPartial: true }
@@ -375,8 +377,22 @@ cases:
       - { device: test-sht-notify, command: setFailing, args: ["false"] }
       - { device: test-sht-notify, command: setFailing, args: ["false"] }
       - { button: btnCheck }
-    wait_seconds: 13
+    # The fault turns the heaters on in the same execution as the check that raises it.
+    wait_seconds: 1
     allow_log_patterns: ["all sensors quiet", "the limit\\. Off for"]
+    assert:
+      - { device: test-sht-sensorfault, attribute: switch, value: "on" }
+    assert_events:
+      - { attribute: "^switch$", value: "on", source: "test-sht-heater1" }
+
+  # Starts from limit-under-keep-on: no spacing, so the asserts follow the awaits at once.
+  - name: limit-under-keep-on-rests
+    actions:
+      - { await: { device: test-sht-limitfault, attribute: switch, value: "on", timeout_seconds: 30 } }
+      - { await: { device: test-sht-heater1, attribute: switch, value: "off" } }
+      - { await: { device: test-sht-heater2, attribute: switch, value: "off" } }
+    wait_seconds: 0
+    allow_log_patterns: ["the limit\\. Off for"]
     assert:
       - { device: test-sht-sensorfault, attribute: switch, value: "on" }
       - { device: test-sht-limitfault, attribute: switch, value: "on" }
@@ -384,8 +400,6 @@ cases:
       - { device: test-sht-heater1, attribute: switch, value: "off" }
       - { device: test-sht-heater2, attribute: switch, value: "off" }
       - { device: test-sht-notify, attribute: lastMessage, value: "test-sht: heaters on for 10 minutes, the limit. Off for 30 minutes." }
-    assert_events:
-      - { attribute: "^switch$", value: "on", source: "test-sht-heater1" }
 
   # Duty 50 % of 60 "minutes" (60 s): on for 30 s from the fault, then off for 30 s. The
   # app's own 5-minute check can raise the fault a few seconds before btnCheck; a 30 s on
