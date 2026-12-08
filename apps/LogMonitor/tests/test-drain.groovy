@@ -1,7 +1,7 @@
 // Copyright (c) 2025-2026 PJ
 // SPDX-License-Identifier: MIT
 // Mode 4 extraction test for LogMonitor.groovy's single-drainer pattern (drain), dedupe
-// (isDuplicate) and per-minute rate limit (isRateLimited). The shipped functions and the static
+// (isDuplicate) and per-minute rate limit (isRateLimited, perMinuteLimit). The shipped functions and the static
 // maps they use are cut out of the source and run in a small host class; drainPass, now() and the
 // logger are stubs, so the test checks the guard and the re-check, not the outputs.
 // Run: groovy apps/LogMonitor/tests/test-drain.groovy      (no hub; ~3 s)
@@ -27,6 +27,7 @@ assert fields.readLines().size() == 5 : 'expected five shipped @Field lines'
 String drainSrc = fn('private void drain()', '\n}\n') + '\n}\n'
 String filterKeySrc = fn('private String filterKey', '\n}\n') + '\n}\n'
 String dedupeSrc = fn('private boolean isDuplicate', '// ====')
+String limitSrc = fn('static int perMinuteLimit', '\n}\n') + '\n}\n'
 
 String host = """
 import java.util.concurrent.ConcurrentHashMap
@@ -43,6 +44,7 @@ ${fields}
 ${filterKeySrc}
 ${drainSrc}
 ${dedupeSrc}
+${limitSrc}
 }
 return H
 """
@@ -102,10 +104,12 @@ t('the limit-th event passes, the next is limited') {
     assert h.isRateLimited(f)
     assert h.isRateLimited(f)
 }
-t('maxPerMinute 0 means 30') {
+t('maxPerMinute 0 is no limit; a filter without one gets 30') {
     def h = newHost(); Map f = [id: 1, maxPerMinute: 0]
-    30.times { assert !h.isRateLimited(f) }
-    assert h.isRateLimited(f)
+    500.times { assert !h.isRateLimited(f) }
+    Map g = [id: 2]
+    30.times { assert !h.isRateLimited(g) }
+    assert h.isRateLimited(g)
 }
 t('counters are per filter') {
     def h = newHost()

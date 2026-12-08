@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Mode 4 extraction test for LogMonitor.groovy's notification incidents: fingerprint (what counts as
 // the same line), incidentStep (notify, suppress, remind with a doubling delay), endIdle (last notice
-// once repeats stop), budgetFull and digestText (the hourly budget and its summary). The static block
+// once repeats stop), budgetFull, holdText and digestText (the hourly budget and its summary). The static block
 // between "Everything from here to "End of incidents"" and "// End of incidents" runs as shipped.
 // Run: groovy apps/LogMonitor/tests/test-incidents.groovy      (no hub; ~2 s)
 import groovy.transform.Field
@@ -164,10 +164,26 @@ t('the budget counts the last hour only, and 0 means no limit') {
     assert !I.budgetFull(sent, 60L * MIN, 3) && sent.size() == 2
     assert !I.budgetFull([0L] * 100, 1L, 0)
 }
+def held = { String label, List<String> texts ->
+    Map h = [counts: new LinkedHashMap(), dropped: 0]
+    texts.each { I.holdText(h, label, it) }
+    return h
+}
 t('the summary counts identical notices and fits Pushover') {
-    String s = I.digestText('all errors', ['all errors: a', 'all errors: a', 'all errors: b'], 2, 20)
+    Map h = held('all errors', ['all errors: a', 'all errors: a', 'all errors: b'])
+    assert h.counts == [a: 2, b: 1] && h.dropped == 0
+    String s = I.digestText('all errors', h.counts, 2, 20)
     assert s == 'all errors: 5 notifications held back (over 20 an hour): 2× a | b'
-    assert I.digestText('f', (1..200).collect { "f: line ${it} ".padRight(40, 'x') }, 0, 20).length() <= I.SUMMARY_MAX
+    Map many = held('f', (1..200).collect { "f: line ${it} ".padRight(40, 'x') })
+    assert I.digestText('f', many.counts, many.dropped, 20).length() <= I.SUMMARY_MAX
+}
+t('held texts stop at what a summary can show; the rest are only counted, repeats of a kept text still add up') {
+    Map h = held('f', (1..200).collect { "f: line ${it} ".padRight(40, 'x') } + ['f: line 1 '.padRight(40, 'x')] * 3)
+    int kept = (h.counts.keySet().sum { it.length() }) as int
+    assert kept <= I.SUMMARY_MAX && h.counts.size() < 200
+    assert h.counts.values().sum() + h.dropped == 203
+    assert h.counts['line 1 '.padRight(37, 'x')] == 4
+    assert I.digestText('f', h.counts, h.dropped, 20).startsWith('f: 203 notifications held back')
 }
 
 // --- main-page lines

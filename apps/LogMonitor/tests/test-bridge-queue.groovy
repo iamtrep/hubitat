@@ -1,7 +1,8 @@
 // Copyright (c) 2025-2026 PJ
 // SPDX-License-Identifier: MIT
 // Mode 4 extraction test for the pure helpers of LogMonitorBridge.groovy (pre-filter, capped queue,
-// batch take, backlog timing) and LogMonitor.groovy's wantedPairs().
+// batch take, backlog timing, the own-hub address test, reading a remote hub's Log Monitor instances
+// and their notification devices) and LogMonitor.groovy's wantedPairs() and isOwnHubAddress().
 // Run: groovy apps/LogMonitor/tests/test-bridge-queue.groovy      (no hub; ~2 s)
 import groovy.transform.Field
 @Field int pass = 0
@@ -121,6 +122,35 @@ t('wantedPairs: union over filters for this bridge or all bridges') {
     assert P.wantedPairs(fs, 'b1') as Set == ['dev/error', 'app/warn', 'app/error', 'sys/warn', 'sys/error'] as Set
     assert P.wantedPairs(fs, 'b3') as Set == ['dev/error'] as Set
     assert P.wantedPairs([], 'b1') == []
+}
+
+// --- own hub, and the remote hub's Log Monitor instances (finding 5)
+t('the bridge and the app agree on which addresses name this hub') {
+    String af = psrc.substring(psrc.indexOf('static boolean isOwnHubAddress'))
+    def A = new GroovyShell().parse("class A {\n${af.substring(0, af.indexOf('\n}\n') + 3)}\n}\nreturn A").run()
+    ['', null, '127.0.0.1:8080', 'localhost', '192.0.2.5', '192.0.2.5:80', 'http://192.0.2.5/', '192.0.2.50', '10.0.0.5'].each {
+        assert B.isOwnHubAddress(it, '192.0.2.5') == A.isOwnHubAddress(it, '192.0.2.5') : it
+    }
+    assert B.isOwnHubAddress('192.0.2.5:8080', '192.0.2.5') && !B.isOwnHubAddress('192.0.2.50', '192.0.2.5')
+}
+// Shapes as read from a C-8 Pro on 2.5.3.147: appsList data.type is the app type name, statusJson
+// device inputs carry their ids in deviceIdsForDeviceList.
+Map appsList = [apps: [
+    [data: [id: 233, appTypeId: 547, name: 'My log watcher', type: 'Log Monitor'], children: []],
+    [data: [id: 15, name: 'Test Value', type: 'Rule-5.1'], children: [[data: [id: 16, type: 'Log Monitor'], children: []]]],
+    [data: [id: 40, name: 'Log Monitor', type: 'Simple Automation Rules']]]]
+t('Log Monitor instances are found by app type, children included, not by label') {
+    assert B.peerAppIds(appsList) == ['233', '16']
+    assert B.peerAppIds([apps: []]) == [] && B.peerAppIds('<html>login</html>') == [] && B.peerAppIds(null) == []
+}
+t('notification device ids come from the capability.notification inputs only') {
+    Map status = [appSettings: [
+        [name: 'notifyDevices_0', type: 'capability.notification', multiple: true, value: null, deviceIdsForDeviceList: [23]],
+        [name: 'notifyDevices_1', type: 'capability.notification', deviceIdsForDeviceList: [23, 31]],
+        [name: 'notifyDevices_2', type: 'capability.notification', deviceIdsForDeviceList: []],
+        [name: 'switches', type: 'capability.switch', deviceIdsForDeviceList: [5]]]]
+    assert B.notifierIds(status) == ['23', '31']
+    assert B.notifierIds([:]) == [] && B.notifierIds('<html/>') == []
 }
 
 println "\n${pass} passed, ${fail} failed"

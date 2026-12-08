@@ -1,8 +1,10 @@
 // Copyright (c) 2025-2026 PJ
 // SPDX-License-Identifier: MIT
 // Mode 4 extraction test for LogMonitor.groovy's filter matching and its loop-guard decisions:
-// matchesFilter (include/exclude), patternError (bad regex refused on save), warnDue (one warn per
-// filter per hour) and isLocalBridge (the id guards apply only to a bridge on the local hub).
+// matchesFilter (include/exclude, compiled patterns cached), patternError (bad regex refused on save),
+// patternTestLines (what a new pattern is timed on), warnDue (one warn per filter per hour),
+// isOwnHubAddress and isLocalBridge (the id guards apply only to a bridge on the local hub, however it
+// is addressed) and notifyLoopLine (no notification for a notifier's line, here or on a peer hub).
 // Run: groovy apps/LogMonitor/tests/test-filters.groovy      (no hub; ~2 s)
 import groovy.transform.Field
 @Field int pass = 0
@@ -14,9 +16,9 @@ int from = src.indexOf('// Null when the pattern is blank or compiles')
 int mf = src.indexOf('private static boolean matchesFilter')
 int to = src.indexOf('\n}\n', mf) + 3
 assert from > 0 && mf > from && to > mf : 'filter helpers not found'
-String idFields = src.readLines().findAll { it =~ /^@Field static final .* (ID_SETS|MAX_ID_SETS)\b/ }.collect { it.replace('@Field ', '') }.join('\n')
-assert idFields.readLines().size() == 2 : 'ID_SETS fields not found'
-def L = new GroovyShell().parse("import java.util.concurrent.ConcurrentHashMap\nclass L {\n${idFields}\n${src.substring(from, to)}\n}\nreturn L").run()
+String idFields = src.readLines().findAll { it =~ /^@Field static final .* (ID_SETS|MAX_ID_SETS|PATTERNS|MAX_PATTERNS)\b/ }.collect { it.replace('@Field ', '') }.join('\n')
+assert idFields.readLines().size() == 4 : 'ID_SETS and PATTERNS fields not found'
+def L = new GroovyShell().parse("import java.util.concurrent.ConcurrentHashMap\nimport java.util.regex.Pattern\nclass L {\n${idFields}\n${src.substring(from, to)}\n}\nreturn L").run()
 
 void t(String name, Closure c) { try { c(); pass++; println "  ok   ${name}" } catch (Throwable e) { fail++; println "  FAIL ${name}\n         ${e.message}" } }
 
@@ -95,17 +97,65 @@ t('warn once per key per interval') {
     assert L.warnDue(m, '1:2', 3601000L, 3600000L)
 }
 
-// --- isLocalBridge
-t('a bridge with a blank hubAddress is local; one with an address is not') {
-    List bridges = [[label: 'Local Hub', dni: 'logmon-bridge-0', hubAddress: ''], [label: 'Cottage', dni: 'logmon-bridge-1', hubAddress: '192.0.2.10']]
-    assert L.isLocalBridge(bridges, 'logmon-bridge-0')
-    assert !L.isLocalBridge(bridges, 'logmon-bridge-1')
+// --- isOwnHubAddress and isLocalBridge
+String IP = '192.0.2.5'
+t('blank, loopback, localhost and the IP of the hub name this hub, with or without a port or scheme') {
+    ['', null, '  ', '127.0.0.1', '127.0.0.1:8080', 'localhost', 'LOCALHOST:80', '192.0.2.5', '192.0.2.5:8080', 'http://192.0.2.5/', ' 192.0.2.5 '].each {
+        assert L.isOwnHubAddress(it, IP) : it
+    }
+}
+t('another address, or a near miss of the own IP, is not this hub') {
+    ['192.0.2.50', '192.0.2.10', '10.0.0.5:8080', 'hub.example'].each { assert !L.isOwnHubAddress(it, IP) : it }
+    assert !L.isOwnHubAddress('192.0.2.5', null) && !L.isOwnHubAddress('192.0.2.5', '')
+}
+t('a bridge with a blank hubAddress or this hub address is local; one with another address is not') {
+    List bridges = [[label: 'Local Hub', dni: 'logmon-bridge-0', hubAddress: ''], [label: 'Cottage', dni: 'logmon-bridge-1', hubAddress: '192.0.2.10'],
+                    [label: 'Self by IP', dni: 'logmon-bridge-2', hubAddress: '192.0.2.5']]
+    assert L.isLocalBridge(bridges, 'logmon-bridge-0', IP)
+    assert !L.isLocalBridge(bridges, 'logmon-bridge-1', IP)
+    assert L.isLocalBridge(bridges, 'logmon-bridge-2', IP)
 }
 t('missing hubAddress key is local; unknown bridge and empty list are not') {
-    assert L.isLocalBridge([[label: 'L', dni: 'a']], 'a')
-    assert !L.isLocalBridge([[label: 'L', dni: 'a', hubAddress: '']], 'zzz')
-    assert !L.isLocalBridge([], 'a')
-    assert !L.isLocalBridge(null, 'a')
+    assert L.isLocalBridge([[label: 'L', dni: 'a']], 'a', IP)
+    assert !L.isLocalBridge([[label: 'L', dni: 'a', hubAddress: '']], 'zzz', IP)
+    assert !L.isLocalBridge([], 'a', IP)
+    assert !L.isLocalBridge(null, 'a', IP)
+}
+
+// --- notifyLoopLine
+t('on the local hub only the notification devices of this app are held back') {
+    assert L.notifyLoopLine(entry('x', 'error', 'dev', 23), true, ['23'], null)
+    assert !L.notifyLoopLine(entry('x', 'error', 'dev', 24), true, ['23'], null)
+    assert !L.notifyLoopLine(entry('x', 'error', 'app', 23), true, ['23'], [apps: ['23'] as Set])
+}
+t('on a remote hub, its Log Monitor and the devices it notifies through are held back') {
+    Map peer = [apps: ['233'] as Set, notifiers: ['23'] as Set]
+    assert L.notifyLoopLine(entry('x', 'error', 'dev', 23), false, ['99'], peer)
+    assert L.notifyLoopLine(entry('x', 'warn', 'app', 233), false, null, peer)
+    assert !L.notifyLoopLine(entry('x', 'error', 'dev', 24), false, null, peer)
+    assert !L.notifyLoopLine(entry('x', 'error', 'sys', 23), false, null, peer)
+    assert !L.notifyLoopLine(entry('x', 'error', 'dev', 23), false, ['23'], null)   // own ids mean nothing there
+}
+
+// --- compiled patterns and the save-time test lines
+t('a pattern is compiled once per text and searches like =~ did') {
+    L.PATTERNS.clear()
+    Map f = filt(includePattern: '(?i)offline|battery')
+    assert L.matchesFilter(entry('Battery low'), f) && !L.matchesFilter(entry('all fine'), f)
+    assert L.PATTERNS.size() == 1 && L.compiledPattern('(?i)offline|battery').is(L.PATTERNS['(?i)offline|battery'])
+}
+t('a chars wrapper is applied to the message before each pattern') {
+    List seen = []
+    Map f = filt(includePattern: 'boom', excludePattern: 'bang')
+    assert L.matchesFilter(entry('boom'), f, { String m -> seen << m; m })
+    assert seen == ['boom', 'boom']
+}
+t('test lines are 250 characters: log-like text, and the literal characters of the pattern') {
+    List<String> lines = L.patternTestLines('.*.*.*=x')
+    assert lines.size() == 2 && lines.every { it.length() == 250 }
+    assert lines[1].startsWith('=x =x ')
+    assert L.patternTestLines('.*')[1].startsWith('a a ')
+    assert L.patternTestLines('\\d+\\s')[1].startsWith('a a ')   // escapes give no literal
 }
 
 println "\n${pass} passed, ${fail} failed"

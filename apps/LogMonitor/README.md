@@ -23,7 +23,7 @@ The parent app (`Log Monitor`) does the filtering, deduplication, rate limiting,
 - Waits 60 s before connecting when the hub has been up for less than 60 s, so it doesn't connect before the hub's websocket service is ready
 - Decodes HTML entities in log text and names, including the double encoding remote hubs often send
 - The main page shows each bridge's connection status, how many log lines it has received and dropped, and its gaps: how often and how long it had no stream since the hub or the code started. Lines a hub logs during a gap are not replayed
-- Loop guards: a bridge ignores its own device's logs, the app ignores its own logs, and a log line from a notification device never triggers a notification
+- Loop guards: a bridge ignores its own device's logs, the app ignores its own logs, and a log line from a notification device never triggers a notification. A bridge counts as local when its address is blank, `127.0.0.1`, `localhost` or the hub's own IP. On a remote hub, the bridge reads which Log Monitor instances run there and which devices they notify through (when the socket opens and daily); their lines trigger no notification here, so two hubs that read each other's logs don't answer each other's failed notifications
 
 ### Filters
 - Up to **10 filters**, each configured separately
@@ -32,9 +32,9 @@ The parent app (`Log Monitor`) does the filtering, deduplication, rate limiting,
 - Levels: any of `trace`, `debug`, `info`, `warn`, `error` (default `error`)
 - Device IDs and app IDs: comma-separated lists. When either list is set, a line matches only if it comes from a listed device or a listed app; lines of other types, system logs included, are dropped
 - Exclude device IDs and exclude app IDs: comma-separated lists. A line from a listed device or app never matches, even when an include list names it too. System logs are unaffected
-- Include and exclude patterns: regular expressions searched for anywhere in the log message. A pattern that is not a valid regular expression is not saved: the previous pattern is kept and the main page shows the error
+- Include and exclude patterns: regular expressions searched for anywhere in the log message. A pattern that is not a valid regular expression is not saved, and neither is a new pattern that takes over 500 ms on a 250-character test line (repeated `.*` that can cover the same text is the usual cause): the previous pattern is kept and the main page shows the error. Matching runs on the bridge's thread, so a filter whose patterns take 100 ms or more on a line is from then on given at most 250 ms a line; a line that takes longer is skipped, and the main page shows the filter's time and the lines skipped until the filter is saved again
 - Dedupe window (0–300 s): holds back a line identical to one already sent (same type, level, name and message) within the window
-- Rate limit (1–60 per minute): caps how many lines a filter sends each minute
+- Rate limit (0–60 per minute, 0 for no limit): caps how many lines a filter sends each minute
 - A line held back by dedupe or the rate limit goes to no file or POST. For a filter that notifies with incidents it still counts: it adds to its incident's count, or opens a new incident and notifies, so a storm of one line can't hide a different one. The main page shows how many lines each filter held back
 - Each filter counts the lines it matched (shown on its edit page). Counts are kept in memory and start again at a reboot or code update; the pages say since when
 
@@ -46,8 +46,8 @@ Each filter can send to any combination of:
   - Lines count as the same when they come from the same bridge, log type, device or app ID and level, and their messages match once numbers, hex values, UUIDs and Groovy's argument values are set aside. An exception's line number still counts.
   - The main page lists the incidents that are repeating, and how many notifications failed to send.
   - An error that repeated every 2 minutes for 5½ hours sends 4 notifications this way.
-- **Notification limit**: at most 20 notifications an hour across all filters (configurable; 0 turns it off). Past it, notifications are held and each filter sends one summary of them every 15 minutes, with identical ones counted, cut to 1,000 characters.
-- **File**: appended to a File Manager file as CSV, kept under a size limit (512 KB by default) by dropping the oldest rows. A file the app cannot read is left as it is, and the rows lost are counted on the main page
+- **Notification limit**: at most 20 notifications an hour across all filters (configurable; 0 turns it off). Past it, notifications are held and each filter sends one summary of them every 15 minutes, with identical ones counted, cut to 1,000 characters. The hour's count and the held notifications are saved once a minute, so a reboot or code update keeps them.
+- **File**: appended to a File Manager file as CSV, kept under a size limit (512 KB by default) by dropping the oldest rows. A file the app cannot read is left as it is, and the rows lost are counted on the main page. File Manager has no append, so two writers of one file lose rows (the last upload wins); when a file no longer ends with what the app last wrote, the main page says something else writes it too
 - **HTTP POST**: a JSON body sent to a URL, 5-second timeout. After a failure the app pauses POSTs to that URL, doubling the pause up to 60 minutes, or longer if the server sends `Retry-After`. A 401, 403, 404 or 410 stops POSTs to the URL until a filter that uses it is saved again
 
 The app also logs each line it sends, at info level.
@@ -86,7 +86,7 @@ A key that only describes a secret (`tokenExpiry`, `authUrl`, `passwordSet: true
 | Wi-Fi SSID, Z-Wave home ID | `••••••••` |
 | `.local` host name | `••••.local` |
 
-An alias stays the same for a given name on a given install, and it is mixed with a random value created on install, so a guessed name can't be checked against it. Names come from the log lines themselves and, for the local hub, from its device and app lists, read each time the app is saved with **Done** and daily at about 4 AM. A name is replaced only where it stands as a whole word, longest name first. Names shorter than 3 characters, mode names, app labels left at their app's name, device names left at their driver's name, and generic names (`Home`, `Hubitat`, `Hub`, `Local Hub`) are not replaced. Loopback, link-local and documentation addresses and firmware versions such as `2.5.2.129` are left as they are. Device and app IDs and log timestamps are kept.
+An alias stays the same for a given name on a given install, and it is mixed with a random value created on install, so a guessed name can't be checked against it. Names come from the log lines themselves and, for the local hub, from its device and app lists, read each time the app is saved with **Done** and daily at about 4 AM. The daily read also drops the names that are no longer on the local hub and that no log line has shown for 30 days, such as a renamed device's old name. The app keeps at most 2,000 names; a name that finds the list full is still never sent as it is, but as a placeholder such as `name-3fa9c21b`, in the name and in the message. A name is replaced only where it stands as a whole word, longest name first. Names shorter than 3 characters, mode names, app labels left at their app's name, device names left at their driver's name, and generic names (`Home`, `Hubitat`, `Hub`, `Local Hub`) are not replaced. Loopback, link-local and documentation addresses and firmware versions such as `2.5.2.129` are left as they are. Device and app IDs and log timestamps are kept.
 
 Filters match on the original line: include and exclude patterns, ID lists, the dedupe window and incidents see the line before masking. The text an incident keeps for its last notice is the masked one.
 
@@ -170,7 +170,7 @@ The bridge device has **Connect**, **Disconnect** and **Reconnect** commands. It
 | Include pattern | _(blank)_ | Regular expression; only matching lines are sent |
 | Exclude pattern | _(blank)_ | Regular expression; matching lines are dropped |
 | Dedupe window | 5 s | 0 turns deduplication off |
-| Max events per minute | 30 | Per filter |
+| Max events per minute | 30 | Per filter; 0 means no limit |
 | Send to notification device(s) | off | Pick one or more notification devices |
 | First reminder after | 60 min | For a repeating line; doubles after each reminder, up to 24 h. 0 sends every repeat |
 | Incident ends after | 30 min | Without a repeat; then the last notice is sent |
@@ -243,7 +243,7 @@ timestamp,bridge,type,level,"name","msg"
 
 ## Performance
 
-Each bridge reads every log line of its hub and keeps only those whose type and level some filter watches; the rest are discarded on arrival. The kept lines wait in a queue of at most 2000, and once a second the bridge passes up to 200 of them to the app, which checks each against every filter. A line that arrives while the queue is full is dropped and counted; if the queue stays full for 30 s, the bridge logs a warning with the count and reconnects. Lines from different bridges are checked at the same time; the outputs of matching lines (notifications, file rows, POSTs) run one line at a time, and rows for the same file are written together, so a burst of matches costs one file rewrite instead of one per row. Watching `debug` or `trace` levels, or a remote hub that logs heavily, adds the most load. Masking runs only on lines a filter sends, after the rate limit; a held-back line is masked only when it sends a notice or becomes its incident's text. With *Hide private details*, the app keeps the names it has seen (up to 2000) in its state.
+Each bridge reads every log line of its hub and keeps only those whose type and level some filter watches; the rest are discarded on arrival. The kept lines wait in a queue of at most 2000, and once a second the bridge passes up to 200 of them to the app, which checks each against every filter. A line that arrives while the queue is full is dropped and counted; if the queue stays full for 30 s, the bridge logs a warning with the count and reconnects. Lines from different bridges are checked at the same time; the outputs of matching lines (notifications, file rows, POSTs) run one line at a time, and rows for the same file are written together, so a burst of matches costs one file rewrite instead of one per row. Watching `debug` or `trace` levels, or a remote hub that logs heavily, adds the most load. Masking runs only on lines a filter sends, after the rate limit; a held-back line is masked only when it sends a notice or becomes its incident's text. With *Hide private details*, the app keeps the names it knows (up to 2000) in its state, saved at most once a minute.
 
 ## File Structure
 
@@ -253,7 +253,8 @@ LogMonitor/
   LogMonitorBridge.groovy   # Child bridge driver (websocket connection)
   tests/test-masking.groovy # Offline tests for the masking
   tests/test-filters.groovy # Offline tests for pattern matching and the loop-guard decisions
-  tests/test-bridge-queue.groovy # Offline tests for the bridge's queue helpers
+  tests/test-bridge-queue.groovy # Offline tests for the bridge's queue helpers and the remote hub's Log Monitor instances
+  tests/test-aliases.groovy # Offline tests for the name alias list, its cap and its daily cleanup
 ```
 
 ## License

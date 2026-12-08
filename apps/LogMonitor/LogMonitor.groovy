@@ -34,9 +34,8 @@ import java.util.regex.Pattern
 // costs ~350 ms on a C-8 Pro, ~830 ms on a C-7. Keyed by app id + the stored ciphertext.
 @Field static final ConcurrentHashMap<String, String> URL_CACHE = new ConcurrentHashMap<>()
 // Registered names, longest first, for aliasNames(). Keyed by app id; rebuilt when the
-// number of names in state.nameAliases changes.
+// number of names in state.nameAliases changes, and dropped when names are removed.
 @Field static final ConcurrentHashMap<String, List<String>> NAME_ORDER = new ConcurrentHashMap<>()
-@Field static final int MAX_NAMES = 2000
 
 // Bridges call processLogEntry concurrently, and the app is not singleThreaded: every bridge would
 // wait behind the slowest log line. Matching, dedupe and rate limits are safe to run concurrently;
@@ -61,6 +60,20 @@ import java.util.regex.Pattern
 // Parsed filter id lists, keyed by their text; old texts stay until a code update, so the size is capped.
 @Field static final ConcurrentHashMap<String, Set<String>> ID_SETS = new ConcurrentHashMap<>()
 @Field static final int MAX_ID_SETS = 100
+// Compiled include and exclude patterns, keyed by their text; capped the same way.
+@Field static final ConcurrentHashMap<String, Pattern> PATTERNS = new ConcurrentHashMap<>()
+@Field static final int MAX_PATTERNS = 100
+// Filters whose patterns took SLOW_MATCH_MS or more on one line, keyed "appId:filterId":
+// [patterns:, ms:, at:, timeouts:]. Such a filter is then matched with a time limit per line.
+// In memory: after a reboot or code update the first slow line finds it again.
+@Field static final ConcurrentHashMap<String, Map> SLOW_PATTERNS = new ConcurrentHashMap<>()
+@Field static final long SLOW_MATCH_MS = 100L
+@Field static final long MATCH_LIMIT_MS = 250L
+@Field static final long SAVE_TEST_MS = 500L
+@Field static final String REGEX_TIMEOUT = "regex time limit"
+// Log Monitor instances on the hubs remote bridges read, and the devices they notify through, by
+// app id: bridge DNI -> [apps: Set, notifiers: Set]. Loaded from atomicState.bridgePeers.
+@Field static final ConcurrentHashMap<String, Map> PEERS = new ConcurrentHashMap<>()
 
 definition(
     name: "Log Monitor",
@@ -249,6 +262,9 @@ Map deleteBridgePage(Map params) {
         }
         bridges.remove(idx)
         state.bridges = bridges
+        Map peers = new LinkedHashMap((atomicState.bridgePeers ?: [:]) as Map)
+        if (peers.remove(br.dni) != null) atomicState.bridgePeers = peers
+        PEERS.remove(app.id.toString())
     }
 
     state.remove("editingBridgeIndex")
@@ -329,7 +345,8 @@ Map filterPage(Map params) {
             input name: "fDedupeWindow", type: "number",
                 title: "Dedupe window (seconds)", defaultValue: 5, range: "0..300"
             input name: "fMaxPerMinute", type: "number",
-                title: "Max events per minute", defaultValue: 30, range: "1..60"
+                title: "Max events per minute (0 = no limit)", defaultValue: 30, range: "0..60",
+                description: "With no limit, a storm reaches the file and POST outputs in full"
         }
         section("Output: Notification") {
             input name: "fOutputNotify", type: "bool",
@@ -545,6 +562,7 @@ private void clearFilterRuntime(Map filter) {
     RECENT_EVENTS.remove(key)
     EVENTS_THIS_MINUTE.remove(key)
     LIMITED.remove(key)
+    SLOW_PATTERNS.remove(key)
     (RUNTIME.get(app.id.toString())?.counts as Map)?.remove(filter.id?.toString())
 }
 
@@ -581,8 +599,9 @@ void uninstalled() {
     }
     URL_CACHE.keySet().removeIf { it.startsWith("${app.id}:") }
     NAME_ORDER.keySet().removeIf { it.startsWith("${app.id}:") }
+    SLOW_PATTERNS.keySet().removeIf { it.startsWith("${app.id}:") }
     String k = app.id.toString()
-    [WORK, DRAINING, RUNTIME, VERSION_CHECKED].each { Map m -> m.remove(k) }
+    [WORK, DRAINING, RUNTIME, VERSION_CHECKED, PEERS].each { Map m -> m.remove(k) }
 }
 
 // ============================================================================
@@ -696,9 +715,12 @@ private void savePendingFilter() {
     // A pattern that does not compile would end the filter loop for every entry. Keep the old one.
     List<String> patternErrors = []
     ["includePattern": "Include", "excludePattern": "Exclude"].each { String key, String what ->
+        String old = (idx >= 0 && idx < filters.size()) ? (filters[idx][key] ?: "") : ""
         String err = patternError(filter[key] as String)
+        // Only a changed pattern is timed: one saved before this check keeps working as it did.
+        if (!err && filter[key] != old) err = slowPatternError(filter[key] as String)
         if (err) {
-            filter[key] = (idx >= 0 && idx < filters.size()) ? (filters[idx][key] ?: "") : ""
+            filter[key] = old
             patternErrors << "${what} pattern not saved (${err}); the previous pattern was kept".toString()
         }
     }
@@ -718,6 +740,8 @@ private void savePendingFilter() {
         filter.id = nextFilterId(filters)
         filters.add(filter)
     }
+    // Saving the filter gives its patterns a fresh start without the time limit.
+    SLOW_PATTERNS.remove(filterKey(filter))
 
     state.filters = filters
     pushWanted()
@@ -802,6 +826,32 @@ private void pushWanted() {
     }
 }
 
+// Called by a bridge (not a command) with the Log Monitor instances on the hub it reads and the devices
+// they notify through: [apps: ids, notifiers: ids], both empty for the local hub. See notifyLoopLine.
+void setBridgePeers(String bridgeDni, Map peers) {
+    Map v = [apps: ((peers?.apps ?: []) as List).collect { it.toString() }.sort(),
+             notifiers: ((peers?.notifiers ?: []) as List).collect { it.toString() }.sort()]
+    Map all = new LinkedHashMap((atomicState.bridgePeers ?: [:]) as Map)
+    if (all[bridgeDni] == v) return
+    all[bridgeDni] = v
+    atomicState.bridgePeers = all
+    PEERS.remove(app.id.toString())
+    logDebug "Bridge ${bridgeLabelForDni(bridgeDni)}: ${v.apps.size()} Log Monitor and ${v.notifiers.size()} notification device ids on its hub"
+}
+
+private Map peersFor(String bridgeDni) {
+    String k = app.id.toString()
+    Map m = PEERS.get(k)
+    if (m == null) {
+        m = [:]
+        ((atomicState.bridgePeers ?: [:]) as Map).each { dni, Map v ->
+            m[dni as String] = [apps: ((v.apps ?: []) as List) as Set, notifiers: ((v.notifiers ?: []) as List) as Set]
+        }
+        PEERS.put(k, m)
+    }
+    return m[bridgeDni] as Map
+}
+
 void processLogEntry(String bridgeDni, Map logEntry) {
     if (state.version != CODE_VERSION && VERSION_CHECKED.put(app.id.toString(), CODE_VERSION) != CODE_VERSION) {
         migrateFilters()   // before the re-init, so this and the next lines see migrated filters
@@ -809,7 +859,7 @@ void processLogEntry(String bridgeDni, Map logEntry) {
     }
     // Self-monitoring guard: skip own app logs. Ids repeat across hubs, so only a local bridge's entry is ours.
     if (logEntry.type == "app" && logEntry.id?.toString() == app.id.toString() &&
-        isLocalBridge((state.bridges ?: []) as List<Map>, bridgeDni)) return
+        isLocalBridge((state.bridges ?: []) as List<Map>, bridgeDni, location.hub.localIP as String)) return
 
     List<Map> filters = state.filters
     if (!filters) return
@@ -821,14 +871,31 @@ void processLogEntry(String bridgeDni, Map logEntry) {
         String filterBridge = filter.bridgeDni as String
         if (filterBridge && filterBridge != bridgeDni) continue
         boolean matched
+        String key = filterKey(filter)
+        Map slow = SLOW_PATTERNS.get(key)
+        if (slow != null && slow.patterns != patternsOf(filter)) { SLOW_PATTERNS.remove(key); slow = null }
+        long started = now()
         try {
-            matched = matchesFilter(logEntry, filter)
+            matched = matchesFilter(logEntry, filter, slow != null ? { String m -> timedChars(m, now() + MATCH_LIMIT_MS) } : null)
         } catch (java.util.regex.PatternSyntaxException e) {
             // Saved before patterns were checked on save. Skip this filter, not the rest of the loop.
             if (warnDue(PATTERN_WARNED, "${app.id}:${filter.id}".toString(), now(), PATTERN_WARN_INTERVAL_MS)) {
                 logWarn "${filter.label}: include or exclude pattern is not a valid regex (${e.description}); the filter is skipped until it is edited"
             }
             continue
+        } catch (IllegalStateException e) {
+            if (e.message != REGEX_TIMEOUT) throw e
+            slow.timeouts = ((slow.timeouts ?: 0L) as long) + 1
+            if (warnDue(PATTERN_WARNED, "${app.id}:${filter.id}:limit".toString(), now(), PATTERN_WARN_INTERVAL_MS)) {
+                logWarn "${filter.label}: a line took its patterns over ${MATCH_LIMIT_MS} ms and was skipped; simplify the pattern"
+            }
+            continue
+        }
+        long took = now() - started
+        if (slow == null && took >= SLOW_MATCH_MS && (filter.includePattern || filter.excludePattern)) {
+            // Matching runs on the bridge's thread: a slow pattern holds up every line behind it.
+            SLOW_PATTERNS.put(key, [patterns: patternsOf(filter), ms: took, at: now(), timeouts: 0L])
+            logWarn "${filter.label}: its patterns took ${took} ms on one line; from now on each line gets at most ${MATCH_LIMIT_MS} ms"
         }
         if (!matched) continue
         // A line held back by dedupe or the limit still counts in its incident, so a storm of one
@@ -843,6 +910,36 @@ void processLogEntry(String bridgeDni, Map logEntry) {
     if (!filterIds) return
     queueWork([kind: "match", entry: logEntry, bridgeDni: bridgeDni, filterIds: filterIds, limitedIds: limitedIds, at: now()])
     drain()
+}
+
+// The text, read through a wrapper that throws IllegalStateException(REGEX_TIMEOUT) once the deadline
+// has passed: a regex that backtracks heavily reads the text over and over, so it stops in time. About
+// 20 times slower than searching the String, so only filters found slow use it. The closures take a
+// parameter: a closure without one in an "as" cast fails the code save.
+private CharSequence timedChars(String s, long deadline) {
+    int[] reads = new int[1]
+    return [length: { x -> s.length() },
+            charAt: { int i ->
+                if ((++reads[0] & 1023) == 0 && now() > deadline) throw new IllegalStateException(REGEX_TIMEOUT)
+                s.charAt(i)
+            },
+            subSequence: { int a, int b -> s.subSequence(a, b) },
+            toString: { x -> s }] as CharSequence
+}
+
+// Null when the pattern finishes the test lines in time, else the reason it can't be saved.
+private String slowPatternError(String text) {
+    if (!text) return null
+    Pattern p = compiledPattern(text)
+    for (String line : patternTestLines(text)) {
+        try {
+            p.matcher(timedChars(line, now() + SAVE_TEST_MS)).find()
+        } catch (IllegalStateException e) {
+            if (e.message != REGEX_TIMEOUT) throw e
+            return "it took over ${SAVE_TEST_MS} ms on a ${line.length()}-character test line; repeated .* or .*? that can cover the same text are the usual cause".toString()
+        }
+    }
+    return null
 }
 
 // ============================================================================
@@ -876,13 +973,33 @@ private Map runtime() {
     if (rt != null) return rt
     if (!state.aliasSalt) atomicState.aliasSalt = UUID.randomUUID().toString()
     // Match counts live in memory only, so they start again at a reboot or code update; since says when.
-    rt = [counts: new ConcurrentHashMap<String, Long>(), since: now(), aliases: new LinkedHashMap<String, String>((state.nameAliases ?: [:]) as Map),
+    Map hold = (atomicState.notifyHold ?: [:]) as Map
+    Map<String, String> aliases = new LinkedHashMap<String, String>((state.nameAliases ?: [:]) as Map)
+    Map<String, Integer> seen = new HashMap<String, Integer>()
+    ((state.nameSeen ?: [:]) as Map).each { n, d -> seen.put(n as String, d as Integer) }
+    // Aliases saved by earlier versions have no day; they count as seen today, so the first cleanup keeps them.
+    if (state.nameSeen == null) aliases.keySet().each { String n -> seen.put(n, epochDay(now())) }
+    rt = [counts: new ConcurrentHashMap<String, Long>(), since: now(), aliases: aliases, seen: seen, seed: [:], aliasSavedAt: 0L,
           backoff: new HashMap<String, Map>((state.httpBackoff ?: [:]) as Map), salt: atomicState.aliasSalt as String,
-          incidents: loadIncidents(), sent: [], held: [:], digestAt: 0L,
+          incidents: loadIncidents(), sent: ((hold.sent ?: []) as List).collect { it as Long },
+          held: loadHeld((hold.held ?: [:]) as Map), digestAt: (hold.digestAt ?: 0L) as long,
           notifyErrors: new ConcurrentHashMap<String, Long>(), fileErrors: new ConcurrentHashMap<String, Map>()]
     RUNTIME.put(k, rt)
     return rt
 }
+
+// Held notifications as saved: filter id -> [counts: [text: n], dropped:], copied so the drain thread owns them.
+private static Map loadHeld(Map saved) {
+    Map m = [:]
+    saved.each { id, Map h ->
+        Map<String, Integer> counts = new LinkedHashMap<>()
+        ((h.counts ?: [:]) as Map).each { t, n -> counts.put(t as String, n as Integer) }
+        m[id as String] = [counts: counts, dropped: (h.dropped ?: 0) as int]
+    }
+    return m
+}
+
+static int epochDay(long ms) { return (int) (ms.intdiv(86400000L)) }
 
 // Saved incidents, copied so the drain thread owns its maps.
 private Map<String, Map> loadIncidents() {
@@ -895,12 +1012,17 @@ private String filterLosses(Map filter) {
     Map rt = RUNTIME.get(app.id.toString())
     long limited = (LIMITED.get(filterKey(filter)) ?: 0L) as long
     long failed = ((rt?.notifyErrors as Map)?.get(filter.id?.toString()) ?: 0L) as long
-    return filterLossNote(limited, failed, limitedLineCounts(filter))
+    Map slow = SLOW_PATTERNS.get(filterKey(filter))
+    if (slow != null && slow.patterns != patternsOf(filter)) slow = null
+    return [filterLossNote(limited, failed, limitedLineCounts(filter)), slowPatternNote(slow)].findAll { it }.join("\n")
 }
 
 private List<String> fileLossText() {
-    Map errors = RUNTIME.get(app.id.toString())?.fileErrors as Map
-    return errors ? fileLossLines(errors, now(), location.timeZone) : []
+    Map rt = RUNTIME.get(app.id.toString())
+    Map errors = rt?.fileErrors as Map
+    Map shared = rt?.fileShared as Map
+    return (errors ? fileLossLines(errors, now(), location.timeZone) : []) +
+        (shared ? fileSharedLines(shared, now(), location.timeZone) : [])
 }
 
 private String countsSince() {
@@ -944,13 +1066,24 @@ private void drainPass(ConcurrentLinkedQueue<Map> q) {
                         Map filter = filters.find { it.id?.toString() == id?.toString() }
                         if (filter) executeOutputs(item, filter, views, rt, rows, id?.toString() in limited)
                     }
-                    if (views.learned) dirty << "aliases"
+                    if (views.learned) rt.aliasDirty = true
                     break
                 case "names":
                     if (registerNames(rt, item.names as List, (item.skip ?: []) as List)) dirty << "aliases"
+                    if (item.seed != null && seedPart(rt.seed as Map, item.seed.toString(), item.part as String, item.names as List)) {
+                        int dropped = pruneNames(rt.aliases as Map, rt.seen as Map, (rt.seed as Map).names as Set, epochDay(now()))
+                        (rt.seed as Map).clear()
+                        if (dropped) {
+                            NAME_ORDER.keySet().removeIf { it.startsWith("${app.id}:") }
+                            dirty << "aliases"
+                            logDebug "Name aliases: ${dropped} names no longer on the hub or in the logs dropped"
+                        }
+                    }
                     break
                 case "clearAliases":
                     (rt.aliases as Map).clear()
+                    (rt.seen as Map).clear()
+                    NAME_ORDER.keySet().removeIf { it.startsWith("${app.id}:") }
                     dirty << "aliases"
                     break
                 case "post":
@@ -960,6 +1093,7 @@ private void drainPass(ConcurrentLinkedQueue<Map> q) {
                 case "tick":
                     incidentTick(rt, filters)
                     if (rt.incTouched) dirty << "incidents"
+                    if (rt.notifyChanged) dirty << "notify"
                     break
                 case "prune":
                     Set keep = (item.keep ?: []) as Set
@@ -973,11 +1107,33 @@ private void drainPass(ConcurrentLinkedQueue<Map> q) {
     rows.each { String file, StringBuilder sb -> appendToFile(rt, file, sb.toString()) }
     // atomicState, written while this thread holds the drain: a state write would be saved when this
     // execution ends, and two executions can end in the other order, leaving the older snapshot.
-    if ("aliases" in dirty) {
-        if (rt.aliases) atomicState.nameAliases = new LinkedHashMap(rt.aliases as Map)
-        else atomicState.remove("nameAliases")
+    // Names learned from log lines are saved at most once a minute: each save writes the app's whole
+    // state. One lost to a reboot comes back with the same alias, made from the salt, unless two names
+    // compete for one alias.
+    if (rt.namesFull && warnDue(LOSS_WARNED, "${app.id}:names".toString(), now(), 86400000L)) {
+        logWarn "The name alias list is full (${MAX_NAMES} names); new names get a placeholder made from a hash until the daily cleanup frees room"
+    }
+    rt.namesFull = false
+    if ("aliases" in dirty || (rt.aliasDirty && now() - (rt.aliasSavedAt as long) >= 60000L)) {
+        if (rt.aliases) {
+            atomicState.nameAliases = new LinkedHashMap(rt.aliases as Map)
+            atomicState.nameSeen = new HashMap(rt.seen as Map)
+        } else {
+            atomicState.remove("nameAliases")
+            atomicState.nameSeen = [:]
+        }
+        rt.aliasDirty = false
+        rt.aliasSavedAt = now()
     }
     if ("backoff" in dirty) atomicState.httpBackoff = new HashMap(rt.backoff as Map)
+    if ("notify" in dirty) {
+        // Saved once a minute at most (the tick), so a reboot or code update keeps the hour's budget and
+        // the summaries not yet sent.
+        Map held = [:]
+        (rt.held as Map).each { id, Map h -> held[id] = [counts: new LinkedHashMap(h.counts as Map), dropped: h.dropped] }
+        atomicState.notifyHold = [sent: new ArrayList(rt.sent as List), held: held, digestAt: rt.digestAt]
+        rt.notifyChanged = false
+    }
     if (rt.incChanged) dirty << "incidents"
     if ("incidents" in dirty) {
         atomicState.incidents = new LinkedHashMap(rt.incidents as Map)
@@ -1001,11 +1157,34 @@ static String patternError(String pattern) {
     }
 }
 
-// True when the bridge reads the hub this app runs on (blank hubAddress). Log ids are per hub, so
-// the loop guards on app and device ids apply only to such a bridge. An unknown bridge is not local.
-static boolean isLocalBridge(List<Map> bridges, String dni) {
+// True when a bridge address names the hub this code runs on: blank, loopback, localhost or the
+// hub's own IP, with any port. The bridge driver has the same function.
+static boolean isOwnHubAddress(String address, String hubIp) {
+    String a = (address ?: "").trim().toLowerCase().replaceFirst(/^[a-z]+:\/\//, "")
+    int slash = a.indexOf('/')
+    if (slash >= 0) a = a.substring(0, slash)
+    String host = a.replaceFirst(/:\d+$/, "")
+    return !host || host == "127.0.0.1" || host == "localhost" || (hubIp && host == hubIp.trim().toLowerCase())
+}
+
+// True when the bridge reads the hub this app runs on. Log ids are per hub, so the loop guards on
+// app and device ids apply only to such a bridge. An unknown bridge is not local.
+static boolean isLocalBridge(List<Map> bridges, String dni, String hubIp) {
     Map br = bridges?.find { Map b -> b.dni == dni }
-    return br != null && !br.hubAddress
+    return br != null && isOwnHubAddress(br.hubAddress as String, hubIp)
+}
+
+// True when a line must not notify: it comes from one of this app's notification devices on the local
+// hub, or, on a remote hub, from a Log Monitor there or a device it notifies through. Each failed
+// notification logs an error, so without this two hubs that read each other's logs would answer each
+// other's failures with notifications that fail in turn. peer: [apps:, notifiers:] or null.
+static boolean notifyLoopLine(Map entry, boolean local, Collection ownNotifiers, Map peer) {
+    String id = entry.id?.toString()
+    if (local) return entry.type == "dev" && ownNotifiers?.contains(id)
+    if (peer == null) return false
+    if (entry.type == "dev") return (peer.notifiers as Collection)?.contains(id)
+    if (entry.type == "app") return (peer.apps as Collection)?.contains(id)
+    return false
 }
 
 // True when key has not been warned about within intervalMs; records the warn.
@@ -1027,7 +1206,36 @@ static Set<String> idSet(String text) {
     return ids
 }
 
-private static boolean matchesFilter(Map logEntry, Map filter) {
+// The filter's per-minute limit: 0 is no limit; a filter saved without one gets 30.
+static int perMinuteLimit(Map filter) {
+    return filter.maxPerMinute != null ? filter.maxPerMinute as int : 30
+}
+
+// A pattern compiled once per distinct text; old texts stay until a code update, so the size is capped.
+static Pattern compiledPattern(String text) {
+    Pattern hit = PATTERNS.get(text)
+    if (hit != null) return hit
+    Pattern p = Pattern.compile(text)
+    if (PATTERNS.size() < MAX_PATTERNS) PATTERNS.put(text, p)
+    return p
+}
+
+// The include and exclude patterns together, which key a filter's slow-match record.
+static String patternsOf(Map filter) {
+    return "${filter.includePattern ?: ''}\u0000${filter.excludePattern ?: ''}".toString()
+}
+
+// Lines that a pattern which backtracks heavily takes long on: log-like text, and the pattern's own
+// literal characters repeated, each 250 characters. Used when a pattern is saved.
+static List<String> patternTestLines(String pattern) {
+    String filler = "Kitchen Motion: temperature 21.5, battery 87%, status=online (lqi 200; rssi -60) [cluster 0x0402] "
+    String lits = (pattern ?: "").replaceAll(/\\./, "").replaceAll(/[\[\](){}*+?|^$.]/, "")
+    if (!lits.trim()) lits = "a"
+    return [filler, lits + " "].collect { String unit -> (unit * (250.intdiv(unit.length()) + 1)).substring(0, 250) }
+}
+
+// chars, when given, wraps the message before each pattern searches it (a time limit); null searches it as is.
+private static boolean matchesFilter(Map logEntry, Map filter, Closure<CharSequence> chars = null) {
     String type = logEntry.type as String
     if (type == "dev" && !(filter.monitorDev as boolean)) return false
     if (type == "app" && !(filter.monitorApp as boolean)) return false
@@ -1049,17 +1257,11 @@ private static boolean matchesFilter(Map logEntry, Map filter) {
     }
 
     String includePattern = filter.includePattern as String
-    if (includePattern) {
-        String msg = logEntry.msg as String ?: ""
-        if (!(msg =~ includePattern)) return false
-    }
-
     String excludePattern = filter.excludePattern as String
-    if (excludePattern) {
-        String msg = logEntry.msg as String ?: ""
-        if (msg =~ excludePattern) return false
-    }
-
+    if (!includePattern && !excludePattern) return true
+    String msg = logEntry.msg as String ?: ""
+    if (includePattern && !compiledPattern(includePattern).matcher(chars ? chars(msg) : msg).find()) return false
+    if (excludePattern && compiledPattern(excludePattern).matcher(chars ? chars(msg) : msg).find()) return false
     return true
 }
 
@@ -1095,7 +1297,8 @@ private boolean isDuplicate(Map logEntry, Map filter) {
 }
 
 private boolean isRateLimited(Map filter) {
-    int limit = (filter.maxPerMinute as int) ?: 30
+    int limit = perMinuteLimit(filter)
+    if (limit == 0) return false
     int thisMinute = EVENTS_THIS_MINUTE.computeIfAbsent(filterKey(filter),
         { String k -> new AtomicInteger() } as java.util.function.Function).incrementAndGet()
 
@@ -1126,7 +1329,6 @@ private boolean isRateLimited(Map filter) {
 @Field static final int INCIDENT_TEXT_MAX = 900  // the last notice carries it; with its prefix it stays under SUMMARY_MAX
 @Field static final int SUMMARY_MAX = 1000      // Pushover's message limit is 1024
 @Field static final long DIGEST_INTERVAL_MS = 900000L
-@Field static final int MAX_HELD = 50
 
 // Groovy's MissingMethodException lists the argument values, which change with the data.
 @Field static final Pattern FP_ARG_VALUES = ~/(argument types: \(.*?\)) values: .*$/
@@ -1245,12 +1447,25 @@ static boolean budgetFull(List<Long> sent, long nowMs, int perHour) {
     return perHour > 0 && sent.size() >= perHour
 }
 
-// One summary of held notifications, identical ones counted, cut to SUMMARY_MAX.
-static String digestText(String label, List<String> held, int dropped, int perHour) {
-    int total = held.size() + dropped
-    Map<String, Integer> counts = new LinkedHashMap<>()
+// Holds one notification for the filter's next summary: h is [counts: [text: n], dropped:]. Identical
+// texts (the filter's label left off) are counted; a new text is kept only while the texts kept fit in a
+// summary, which keeps what is saved small. Past that it is only counted, in dropped.
+static void holdText(Map h, String label, String text) {
     String prefix = "${label}: "
-    held.each { String h -> String k = h.startsWith(prefix) ? h.substring(prefix.length()) : h; counts[k] = (counts[k] ?: 0) + 1 }
+    String k = text.startsWith(prefix) ? text.substring(prefix.length()) : text
+    Map<String, Integer> counts = h.counts as Map<String, Integer>
+    if (counts.containsKey(k)) {
+        counts[k] = (counts[k] as int) + 1
+    } else if (((counts.keySet().sum { String s -> s.length() } ?: 0) as int) + k.length() <= SUMMARY_MAX) {
+        counts[k] = 1
+    } else {
+        h.dropped = ((h.dropped ?: 0) as int) + 1
+    }
+}
+
+// One summary of held notifications, identical ones counted, cut to SUMMARY_MAX.
+static String digestText(String label, Map<String, Integer> counts, int dropped, int perHour) {
+    int total = ((counts.values().sum() ?: 0) as int) + dropped
     String body = counts.collect { String k, Integer n -> n > 1 ? "${n}× ${k}" : k }.join(" | ")
     String head = "${label}: ${total} notification${total == 1 ? '' : 's'} held back (over ${perHour} an hour): "
     return clip(head + body, SUMMARY_MAX)
@@ -1276,6 +1491,7 @@ static List<String> incidentLines(Map incidents, List<Map> filters, long nowMs, 
 // Everything from here to "End of losses" is static, so tests/test-losses.groovy runs it off the hub.
 
 @Field static final int DEFAULT_LOG_FILE_KB = 512
+@Field static final int FILE_TAIL_CHARS = 64
 
 // One CSV field: quoted, quotes doubled, line breaks as spaces, so every row is one line and
 // cutting the file at a line start never splits a row.
@@ -1297,6 +1513,30 @@ static String filterLossNote(long limited, long notifyErrors, boolean counted) {
     if (limited > 0) parts << "${limited} held back by dedupe or the rate limit${counted ? ' (counted in incidents)' : ''}".toString()
     if (notifyErrors > 0) parts << "${notifyErrors} notification${notifyErrors == 1 ? '' : 's'} failed".toString()
     return parts ? "<b>${parts.join(', ')}</b>".toString() : ""
+}
+
+// A filter whose patterns were slow on a line: [ms:, timeouts:]. Null gives nothing.
+static String slowPatternNote(Map slow) {
+    if (slow == null) return ""
+    long skipped = (slow.timeouts ?: 0L) as long
+    String s = "patterns took ${slow.ms} ms on one line, so each line now gets at most ${MATCH_LIMIT_MS} ms".toString()
+    if (skipped > 0) s += "; ${skipped} line${skipped == 1 ? '' : 's'} took longer and ${skipped == 1 ? 'was' : 'were'} skipped".toString()
+    return "<b>${s}</b> (saving the filter lifts the limit)".toString()
+}
+
+// A log file something else also writes: [file: [count:, at:, kind:]], kind "appended" or "replaced".
+static List<String> fileSharedLines(Map shared, long nowMs, TimeZone tz) {
+    return shared.collect { k, Map e ->
+        String what = e.kind == "replaced" ? "rows this app wrote were gone" : "rows were added after this app's"
+        "<b>${k}: written by something else too</b> (${e.count}×, last ${clock(e.at as long, nowMs, tz)}: ${what}). File Manager has no append, so when two writers share a file the last upload wins and rows are lost; give this filter a file of its own".toString()
+    }
+}
+
+// Whether something else wrote the file since this app last did, from the end of what it wrote:
+// null (it did not, or nothing to compare), "appended" (rows follow ours) or "replaced" (ours are gone).
+static String otherWriter(String existing, String lastTail) {
+    if (!lastTail || existing.endsWith(lastTail)) return null
+    return existing.contains(lastTail) ? "appended" : "replaced"
 }
 
 // One line per log file that lost rows: [file: [count:, at:, reason:]].
@@ -1336,13 +1576,23 @@ private Map entryView(Map logEntry, String bridgeDni, boolean hidePrivate, Map v
     String msg = maskSecrets(logEntry.msg as String ?: "")
     if (hidePrivate) {
         Map<String, String> aliases = rt.aliases as Map<String, String>
+        Map<String, Integer> seen = rt.seen as Map<String, Integer>
+        int today = epochDay(now())
         boolean learn = logEntry.type == "dev" || logEntry.type == "app"
-        if (learn && name && registerNames(rt, [name])) views.learned = true
-        if (registerNames(rt, [bridge])) views.learned = true
+        List<String> learned = learn && name ? [name, bridge] : [bridge]
+        if (registerNames(rt, learned)) views.learned = true
+        learned.each { String n -> if (markSeen(seen, n, today)) views.learned = true }
+        Map<String, String> extra = [:]   // placeholders for names the full list had no room for
+        bridge = shownName(aliases, bridge, rt.salt as String, extra)
+        if (learn) name = shownName(aliases, name, rt.salt as String, extra)
         List<String> order = nameOrder(aliases)
-        bridge = aliases[bridge] ?: bridge
-        if (learn) name = aliases[name] ?: name
-        msg = maskIdentifiers(aliasNames(msg, order, aliases))
+        Map<String, String> all = aliases
+        if (extra) {
+            all = new HashMap<String, String>(aliases)
+            all.putAll(extra)
+            order = orderNames(all)
+        }
+        msg = maskIdentifiers(aliasNames(msg, order, all))
     }
     Map v = [bridge: bridge, name: name, msg: msg]
     views[key] = v
@@ -1413,10 +1663,8 @@ private void executeOutputs(Map item, Map filter, Map views, Map rt, Map<String,
 // itself into a storm. The log/HTTP outputs don't loop, so they still run for such entries.
 private void notifyLine(Map item, Map filter, Map logEntry, String bridgeDni, Closure<String> format, Map rt) {
     if (!filter.outputNotify || !filter.notifySettingsKey) return
-    boolean fromNotifier = logEntry.type == "dev" &&
-        currentNotifyDeviceIds().contains(logEntry.id?.toString()) &&
-        isLocalBridge((state.bridges ?: []) as List<Map>, bridgeDni)
-    if (fromNotifier) return
+    boolean local = isLocalBridge((state.bridges ?: []) as List<Map>, bridgeDni, location.hub.localIP as String)
+    if (notifyLoopLine(logEntry, local, local ? currentNotifyDeviceIds() : null, local ? null : peersFor(bridgeDni))) return
     long at = item.at as long
     String key = "${filter.id}|${fingerprint(bridgeDni, logEntry)}".toString()
     Map step = incidentStep(rt.incidents as Map, key, filter.id, at, remindMinutes(filter) * 60000L, format)
@@ -1441,12 +1689,12 @@ private void sendNotice(Map rt, Map filter, String text, boolean summary = false
     long t = now()
     int budget = settings.notifyBudget != null ? settings.notifyBudget as int : DEFAULT_NOTIFY_BUDGET
     List<Long> sent = rt.sent as List<Long>
+    rt.notifyChanged = true
     if (!summary && budgetFull(sent, t, budget)) {
         Map held = rt.held as Map
         if (held.isEmpty()) rt.digestAt = t + DIGEST_INTERVAL_MS
-        Map h = (held[filter.id.toString()] ?: [texts: [], dropped: 0]) as Map
-        if ((h.texts as List).size() < MAX_HELD) (h.texts as List) << text
-        else h.dropped = (h.dropped as int) + 1
+        Map h = (held[filter.id.toString()] ?: [counts: new LinkedHashMap<String, Integer>(), dropped: 0]) as Map
+        holdText(h, filter.label as String, text)
         held[filter.id.toString()] = h
         logDebug "${filter.label}: notification held, ${budget} already sent this hour"
         return
@@ -1485,10 +1733,15 @@ private void incidentTick(Map rt, List<Map> filters) {
         int budget = settings.notifyBudget != null ? settings.notifyBudget as int : DEFAULT_NOTIFY_BUDGET
         held.each { String id, Map h ->
             Map f = byId[id]
-            if (f) sendNotice(rt, f, digestText(f.label as String, h.texts as List<String>, h.dropped as int, budget), true)
+            if (f) sendNotice(rt, f, digestText(f.label as String, h.counts as Map<String, Integer>, h.dropped as int, budget), true)
         }
         held.clear()
+        rt.notifyChanged = true
     }
+    List<Long> sent = rt.sent as List<Long>
+    int before = sent.size()
+    budgetFull(sent, t, 0)   // drops send times older than an hour
+    if (sent.size() != before) rt.notifyChanged = true
 }
 
 // Failed POSTs back off per URL so a dead or overloaded endpoint (e.g. a cloud
@@ -1837,18 +2090,30 @@ static String newAlias(String name, String salt, Set<String> used) {
 // Name aliases
 // ============================================================================
 
+// The list keeps the names on the local hub (its device, room, app and mode names, read at each save
+// and daily) and the names a log line showed within NAME_KEEP_DAYS; the daily read drops the rest, such
+// as a renamed device's old name. A name that finds the list full is never sent as it is: it gets a
+// placeholder made from a salted hash, in the name field and in the message.
+// Everything from here to "End of name aliases" is static, so tests/test-aliases.groovy runs it off the hub.
+
+@Field static final int MAX_NAMES = 2000
+@Field static final int NAME_KEEP_DAYS = 30
+// What one daily read of the local hub is made of; the cleanup runs once all of them have arrived.
+@Field static final List<String> SEED_PARTS = ["base", "devices", "apps"]
 // Generic names that would only make messages harder to read if replaced.
 @Field static final List<String> GENERIC_NAMES = ["Home", "Hubitat", "Hub", "Local Hub"]
 
 // Adds the names not known yet, on the drain thread. A name in skip (a driver or app type name,
-// a mode) maps to itself and is never replaced. True when a name was added.
-private static boolean registerNames(Map rt, Collection names, Collection skip = []) {
+// a mode) maps to itself and is never replaced. True when a name was added; rt.namesFull is set
+// when the list had no room for one.
+static boolean registerNames(Map rt, Collection names, Collection skip = []) {
     Map<String, String> aliases = rt.aliases as Map<String, String>
     Set<String> used = null
     boolean added = false
     names.each { n ->
         String k = n as String
-        if (!k || aliases.containsKey(k) || aliases.size() >= MAX_NAMES) return
+        if (!k || aliases.containsKey(k)) return
+        if (aliases.size() >= MAX_NAMES) { rt.namesFull = true; return }
         if (k in skip || k in GENERIC_NAMES) {
             aliases[k] = k
         } else {
@@ -1861,6 +2126,58 @@ private static boolean registerNames(Map rt, Collection names, Collection skip =
     }
     return added
 }
+
+// The name as outputs show it: its alias, the name itself when it maps to itself, or, when the list had
+// no room for it, a placeholder, which is also put in extra so the message gets it too. Never the name.
+static String shownName(Map<String, String> aliases, String name, String salt, Map<String, String> extra) {
+    if (!name) return name
+    String a = aliases[name]
+    if (a != null) return a
+    String p = placeholderAlias(name, salt)
+    extra[name] = p
+    return p
+}
+
+// "name-" and 8 hex digits of a salted SHA-256: stable for a name on an install, and unlike the
+// adjective-noun aliases it needs no list.
+static String placeholderAlias(String name, String salt) {
+    byte[] d = java.security.MessageDigest.getInstance("SHA-256").digest(((salt ?: "") + "\u0000" + name).getBytes("UTF-8"))
+    return "name-" + (0..<4).collect { int i -> String.format("%02x", d[i] & 0xff) }.join()
+}
+
+// Records that a log line showed the name today. True when that changed the record, which is then saved.
+static boolean markSeen(Map<String, Integer> seen, String name, int day) {
+    if (!name) return false
+    Integer last = seen[name]
+    if (last != null && last >= day) return false
+    seen[name] = day
+    return true
+}
+
+// Collects one part of a read of the local hub's names (see SEED_PARTS) into s; a part from another
+// read starts over. True once the read has every part.
+static boolean seedPart(Map s, Object round, String part, Collection names) {
+    if (s.round != round) {
+        s.clear()
+        s.round = round
+        s.parts = new HashSet<String>()
+        s.names = new HashSet<String>()
+    }
+    (s.parts as Set) << part
+    (s.names as Set).addAll((names ?: []).findAll { it }.collect { it as String })
+    return (s.parts as Set).containsAll(SEED_PARTS)
+}
+
+// Drops the names that are not on the local hub (current) and that no log line showed within
+// NAME_KEEP_DAYS, and their records. Returns how many went.
+static int pruneNames(Map<String, String> aliases, Map<String, Integer> seen, Set<String> current, int today) {
+    int before = aliases.size()
+    aliases.keySet().removeIf { String n -> !current.contains(n) && ((seen[n] ?: Integer.MIN_VALUE) as int) < today - NAME_KEEP_DAYS }
+    seen.keySet().removeIf { String n -> !aliases.containsKey(n) }
+    return before - aliases.size()
+}
+
+// End of name aliases
 
 private List<String> nameOrder(Map<String, String> aliases) {
     String key = "${app.id}:${aliases.size()}"
@@ -1875,12 +2192,15 @@ private List<String> nameOrder(Map<String, String> aliases) {
 
 // Names come from the log entries themselves, and from the local hub's device and app lists so
 // a name is replaced in another app's message before its own device or app has logged.
+// A read whose device or app list fails drops nothing: the cleanup needs all three parts of one read.
 void seedNames() {
-    queueWork([kind: "names", names: location.modes*.name, skip: location.modes*.name])
-    queueWork([kind: "names", names: [location.name, location.hub.name] + (state.bridges ?: []).collect { it.label }])
+    String round = now().toString()   // a String: the callback data comes back through JSON
+    List<String> modes = location.modes*.name
+    queueWork([kind: "names", names: modes + [location.name, location.hub.name] + (state.bridges ?: []).collect { it.label },
+               skip: modes, seed: round, part: "base"])
     drain()
-    asynchttpGet("seedDevicesCallback", [uri: "http://127.0.0.1:8080", path: "/hub2/devicesList", timeout: 30])
-    asynchttpGet("seedAppsCallback", [uri: "http://127.0.0.1:8080", path: "/hub2/appsList", timeout: 30])
+    asynchttpGet("seedDevicesCallback", [uri: "http://127.0.0.1:8080", path: "/hub2/devicesList", timeout: 30], [round: round])
+    asynchttpGet("seedAppsCallback", [uri: "http://127.0.0.1:8080", path: "/hub2/appsList", timeout: 30], [round: round])
 }
 
 void seedDevicesCallback(resp, data) {
@@ -1890,7 +2210,7 @@ void seedDevicesCallback(resp, data) {
     }
     List names = [], skip = []
     collectDeviceNames((resp.getJson()?.devices ?: []) as List, names, skip)
-    queueWork([kind: "names", names: skip + names, skip: skip])
+    queueWork([kind: "names", names: skip + names, skip: skip, seed: data?.round, part: "devices"])
     drain()
     logDebug "Name aliases: ${names.size()} device and room names read"
 }
@@ -1914,7 +2234,7 @@ void seedAppsCallback(resp, data) {
     ((json.systemAppTypes ?: []) + (json.userAppTypes ?: [])).each { Map t -> typeNames[t.id as String] = t.name as String }
     List names = [], skip = typeNames.values() as List
     collectAppNames((json.apps ?: []) as List, typeNames, names, skip)
-    queueWork([kind: "names", names: skip + names, skip: skip])
+    queueWork([kind: "names", names: skip + names, skip: skip, seed: data?.round, part: "apps"])
     drain()
     logDebug "Name aliases: ${names.size()} app names read"
 }
@@ -1963,10 +2283,27 @@ private void appendToFile(Map rt, String fileName, String data) {
     }
     int maxKb = settings.logFileMaxKb != null ? settings.logFileMaxKb as int : DEFAULT_LOG_FILE_KB
     String existing = read == "content" ? new String(bytes, "UTF-8") : ""
+    // The end of what this app last wrote, in memory: a file that no longer ends with it was written
+    // by something else, and one of the two writers loses rows (the last upload wins).
+    Map tails = (rt.fileTails ?: (rt.fileTails = new ConcurrentHashMap<String, String>())) as Map
+    String other = read == "content" ? otherWriter(existing, tails[fileName] as String) : null
+    if (other) fileShared(rt, fileName, other)
+    String out = keepTail(existing, data, maxKb * 1024)
     try {
-        uploadHubFile(fileName, keepTail(existing, data, maxKb * 1024).getBytes("UTF-8"))
+        uploadHubFile(fileName, out.getBytes("UTF-8"))
+        tails[fileName] = out.length() > FILE_TAIL_CHARS ? out.substring(out.length() - FILE_TAIL_CHARS) : out
     } catch (Exception e) {
+        tails.remove(fileName)
         fileLoss(rt, fileName, "the write failed (${maskSecrets(e.message)})")
+    }
+}
+
+private void fileShared(Map rt, String fileName, String kind) {
+    Map shared = (rt.fileShared ?: (rt.fileShared = new ConcurrentHashMap<String, Map>())) as Map
+    long n = ((shared[fileName] as Map)?.count ?: 0L) as long
+    shared[fileName] = [count: n + 1, at: now(), kind: kind]
+    if (warnDue(LOSS_WARNED, "${app.id}:shared:${fileName}".toString(), now(), PATTERN_WARN_INTERVAL_MS)) {
+        logWarn "Log file ${fileName} is written by something else too (${kind == 'replaced' ? 'rows this app wrote are gone' : 'rows were added after this app\'s'}); two writers of one file lose rows"
     }
 }
 

@@ -3,7 +3,8 @@
 // Mode 4 extraction test for what LogMonitor.groovy could not deliver and its log file: the static
 // block between "Everything from here to "End of losses"" and "// End of losses" runs as shipped
 // (CSV rows, cutting the file to its size limit, the main-page notes), and appendToFile with
-// fileLoss runs against a stubbed File Manager, so a file that could not be read is never written over.
+// fileLoss and fileShared runs against a stubbed File Manager: a file that could not be read is never
+// written over, and a file something else also writes is reported.
 // Run: groovy apps/LogMonitor/tests/test-losses.groovy      (no hub; ~2 s)
 import groovy.transform.Field
 @Field int pass = 0
@@ -37,6 +38,7 @@ ${block('// Everything from here to "End of incidents"', '// End of incidents')}
 ${block('// Everything from here to "End of losses"', '// End of losses')}
 ${fieldLine('LOSS_WARNED')}
 ${fieldLine('PATTERN_WARN_INTERVAL_MS')}
+${fieldLine('MATCH_LIMIT_MS')}
     Map app = [id: 7]
     Map settings = [:]
     long clock = 1000000L
@@ -62,6 +64,7 @@ ${fn('static boolean warnDue(')}
 ${fn('static String classifyFileRead(')}
 ${fn('private void appendToFile(')}
 ${fn('private void fileLoss(')}
+${fn('private void fileShared(')}
 }
 return H
 """
@@ -132,7 +135,56 @@ t('the file is kept under the size setting, 512 KB by default') {
     assert h.files['lm.csv'].length() <= 16 * 1024 && h.files['lm.csv'].startsWith("x")
 }
 
+// --- a file something else writes too (finding 9)
+t('no other writer: nothing to compare yet, or the file still ends with what this app wrote') {
+    assert H.otherWriter('a\nb\n', null) == null
+    assert H.otherWriter('a\nb\n', 'b\n') == null
+    assert H.otherWriter('a\nb\n', '') == null
+}
+t('rows after ours are appended; our rows missing are replaced') {
+    assert H.otherWriter('ours\ntheirs\n', 'ours\n') == 'appended'
+    assert H.otherWriter('theirs only\n', 'ours\n') == 'replaced'
+}
+t('another app appending to the file between two writes is reported once an hour and kept') {
+    def h = newHost(); Map r = rt()
+    h.appendToFile(r, 'lm.csv', "row1\n")
+    assert r.fileShared == null
+    h.files['lm.csv'] += "other app row\n"
+    h.appendToFile(r, 'lm.csv', "row2\n")
+    assert h.files['lm.csv'] == "row1\nother app row\nrow2\n"
+    assert r.fileShared['lm.csv'].count == 1 && r.fileShared['lm.csv'].kind == 'appended'
+    h.files['lm.csv'] = "replaced by the other app\n"
+    h.appendToFile(r, 'lm.csv', "row3\n")
+    assert r.fileShared['lm.csv'].count == 2 && r.fileShared['lm.csv'].kind == 'replaced'
+    assert h.warns.size() == 1
+}
+t('a file deleted between writes is not another writer') {
+    def h = newHost(); Map r = rt()
+    h.appendToFile(r, 'lm.csv', "row1\n")
+    h.files.remove('lm.csv')
+    h.appendToFile(r, 'lm.csv', "row2\n")
+    assert r.fileShared == null && h.files['lm.csv'] == "row2\n"
+}
+t('a failed write forgets the tail, so the next read is not taken for another writer') {
+    def h = newHost(); Map r = rt()
+    h.appendToFile(r, 'lm.csv', "row1\n")
+    h.writeError = { new java.nio.file.FileSystemException('lm.csv') }
+    h.appendToFile(r, 'lm.csv', "row2\n")
+    h.writeError = null
+    h.appendToFile(r, 'lm.csv', "row3\n")
+    assert r.fileShared == null
+}
+t('the shared-file line names the file, the count and what was seen') {
+    List l = H.fileSharedLines(['lm.csv': [count: 2L, at: 0L, kind: 'replaced']], 60000L, utc)
+    assert l.size() == 1 && l[0].startsWith('<b>lm.csv: written by something else too</b> (2×, last 00:00: rows this app wrote were gone)')
+}
+
 // --- main-page notes
+t('a slow filter shows its time and the lines skipped under the limit') {
+    assert H.slowPatternNote(null) == ''
+    assert H.slowPatternNote([ms: 180L, timeouts: 0L]) == '<b>patterns took 180 ms on one line, so each line now gets at most 250 ms</b> (saving the filter lifts the limit)'
+    assert H.slowPatternNote([ms: 180L, timeouts: 2L]).contains('; 2 lines took longer and were skipped')
+}
 t('the filter note names held-back lines and failed notifications') {
     assert H.filterLossNote(0, 0, true) == ''
     assert H.filterLossNote(12, 0, true) == '<b>12 held back by dedupe or the rate limit (counted in incidents)</b>'

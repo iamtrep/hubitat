@@ -68,6 +68,7 @@ import java.util.concurrent.atomic.AtomicInteger
 @Field static final int QUEUE_CAP = 2000             // frames beyond this are dropped and counted
 @Field static final long BACKLOG_LIMIT_MS = 30000L   // queue at the cap this long: reconnect
 @Field static final int CLOSE_CONFIRM_SECS = 5
+@Field static final int PEER_DELAY_SECS = 20       // refreshPeers after the socket opens
 // Decrypted hub password, kept in memory only: decrypt() costs 350–830 ms. Keyed by device id;
 // value [ciphertext, plaintext].
 @Field static final ConcurrentHashMap<String, List<String>> PASSWORD_CACHE = new ConcurrentHashMap<>()
@@ -190,6 +191,40 @@ void initialize() {
     runIn(location.hub.uptime < STARTUP_DELAY_SECS ? STARTUP_DELAY_SECS : 2, "connect", [misfire: "ignore"])
     // Every minute, not every 5: the check also restarts a drain chain that died.
     runEvery1Minute("checkSilence")
+    schedule("0 ${new Random().nextInt(60)} 5 * * ?", "refreshPeers")
+}
+
+// Tells the parent which Log Monitor instances run on the hub this bridge reads, and which devices they
+// notify through, so their lines don't trigger notifications here: two hubs that read each other's logs
+// would otherwise answer each other's failed notifications. Read when the socket opens and daily; the
+// local hub reports none, its own guards being the parent's.
+void refreshPeers() {
+    String host = settings.hubAddress as String
+    if (isOwnHubAddress(host, location.hub.localIP as String)) {
+        parent?.setBridgePeers(device.deviceNetworkId, [apps: [], notifiers: []])
+        return
+    }
+    Map headers = [:]
+    if (hubUsername) {
+        String cookie = login(host)
+        if (cookie == null) return
+        if (cookie) headers.Cookie = cookie
+    }
+    try {
+        List<String> apps = []
+        httpGet([uri: "http://${host}", path: "/hub2/appsList", headers: headers, timeout: 15]) { resp -> apps = peerAppIds(resp.data) }
+        Set<String> notifiers = new LinkedHashSet<String>()
+        apps.each { String id ->
+            httpGet([uri: "http://${host}", path: "/installedapp/statusJson/${id}", headers: headers, timeout: 15]) { resp ->
+                notifiers.addAll(notifierIds(resp.data))
+            }
+        }
+        parent?.setBridgePeers(device.deviceNetworkId, [apps: apps, notifiers: notifiers as List])
+        logNet "Remote hub: ${apps.size()} Log Monitor instance(s), ${notifiers.size()} notification device(s)"
+    } catch (Exception e) {
+        // A hub with hub security and no username set answers with its login page; the guard then has nothing.
+        logDebug "Could not read the remote hub's Log Monitor instances: ${e.message}"
+    }
 }
 
 void checkVersion(boolean reinit = true) {
@@ -331,6 +366,7 @@ void webSocketStatus(String message) {
         FULL_SINCE.remove(device.id as String)
         runInMillis(DRAIN_INTERVAL_MS, "drain")
         runIn(STABLE_SECS, "connectionStable")
+        runIn(PEER_DELAY_SECS, "refreshPeers", [misfire: "ignore"])
         sendEvent(name: "connectionStatus", value: "connected")
         logInfo "WebSocket connected"
     } else if (message.contains("status: closing") || message.contains("status: closed")) {
@@ -412,8 +448,9 @@ private void processFrame(String message) {
         if (!logEntry?.type) return
 
         // Self-monitoring guard: skip own device logs. Ids repeat across hubs, so only a bridge on
-        // the local hub (no hubAddress) can be reading its own device.
-        if (logEntry.type == "dev" && logEntry.id?.toString() == device.id.toString() && !settings.hubAddress) return
+        // the local hub (blank, loopback or this hub's own address) can be reading its own device.
+        if (logEntry.type == "dev" && logEntry.id?.toString() == device.id.toString() &&
+            isOwnHubAddress(settings.hubAddress as String, location.hub.localIP as String)) return
 
         // Unescape HTML entities at the source — logsocket sends HTML-encoded text.
         // Remote hub connections via port 80 often double-encode entities (e.g. &amp;quot;).
@@ -527,6 +564,46 @@ static List<String> takeBatch(ConcurrentLinkedQueue<String> q, AtomicInteger dep
         depth.decrementAndGet()
     }
     return out
+}
+
+// True when a bridge address names the hub this code runs on: blank, loopback, localhost or the
+// hub's own IP, with any port. Same as LogMonitor.isOwnHubAddress.
+static boolean isOwnHubAddress(String address, String hubIp) {
+    String a = (address ?: "").trim().toLowerCase().replaceFirst(/^[a-z]+:\/\//, "")
+    int slash = a.indexOf('/')
+    if (slash >= 0) a = a.substring(0, slash)
+    String host = a.replaceFirst(/:\d+$/, "")
+    return !host || host == "127.0.0.1" || host == "localhost" || (hubIp && host == hubIp.trim().toLowerCase())
+}
+
+// The ids of the Log Monitor instances in a /hub2/appsList answer (the type name is fixed by the
+// code; a label can be anything). Anything but that answer gives none.
+static List<String> peerAppIds(Object appsList) {
+    List<String> ids = []
+    if (!(appsList instanceof Map)) return ids
+    Closure walk
+    walk = { List nodes ->
+        nodes.each { node ->
+            Map d = (node instanceof Map ? (node as Map).data : null) as Map
+            if (d?.type == "Log Monitor" && d.id != null) ids << d.id.toString()
+            if (node instanceof Map) walk(((node as Map).children ?: []) as List)
+        }
+    }
+    walk(((appsList as Map).apps ?: []) as List)
+    return ids
+}
+
+// The devices an app notifies through, from its /installedapp/statusJson answer: the device ids of its
+// capability.notification inputs.
+static List<String> notifierIds(Object statusJson) {
+    if (!(statusJson instanceof Map)) return []
+    Set<String> ids = new LinkedHashSet<String>()
+    (((statusJson as Map).appSettings ?: []) as List).each { s ->
+        if (s instanceof Map && (s as Map).type == "capability.notification") {
+            (((s as Map).deviceIdsForDeviceList ?: []) as List).each { ids << it.toString() }
+        }
+    }
+    return ids as List<String>
 }
 
 static boolean backlogExceeded(Long fullSince, long nowMs, long limitMs) {
