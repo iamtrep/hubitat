@@ -362,14 +362,15 @@ def fan_in(iid, hosts, n=20, wait_s=120):
     while time.time() < deadline:
         time.sleep(5)
         _, r = api(iid, "asyncRead")
-        if r["fanInFinalWrites"] >= 1 and r["plainKeys"] >= n: return r
+        if r["fanInFinalWrites"] >= 1: return r   # written by the last callback; plainKeys may never reach n
     return api(iid, "asyncRead")[1]
 
 one = fan_in(iid_mt, ONE_HOST)
 info(f"one destination: {one['maxRequestsInFlight']} requests in flight at most")
 mt = fan_in(iid_mt, FOUR_HOSTS)
-check(mt["plainKeys"] == 20 and mt["fanInStatuses"] == ["200"], "20 async calls: all callbacks ran with HTTP 200 (none lost)",
-      f"async callbacks: {mt['plainKeys']}/20, statuses {mt['fanInStatuses']}")
+# Counted from the @Field concurrent map: separate state keys can lose a concurrent write, so they can't count callbacks.
+check(mt["fanIn"] == 20 and mt["fanInStatuses"] == ["200"], "20 async calls: all callbacks ran with HTTP 200 (none lost)",
+      f"async callbacks: {mt['fanIn']}/20, statuses {mt['fanInStatuses']}")
 in_flight = mt["maxRequestsInFlight"]
 if in_flight == DOCUMENTED_ASYNC_POOL:
     ok(f"async calls in flight at once, spread over 4 destinations: {in_flight}, matches the documented pool")
@@ -380,7 +381,11 @@ if one["maxRequestsInFlight"] < in_flight:
 check(mt["fanIn"] == 20 and mt["fanInFinalWrites"] == 1,
       "@Field static ConcurrentHashMap + AtomicInteger: 20/20 kept, one final state write",
       f"concurrent-map fan-in kept {mt['fanIn']}/20, final writes {mt['fanInFinalWrites']}")
-check(mt["plainKeys"] == 20, "separate top-level state keys from callbacks: 20/20 kept", f"separate state keys: {mt['plainKeys']}/20")
+# Separate keys lose an occasional write (docs/hubitat-platform-events-state.md), so this reports rather than checks.
+if mt["plainKeys"] == 20:
+    ok("separate top-level state keys from callbacks: 20/20 kept")
+else:
+    warn(f"separate top-level state keys from callbacks: {mt['plainKeys']}/20 kept (documented occasional loss)")
 info(f"callbacks overlapping at most: {max_overlap(mt['callbackSpans'])}")
 if mt["plainMap"] < 20 and mt["atomicMap"] < 20:
     ok(f"shared-map read-modify-write loses entries in both state ({mt['plainMap']}/20) and atomicState ({mt['atomicMap']}/20)")
