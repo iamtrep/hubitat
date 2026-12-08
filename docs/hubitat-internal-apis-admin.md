@@ -206,6 +206,7 @@ The tool's page (`/js/vue-updateTool.min.js`) makes these calls for its buttons 
 Downloading a release so it becomes restorable is a main-platform endpoint:
 
 - **`GET /hub/advanced/downloadPlatform/{line}`: downloads the latest stable release of a version line and adds it to the `/api/versions` list.** `{line}` is the line's digits without dots: `250` for 2.5.0.x, `234` for 2.3.4.x. The request blocks until the download completes (about 97 s on a C-8 Pro), then answers plain text `success` *(probed firmware not recorded, C-8 Pro)*.
+  - `251` answered `failed` after about 10 s on two C-8 Pro hubs, three times on one, while `244` on the same hub downloaded 2.4.4.156 and raised its stored list to six builds. A stored-build limit is therefore not the cause, and 2.5.1 could not be made restorable this way *(probed 2.5.3.147, C-8 Pro)*.
   - An unknown line answers `incorrect version` immediately. Both are HTTP 200 with `text/html`, so check the body. The download drops free OS memory sharply (about 900 MB to 370 MB on a C-8 Pro). It is a GET that changes hub storage: call it from a button, never from a link that prefetching could follow.
 
 A firmware update without the UI uses the calls the Check for Updates page makes, all `GET`:
