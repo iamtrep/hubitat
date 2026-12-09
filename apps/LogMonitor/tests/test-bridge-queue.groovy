@@ -153,5 +153,22 @@ t('notification device ids come from the capability.notification inputs only') {
     assert B.notifierIds([:]) == [] && B.notifierIds('<html/>') == []
 }
 
+// --- log text: the exact inverse of the socket's escaping (& < > " ' only, one pass)
+
+t('unescapeLogText: the five characters the socket escapes come back, apostrophe included') {
+    assert B.unescapeLogText('amp&amp; lt&lt; gt&gt; quot&quot; apos&apos; end') == 'amp& lt< gt> quot" apos\' end'
+}
+t('unescapeLogText: one pass, so text that held an entity arrives as written') {
+    assert B.unescapeLogText('literal &amp;amp; &amp;lt; &amp;apos; &amp;nbsp;') == 'literal &amp; &lt; &apos; &nbsp;'
+}
+t('unescapeLogText: other entities and bare ampersands are left as they are') {
+    assert B.unescapeLogText('&eacute; &nbsp; &#39; &bogus; a & b') == '&eacute; &nbsp; &#39; &bogus; a & b'
+}
+t('unescapeLogText: non-ASCII, tab, newline and null pass through') {
+    assert B.unescapeLogText('é €  \tx\ny') == 'é €  \tx\ny'
+    assert B.unescapeLogText(null) == null
+    assert B.unescapeLogText('') == ''
+}
+
 println "\n${pass} passed, ${fail} failed"
 System.exit(fail ? 1 : 0)

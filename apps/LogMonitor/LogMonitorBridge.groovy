@@ -452,22 +452,9 @@ private void processFrame(String message) {
         if (logEntry.type == "dev" && logEntry.id?.toString() == device.id.toString() &&
             isOwnHubAddress(settings.hubAddress as String, location.hub.localIP as String)) return
 
-        // Unescape HTML entities at the source — logsocket sends HTML-encoded text.
-        // Remote hub connections via port 80 often double-encode entities (e.g. &amp;quot;).
-        if (logEntry.msg) {
-            String msg = org.apache.commons.lang3.StringEscapeUtils.unescapeHtml4(logEntry.msg as String)
-            if (msg.contains("&")) {
-                msg = org.apache.commons.lang3.StringEscapeUtils.unescapeHtml4(msg)
-            }
-            logEntry.msg = msg
-        }
-        if (logEntry.name) {
-            String name = org.apache.commons.lang3.StringEscapeUtils.unescapeHtml4(logEntry.name as String)
-            if (name.contains("&")) {
-                name = org.apache.commons.lang3.StringEscapeUtils.unescapeHtml4(name)
-            }
-            logEntry.name = name
-        }
+        // The socket sends the text HTML-escaped; undo exactly that, once.
+        if (logEntry.msg) logEntry.msg = unescapeLogText(logEntry.msg as String)
+        if (logEntry.name) logEntry.name = unescapeLogText(logEntry.name as String)
 
         logTrace "Rcv: [${logEntry.type}/${logEntry.level}] ${logEntry.name}"
 
@@ -521,6 +508,17 @@ private void clearFrames() {
 // ============================================================================
 // Pure helpers (extracted by tests/test-bridge-queue.groovy: no platform calls, no state)
 // ============================================================================
+
+// /logsocket escapes & < > " ' as &amp; &lt; &gt; &quot; &apos; and nothing else. This is the exact
+// inverse, in one pass: text that itself holds an entity (a driver logging "&quot;") arrives as
+// written. unescapeHtml4 would keep &apos; (not an HTML 4 entity), and a second pass would decode
+// entities the source wrote.
+static String unescapeLogText(String s) {
+    if (s == null || s.indexOf('&') < 0) return s
+    return s.replaceAll(/&(amp|lt|gt|quot|apos);/) { String all, String n ->
+        n == 'amp' ? '&' : n == 'lt' ? '<' : n == 'gt' ? '>' : n == 'quot' ? '"' : "'"
+    }
+}
 
 // The value of a string field in a logsocket frame, without parsing it. A quote inside a value
 // is escaped (\") or HTML-escaped (&quot;), so a '"key":"' in a message can't be mistaken for
