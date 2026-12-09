@@ -317,6 +317,112 @@ class Rig:
                 return f"'{name}' did not land: wanted {want}, hub has {after.get(name)}"
         return None
 
+    def _post_form(self, fields, timeout=15):
+        req = urllib.request.Request(f"http://{self.hub_ip}/installedapp/update/json",
+                                     data=urllib.parse.urlencode(fields).encode())
+        req.add_header("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+        with self.opener.open(req, timeout=timeout) as r:
+            return json.loads(r.read().decode())
+
+    def _page_fields(self, target, cfg, values, done):
+        """The form a browser posts for one page: every input, `values` over the stored ones."""
+        page, current = cfg["configPage"], cfg.get("settings") or {}
+        name = page.get("name", "mainPage")
+        fields = ([("_action_update", "Done")] if done else []) + [
+            ("formAction", "update"), ("id", str(target)), ("version", str(cfg["app"].get("version", 1))),
+            ("appTypeId", ""), ("appTypeName", ""), ("currentPage", name),
+            ("pageBreadcrumbs", "[]" if name == "mainPage" else '["mainPage"]')]
+        for sec in page.get("sections", []):
+            for b in sec.get("body", []):
+                if b.get("element") == "label":
+                    fields += [(f"{b['name']}.type", "text"), (b["name"], cfg["app"].get("label") or "")]
+        for i in (i for sec in page.get("sections", []) for i in sec.get("input", [])):
+            n, typ = i["name"], i.get("type", "")
+            if typ in ("button", "paragraph", "href"):
+                continue
+            fields += [(f"{n}.type", typ), (f"{n}.multiple", "true" if i.get("multiple") else "false")]
+            value = values[n] if n in values else current.get(n)
+            if isinstance(value, dict):
+                value = list(value.keys())
+            if typ.startswith(("capability.", "device.")):
+                ids = [str(v) for v in (value or [])] if not _unset(value) else []
+                if ids or n in values:
+                    fields.append((f"settings[{n}]", ",".join(ids)))
+                fields += [("deviceList", n), ("", "")]
+                continue
+            if _unset(value):
+                if n in values:
+                    fields.append((f"settings[{n}]", ""))
+                continue
+            if isinstance(value, list):
+                fields.append((f"settings[{n}]", json.dumps([str(v) for v in value], separators=(",", ":"))))
+                continue
+            if typ == "bool":
+                fields.append((f"checkbox[{n}]", "on"))
+                value = "true" if str(value).lower() == "true" else "false"
+            fields.append((f"settings[{n}]", str(value)))
+        fields += [("referrer", f"http://{self.hub_ip}/installedapp/list"),
+                   ("url", f"http://{self.hub_ip}/installedapp/configure/{target}/{name}"),
+                   ("_cancellable", "false")]
+        return fields
+
+    def save_page(self, page, values, app_id=None, done=True, timeout=15):
+        """Fill one page as a person does and save it once: post the values with no Done
+        (a submitOnChange save) until every input named in `values` is on the page, then
+        post them all with Done (runs updated()). For pages whose inputs are read together
+        in updated(), such as an editor page an app turns into one record. Returns an error
+        string, or None on success."""
+        target = app_id if app_id is not None else self.instance_id
+        for _ in range(4):
+            cfg = self.fetch(f"/installedapp/configure/json/{target}/{page}")
+            if not cfg or "configPage" not in cfg:
+                return f"could not read page {page} of app {target}"
+            shown = {i["name"] for sec in cfg["configPage"].get("sections", []) for i in sec.get("input", [])}
+            missing = set(values) - shown
+            if not missing:
+                break
+            try:
+                self._post_form(self._page_fields(target, cfg, {k: v for k, v in values.items() if k in shown}, False), timeout)
+            except Exception as e:
+                return f"save on change of page {page} failed: {e}"
+        else:
+            return f"page {page} never showed {sorted(missing)}"
+        try:
+            resp = self._post_form(self._page_fields(target, cfg, values, done), timeout)
+        except Exception as e:
+            return f"save of page {page} failed: {e}"
+        if not isinstance(resp, dict) or resp.get("status") != "success":
+            return f"save of page {page} rejected: {resp}"
+        return None
+
+    def follow_href(self, from_page, href_name, to_page, params=None, app_id=None, timeout=15):
+        """Follow an href on a page as the browser does (the form posted with the link's
+        action and params); returns the page it leads to (config JSON) or None."""
+        target = app_id if app_id is not None else self.instance_id
+        cfg = self.fetch(f"/installedapp/configure/json/{target}/{from_page}")
+        if not cfg or "configPage" not in cfg:
+            return None
+        action = f"action_href_{href_name}|{to_page}|0"
+        fields = self._page_fields(target, cfg, {}, False) + [(f"_{action}", ""), (f"params_for_{action}", json.dumps(params or {}))]
+        try:
+            return self._post_form(fields, timeout)
+        except Exception:
+            return None
+
+    def app_state(self, app_id=None):
+        """The app's state (state and atomicState) as statusJson shows it: name to value."""
+        target = app_id if app_id is not None else self.instance_id
+        st = self.fetch(f"/installedapp/statusJson/{target}") or {}
+        return {e.get("name"): e.get("value") for e in st.get("appState") or []}
+
+    def local_file(self, name, timeout=15):
+        """A File Manager file's text, or None when absent."""
+        try:
+            with self.opener.open(f"http://{self.hub_ip}/local/{urllib.parse.quote(name)}", timeout=timeout) as r:
+                return r.read().decode("utf-8", "replace")
+        except Exception:
+            return None
+
 
 # ── Steps and assertions ──────────────────────────────────────────────────
 
@@ -502,18 +608,42 @@ def run(argv, *, app_type_name, app_instance_label, maker_api_label,
         print(f"  [INFO] {name} skipped: runs ~{runtime_budget_seconds}s; set RUN_SLOW_TESTS=1")
         sys.exit(0)
 
-    hub_name_arg = next((a[1:] for a in args if a.startswith("@")), "")
-    instance_id = next((int(a) for a in args if a.isdigit()), None)
-    # HUBITAT_CONFIG (absolute path) points the test at a different hub config file.
-    config_file = os.environ.get("HUBITAT_CONFIG") or os.path.join(project_root, ".hubitat.json")
-
     # The capture classes come from the repo that holds this harness.
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from logsocket import LogCapture
     from eventsocket import EventCapture
 
-    t = Tally()
     start_time = time.time()
+    t, rig, (hub_ip, username, password) = open_rig(
+        project_root, args, app_type_name=app_type_name, app_instance_label=app_instance_label,
+        maker_api_label=maker_api_label, device_labels=input_device_labels + output_device_labels,
+        runtime_budget_seconds=runtime_budget_seconds)
+
+    def open_captures():
+        return (LogCapture(hub_ip=hub_ip, username=username, password=password),
+                EventCapture(hub_ip=hub_ip, username=username, password=password))
+
+    for case in cases:
+        run_case(case, rig, t, app_instance_label, open_captures)
+
+    elapsed = int(time.time() - start_time)
+    print(f"\n{t.passed} passed, {t.failed} failed, {t.warnings} warnings (in {elapsed}s)")
+    if elapsed > runtime_budget_seconds:
+        print(f"{YELLOW}NOTE: exceeded declared runtime budget of {runtime_budget_seconds}s{RESET}")
+    sys.exit(0 if t.failed == 0 else 1)
+
+
+def open_rig(project_root, args, *, app_type_name, app_instance_label, maker_api_label, device_labels,
+             runtime_budget_seconds):
+    """Log in to the hub the args name (`@hub`, else the config's default) and find the rig: the
+    app under test (by label, or the instance id in args), its Maker API instance and token, and
+    every device label. Returns (Tally, Rig, (hub_ip, username, password)); a rig that is not
+    there ends the run with exit code 2."""
+    hub_name_arg = next((a[1:] for a in args if a.startswith("@")), "")
+    instance_id = next((int(a) for a in args if a.isdigit()), None)
+    # HUBITAT_CONFIG (absolute path) points the test at a different hub config file.
+    config_file = os.environ.get("HUBITAT_CONFIG") or os.path.join(project_root, ".hubitat.json")
+    t = Tally()
 
     try:
         with open(config_file) as f:
@@ -584,22 +714,10 @@ def run(argv, *, app_type_name, app_instance_label, maker_api_label,
         label = d.get("label") or d.get("name")
         if label:
             rig.label_to_id[label] = str(d.get("id"))
-    required_labels = set(input_device_labels + output_device_labels)
+    required_labels = set(device_labels)
     missing = required_labels - set(rig.label_to_id)
     if missing:
         die(f"Maker API '{maker_api_label}' is missing devices: {sorted(missing)}. "
             f"Wire the test devices as the spec describes, then re-run.")
     t.ok(f"Resolved {len(required_labels)} test devices via Maker API")
-
-    def open_captures():
-        return (LogCapture(hub_ip=hub_ip, username=username, password=password),
-                EventCapture(hub_ip=hub_ip, username=username, password=password))
-
-    for case in cases:
-        run_case(case, rig, t, app_instance_label, open_captures)
-
-    elapsed = int(time.time() - start_time)
-    print(f"\n{t.passed} passed, {t.failed} failed, {t.warnings} warnings (in {elapsed}s)")
-    if elapsed > runtime_budget_seconds:
-        print(f"{YELLOW}NOTE: exceeded declared runtime budget of {runtime_budget_seconds}s{RESET}")
-    sys.exit(0 if t.failed == 0 else 1)
+    return t, rig, (hub_ip, username, password)

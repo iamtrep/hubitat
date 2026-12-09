@@ -1,0 +1,21 @@
+# Copyright (c) 2026 PJ
+# SPDX-License-Identifier: MIT
+#
+# The rig of test-log-monitor-e2e.sh: a dedicated Log Monitor instance, two log emitters and a
+# notification capture. The test makes its own filters (filter pages are records the app builds
+# in updated(), not settings), so this spec has no cases; it describes the rig only.
+app:
+  source: apps/LogMonitor/LogMonitor.groovy
+  type_name: Log Monitor
+  instance_label: zz Log Monitor e2e   # Log Monitor is single instance: a hub with no Log Monitor of its own
+  config:
+    notifyBudget: 500
+inputs:
+  - { name: zz LM Emitter, driver: Log Emitter (Test) }
+  - { name: zz LM Emitter 2, driver: Log Emitter (Test) }
+outputs:
+  - { name: zz LM Notify, driver: Notification Capture (Test) }
+maker_api:
+  label: zz LM Maker API
+cases: []
+runtime_budget_seconds: 240
