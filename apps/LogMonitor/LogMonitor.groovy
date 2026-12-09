@@ -727,18 +727,26 @@ private void savePendingFilter() {
     int actualIdx = (idx >= 0) ? idx : filters.size()
     Map filter = buildFilterFromSettings(actualIdx)
     // A pattern that does not compile would end the filter loop for every entry. Keep the old one.
-    List<String> patternErrors = []
+    // A new filter with a refused pattern is not saved: an empty include pattern would match every line.
+    boolean isNewFilter = !(idx >= 0 && idx < filters.size())
+    List<String> refused = []
     ["includePattern": "Include", "excludePattern": "Exclude"].each { String key, String what ->
-        String old = (idx >= 0 && idx < filters.size()) ? (filters[idx][key] ?: "") : ""
+        String old = isNewFilter ? "" : (filters[idx][key] ?: "")
         String err = patternError(filter[key] as String)
         // Only a changed pattern is timed: one saved before this check keeps working as it did.
         if (!err && filter[key] != old) err = slowPatternError(filter[key] as String)
         if (err) {
             filter[key] = old
-            patternErrors << "${what} pattern not saved (${err}); the previous pattern was kept".toString()
+            refused << "${what} pattern refused (${err})".toString()
         }
     }
-    if (patternErrors) state.filterError = "Filter \"${filter.label}\": ${patternErrors.join('; ')}".toString()
+    if (refused && isNewFilter) {
+        state.filterError = "Filter \"${filter.label}\" not saved: ${refused.join('; ')}".toString()
+        state.remove("editingFilterIndex")
+        clearFilterSettings()
+        return
+    }
+    if (refused) state.filterError = "Filter \"${filter.label}\": ${refused.join('; ')}; the previous pattern was kept".toString()
     if (settings.fHttpUrl) {
         filter.httpUrlEnc = encrypt(settings.fHttpUrl as String)
         filter.httpUrlShown = maskUrl(settings.fHttpUrl as String)
