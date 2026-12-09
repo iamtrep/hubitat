@@ -21,6 +21,8 @@ import csv
 import io
 import json
 import re
+import shlex
+import subprocess
 import sys
 import threading
 import time
@@ -63,10 +65,11 @@ class Post(BaseHTTPRequestHandler):
 
 
 class E2E:
-    def __init__(self, t, rig):
+    def __init__(self, t, rig, post_read=None):
         self.t, self.rig = t, rig
         self.sim = rig.hub_ip.startswith("127.0.0.1")
         self.ids = {}
+        self.post_read = post_read
 
     # ── the app's records ──
     def filters(self):
@@ -171,6 +174,29 @@ class E2E:
     def notified(self, needle, timeout=30):
         return self.wait(f"a notification with {needle!r}", lambda: [m for m in self.notifications() if needle in (m or "")], timeout)
 
+    def post_bodies(self):
+        """The bodies POSTed so far: the local server's on a sim, else what --post-read prints."""
+        if not self.post_read:
+            return list(Post.bodies)
+        r = subprocess.run(shlex.split(self.post_read), capture_output=True, text=True, timeout=60)
+        if r.returncode != 0:
+            bh.die(f"--post-read exited {r.returncode}: {r.stderr.strip()[:300]}")
+        return [x.get("body") or "" for x in json.loads(r.stdout or "[]")]
+
+    def posted(self, needle, timeout=30):
+        """The msg of each POST whose msg holds needle."""
+        def probe():
+            out = []
+            for b in self.post_bodies():
+                try:
+                    msg = json.loads(b).get("msg") or ""
+                except ValueError:
+                    continue
+                if needle in msg:
+                    out.append(msg)
+            return out
+        return self.wait(f"a POST with {needle!r}", probe, timeout)
+
     def row(self, needle, name=FILE, timeout=30):
         return self.wait(f"a row with {needle!r} in {name}", lambda: [r for r in self.file_rows(name) if r and needle in r[-1]], timeout)
 
@@ -199,12 +225,27 @@ class E2E:
         return self.wait(f"the counts of filters {filter_ids} to balance", balanced, timeout)
 
 
+def take_opt(args, name):
+    """Removes `name value` from args; the value, or None."""
+    if name not in args:
+        return None
+    i = args.index(name)
+    if i + 1 >= len(args):
+        bh.die(f"{name} needs a value")
+    value = args[i + 1]
+    del args[i:i + 2]
+    return value
+
+
 def main(argv):
-    project_root, args = argv[1], argv[2:]
+    project_root, args = argv[1], list(argv[2:])
+    post_url, post_read = take_opt(args, "--post-url"), take_opt(args, "--post-read")
+    if bool(post_url) != bool(post_read):
+        bh.die("--post-url and --post-read go together")
     start = time.time()
     t, rig, _ = bh.open_rig(project_root, args, app_type_name=APP_TYPE, app_instance_label=LABEL,
                             maker_api_label=MAKER, device_labels=[EMIT, EMIT2, NOTIFY], runtime_budget_seconds=240)
-    e = E2E(t, rig)
+    e = E2E(t, rig, post_read)
     em, em2, cap = rig.label_to_id[EMIT], rig.label_to_id[EMIT2], rig.label_to_id[NOTIFY]
 
     t.section("Filters")
@@ -228,11 +269,13 @@ def main(argv):
                                    "fOutputLog": True, "fLogFile": FILE_SIZE})
     server = None
     fp = None
-    if e.sim:
+    if e.sim and not post_url:
         server = HTTPServer(("127.0.0.1", 0), Post)
         threading.Thread(target=server.serve_forever, daemon=True).start()
+        post_url = f"http://127.0.0.1:{server.server_port}/lm"
+    if post_url:
         fp = e.add_filter("e2e post", {"fLevels": ["warn"], "fDeviceIds": em, "fIncludePattern": f"LMT{RUN}",
-                                       "fOutputHttp": True, "fHttpUrl": f"http://127.0.0.1:{server.server_port}/lm"})
+                                       "fOutputHttp": True, "fHttpUrl": post_url})
     t.ok(f"filters made: notify {fn}, file {ff}" + (f", post {fp}" if fp else ""))
     every = [x for x in (fn, ff, fd, fo, fi, fs, fp) if x]
     own0 = e.count("e.ownLine")
@@ -254,7 +297,7 @@ def main(argv):
             t.fail(f"the label changed in the notification: {got[0]!r}")
     if e.row(tag(1)) and e.row(tag(2)):
         t.ok("warn and info lines reach the file")
-    if fp and e.wait("the POST of the warn line", lambda: [b for b in Post.bodies if tag(1) in b]):
+    if fp and e.posted(tag(1)):
         t.ok("the warn line is POSTed")
 
     t.section("Patterns and device lists")
@@ -289,17 +332,25 @@ def main(argv):
             t.ok("the same text arrives as logged in the file")
         else:
             t.fail(f"file text changed: {rows[0][-1]!r}")
+    posts = e.posted(tag(6)) if fp else None
+    if posts:
+        if text in posts:
+            t.ok("the same text arrives as logged in the POST")
+        else:
+            t.fail(f"POST text changed: {posts[0]!r}")
 
     t.section("Masking")
     e.emit(EMIT, "warn", f"{tag(7)} login password=hunter2 token=abc123def456")
     got, rows = e.notified(tag(7)), e.row(tag(7))
     own = e.wait("the app's own log line for the masked line", lambda: e.own_log(tag(7)))
-    leaks = [s for s in (got or []) + [r[-1] for r in (rows or [])] + (own or []) if "hunter2" in s or "abc123def456" in s]
-    if got and rows and own:
+    posts = e.posted(tag(7)) if fp else []
+    leaks = [s for s in (got or []) + [r[-1] for r in (rows or [])] + (own or []) + (posts or []) if "hunter2" in s or "abc123def456" in s]
+    if got and rows and own and (posts or not fp):
         if leaks:
             t.fail(f"a secret reached an output: {leaks[0]!r}")
         else:
-            t.ok("a password and a token are masked in the notification, the file and the app's own log")
+            t.ok("a password and a token are masked in the notification, the file, " + ("the POST " if fp else "")
+                 + "and the app's own log")
 
     t.section("Line breaks")
     e.emit(EMIT, "warn", f"{tag(11)} first\\nsecond")   # the emitter turns a backslash and n into a line break

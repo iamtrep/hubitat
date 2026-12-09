@@ -10,6 +10,11 @@
 # Usage:
 #   bash apps/LogMonitor/tests/test-log-monitor-e2e.sh             # default hub
 #   bash apps/LogMonitor/tests/test-log-monitor-e2e.sh @hubname
+#   bash apps/LogMonitor/tests/test-log-monitor-e2e.sh @hubname --post-url URL --post-read 'CMD'
+#
+# A sim run POSTs to a server of its own. A hub run checks the POST output only with both
+# options: URL is an address the hub can reach that answers 200, and CMD prints, as JSON, a
+# list of the requests that reached it so far, each with its "body" as text.
 #
 
 set -euo pipefail
