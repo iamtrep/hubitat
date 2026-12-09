@@ -177,7 +177,7 @@ Map mainPage() {
                 title: "Most notifications per hour, all filters together (0 = no limit)",
                 description: "Past it, notifications are held and sent as one summary per filter every 15 minutes",
                 defaultValue: DEFAULT_NOTIFY_BUDGET, range: "0..1000"
-            List<String> open = openIncidentLines((atomicState.incidents ?: [:]) as Map, (state.filters ?: []) as List<Map>)
+            List<String> open = openIncidentLines((drainStateLoad(atomicState.drainState as Map, [incidents: atomicState.incidents]).incidents ?: [:]) as Map, (state.filters ?: []) as List<Map>)
             if (open) paragraph "<b>Repeating now</b><br>" + open.join("<br>")
         }
         section("Log files") {
@@ -262,9 +262,8 @@ Map deleteBridgePage(Map params) {
         }
         bridges.remove(idx)
         state.bridges = bridges
-        Map peers = new LinkedHashMap((atomicState.bridgePeers ?: [:]) as Map)
-        if (peers.remove(br.dni) != null) atomicState.bridgePeers = peers
-        PEERS.remove(app.id.toString())
+        queueWork([kind: "peers", dni: br.dni, peers: null])
+        drain()
     }
 
     state.remove("editingBridgeIndex")
@@ -831,12 +830,11 @@ private void pushWanted() {
 void setBridgePeers(String bridgeDni, Map peers) {
     Map v = [apps: ((peers?.apps ?: []) as List).collect { it.toString() }.sort(),
              notifiers: ((peers?.notifiers ?: []) as List).collect { it.toString() }.sort()]
-    Map all = new LinkedHashMap((atomicState.bridgePeers ?: [:]) as Map)
-    if (all[bridgeDni] == v) return
-    all[bridgeDni] = v
-    atomicState.bridgePeers = all
-    PEERS.remove(app.id.toString())
+    if (((atomicState.bridgePeers ?: [:]) as Map)[bridgeDni] == v) return
     logDebug "Bridge ${bridgeLabelForDni(bridgeDni)}: ${v.apps.size()} Log Monitor and ${v.notifiers.size()} notification device ids on its hub"
+    // atomicState is written on the drain thread only, so two executions never write it at once.
+    queueWork([kind: "peers", dni: bridgeDni, peers: v])
+    drain()
 }
 
 private Map peersFor(String bridgeDni) {
@@ -976,15 +974,17 @@ private Map runtime() {
     if (rt != null) return rt
     if (!state.aliasSalt) atomicState.aliasSalt = UUID.randomUUID().toString()
     // Match counts live in memory only, so they start again at a reboot or code update; since says when.
-    Map hold = (atomicState.notifyHold ?: [:]) as Map
+    Map saved = drainStateLoad(atomicState.drainState as Map,
+                               [notifyHold: atomicState.notifyHold, incidents: atomicState.incidents, httpBackoff: state.httpBackoff])
+    Map hold = (saved.notifyHold ?: [:]) as Map
     Map<String, String> aliases = new LinkedHashMap<String, String>((state.nameAliases ?: [:]) as Map)
     Map<String, Integer> seen = new HashMap<String, Integer>()
     ((state.nameSeen ?: [:]) as Map).each { n, d -> seen.put(n as String, d as Integer) }
     // Aliases saved by earlier versions have no day; they count as seen today, so the first cleanup keeps them.
     if (state.nameSeen == null) aliases.keySet().each { String n -> seen.put(n, epochDay(now())) }
     rt = [counts: new ConcurrentHashMap<String, Long>(), since: now(), aliases: aliases, seen: seen, seed: [:], aliasSavedAt: 0L,
-          backoff: new HashMap<String, Map>((state.httpBackoff ?: [:]) as Map), salt: atomicState.aliasSalt as String,
-          incidents: loadIncidents(), sent: ((hold.sent ?: []) as List).collect { it as Long },
+          backoff: new HashMap<String, Map>((saved.httpBackoff ?: [:]) as Map), salt: atomicState.aliasSalt as String,
+          incidents: copyIncidents((saved.incidents ?: [:]) as Map), legacyKeys: saved.legacy, sent: ((hold.sent ?: []) as List).collect { it as Long },
           held: loadHeld((hold.held ?: [:]) as Map), digestAt: (hold.digestAt ?: 0L) as long,
           notifyErrors: new ConcurrentHashMap<String, Long>(), fileErrors: new ConcurrentHashMap<String, Map>()]
     RUNTIME.put(k, rt)
@@ -1005,9 +1005,9 @@ private static Map loadHeld(Map saved) {
 static int epochDay(long ms) { return (int) (ms.intdiv(86400000L)) }
 
 // Saved incidents, copied so the drain thread owns its maps.
-private Map<String, Map> loadIncidents() {
+private static Map<String, Map> copyIncidents(Map saved) {
     Map<String, Map> m = new LinkedHashMap<>()
-    ((atomicState.incidents ?: [:]) as Map).each { k, v -> m.put(k as String, new LinkedHashMap((v ?: [:]) as Map)) }
+    saved.each { k, v -> m.put(k as String, new LinkedHashMap((v ?: [:]) as Map)) }
     return m
 }
 
@@ -1098,6 +1098,13 @@ private void drainPass(ConcurrentLinkedQueue<Map> q) {
                     if (rt.incTouched) dirty << "incidents"
                     if (rt.notifyChanged) dirty << "notify"
                     break
+                case "peers":
+                    Map all = applyPeers((atomicState.bridgePeers ?: [:]) as Map, item.dni as String, item.peers as Map)
+                    if (all != null) {
+                        atomicState.bridgePeers = all
+                        PEERS.remove(app.id.toString())
+                    }
+                    break
                 case "prune":
                     Set keep = (item.keep ?: []) as Set
                     if ((rt.backoff as Map).keySet().removeIf { !(it in keep) }) dirty << "backoff"
@@ -1128,21 +1135,42 @@ private void drainPass(ConcurrentLinkedQueue<Map> q) {
         rt.aliasDirty = false
         rt.aliasSavedAt = now()
     }
-    if ("backoff" in dirty) atomicState.httpBackoff = new HashMap(rt.backoff as Map)
-    if ("notify" in dirty) {
-        // Saved once a minute at most (the tick), so a reboot or code update keeps the hour's budget and
-        // the summaries not yet sent.
-        Map held = [:]
-        (rt.held as Map).each { id, Map h -> held[id] = [counts: new LinkedHashMap(h.counts as Map), dropped: h.dropped] }
-        atomicState.notifyHold = [sent: new ArrayList(rt.sent as List), held: held, digestAt: rt.digestAt]
-        rt.notifyChanged = false
-    }
+    // The budget, held notifications, incidents and POST backoff are one key, written when any of them
+    // changed (the budget at most once a minute, on the tick): a reboot or code update keeps them.
     if (rt.incChanged) dirty << "incidents"
-    if ("incidents" in dirty) {
-        atomicState.incidents = new LinkedHashMap(rt.incidents as Map)
+    if (dirty.any { it in ["backoff", "notify", "incidents"] }) {
+        atomicState.drainState = drainStateSnapshot(rt)
+        rt.notifyChanged = false
         rt.incChanged = false
         rt.incTouched = false
+        if (rt.legacyKeys) {
+            ["notifyHold", "incidents", "httpBackoff"].each { atomicState.remove(it) }
+            rt.legacyKeys = false
+        }
     }
+}
+
+// What the drain saves: copies, so a later change in memory can't reach the saved value.
+static Map drainStateSnapshot(Map rt) {
+    Map held = [:]
+    (rt.held as Map).each { id, Map h -> held[id] = [counts: new LinkedHashMap(h.counts as Map), dropped: h.dropped] }
+    return [notifyHold: [sent: new ArrayList(rt.sent as List), held: held, digestAt: rt.digestAt],
+            incidents: new LinkedHashMap(rt.incidents as Map), httpBackoff: new HashMap(rt.backoff as Map)]
+}
+
+// The saved drain state, or what earlier versions saved under three keys; legacy says to remove those.
+static Map drainStateLoad(Map saved, Map old) {
+    if (saved != null) return saved + [legacy: false]
+    boolean any = old.values().any { it != null }
+    return [notifyHold: old.notifyHold, incidents: old.incidents, httpBackoff: old.httpBackoff, legacy: any]
+}
+
+// The peer map with one bridge's entry set (peers) or removed (null); null when nothing changes.
+static Map applyPeers(Map all, String dni, Map peers) {
+    if (peers == null ? !all.containsKey(dni) : all[dni] == peers) return null
+    Map out = new LinkedHashMap(all)
+    if (peers == null) out.remove(dni) else out[dni] = peers
+    return out
 }
 
 // ============================================================================
