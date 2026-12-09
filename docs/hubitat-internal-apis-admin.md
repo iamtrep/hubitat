@@ -27,6 +27,7 @@ Read-only inventory, hub settings, location and hub-variable admin, backups and 
 - [Device discovery](#device-discovery)
   - [Per-device event history](#per-device-event-history)
   - [Device state variables (driver `state`)](#device-state-variables-driver-state)
+- [Activity page (2.5.3)](#activity-page-253)
 - [Device creation (virtual devices)](#device-creation-virtual-devices)
 - [Device swap and replace](#device-swap-and-replace)
 - [Run a device command (no Maker API)](#run-a-device-command-no-maker-api)
@@ -167,6 +168,9 @@ From 2.5.2.133 the Hub Variables page is a native page at `/hub/variables`, and 
 - `GET /hub2/localBackups` lists the stored local backups as `{name, createTime, createTimeOrig}` *(probed 2.5.2.129)*.
 - `GET /hub/backupDB?fileName=latest` makes a new backup, **stores it as a local backup** (`<date>~<version>~manual.lzf`) and returns it as a download (`Content-Disposition: attachment`). On a C-8 Pro it took 34 s for 6.7 MB, and the list stayed at 13 entries afterwards. The hub UI's "create and download" and the device page's "backup now" both use it; no endpoint makes a backup without storing it *(probed 2.5.2.129)*.
 - `GET /hub/backupDB?fileName=<name>` downloads a stored backup. `/hub/backup/statusJson` reports `{backupInProgress, restoreInProgress, cloudBackupInProgress, fullLocalBackupInProgress, cloudRestoreInProgress}` *(probed 2.5.2.135)*.
+- **Restore previews (2.5.3.148).** The redesigned full restore screen "shows what the backup contains, what can be restored, and the result for each part" *(staff: [gopher.ny, 2.5.3.148 release notes](https://community.hubitat.com/t/167413/4))*. The Backup and Restore and Migrate pages check a backup before restoring it *(source: vue-hub2-backup-restore.min.js and vue-hub2-migrate.min.js, 2.5.3.148)*:
+  - `GET /hub2/inspectSavedFullLocalBackup?fileName=<name>` checks a saved full local backup before the restore dialog opens; the page needs `success` and `backup.localBackupName` equal to the name *(source: vue-hub2-backup-restore.min.js, 2.5.3.148)*. For a backup that is not a full one it answers `{"success": false, "message": "The selected full local backup is no longer available."}`, and it answers 404 on 2.5.3.147 *(probed 2.5.3.148, C-8 Pro; probed 2.5.3.147, C-8 Pro)*. Not tried on a full backup.
+  - `POST /hub2/prepareCloudRestore?fileName=<path>` stages a cloud backup and returns `{success, restoreToken, zWaveDetails, message}`; `POST /hub2/discardPreparedCloudRestore?restoreToken=<token>` releases it when the user changes the selection or leaves *(source: vue-hub2-backup-restore.min.js, 2.5.3.148)*. Not called.
 - **One incident of a corrupt database.** On a hub whose database had stopped recording, `POST /hub/reboot` with JSON `{"rebuildDatabase":true,"purgeLogs":false}` led to the `/brokenDatabase` page ("Corrupt database found") *(probed 2.5.3.114, C-8 Pro, one incident)*.
   - Recovery: `GET /hub/softResetNow?mac=<MAC, upper case, no colons>` (the call that page makes; local backups survive it), then on the fresh hub `GET /hub2/restoreLocalBackup?fileName=<name>`, which needs no login, answers `{"success":true}` and reboots. The restore took about 84 s, and hub security returned with it.
   - Everything saved after that backup was gone.
@@ -330,6 +334,36 @@ A firmware update without the UI uses the calls the Check for Updates page makes
 - `GET /device/fullJson/{id}` `device.homeKitCompatible` is true for a device whose user driver sets `homekitCompatible: true` in `definition()` *(probed 2.5.2.135–2.5.3.102, C-8 Pro, throwaway driver)*.
 - `GET /device/fullJson/{id}` exposes a driver's Groovy `state.*` map as the **top-level `deviceState`** object — NOT under `device.state` (that key is empty/absent), and there is no `/device/state/{id}` endpoint *(regression 2.5.2.129–2.5.3.102, apps/tests/test-architecture-claims.sh; probed 2.5.2.135)*. Keys are entirely driver-author-defined (no platform contract), so use `deviceState` for per-device display/backup only — never for cross-device aggregation or assuming a key exists across drivers *(inferred: the keys come from driver code)*.
 
+## Activity page (2.5.3)
+
+The Activity page (`/activity/list`, Vue page `activity`) lists recent device events across the hub. It is new in 2.5.3: "Added an Activity page to search recent device events" *(staff: [gopher.ny, 2.5.3.148 release notes](https://community.hubitat.com/t/167413/4))*. `/activity/list` answers 404 on 2.5.3.136 *(probed 2.5.3.136)*.
+
+- **Endpoints:** the page calls `GET /activity/events`, `GET /activity/devices` for its device picker and `GET /activity/apps` for its app picker. Its code is a numbered chunk whose number changes between builds *(source: vue-hub2-8734.min.js, 2.5.3.148)*.
+  - Up to 2.5.3.147 the device picker read `/hub2/devicesList`, and `/activity/devices` answers 404 on 2.5.3.147 *(source: vue-hub2-8656.min.js, 2.5.3.144; probed 2.5.3.147, C-8 Pro)*.
+  - `GET /activity/devices` returns a list of `{id, name, roomId, roomName, defaultIcon, switchType}`, one per device; the page sorts it by name *(probed 2.5.3.148, C-8 Pro; source: vue-hub2-8734.min.js, 2.5.3.148)*.
+  - `GET /activity/apps` returns a list of `{id, label}`, `id` a string *(probed 2.5.3.148, C-8 Pro)*. Which apps it includes is untested.
+- **`GET /activity/events`** returns `{events, more}`: up to 100 events, newest first, `more` true when older ones remain. The next page is `?before=<time of the last event>&id=<its id>` *(probed 2.5.3.144–2.5.3.148, C-8 Pro)*.
+  - Paging through a whole history gave 1,063 events over 31 days in 11 pages, in order, with no duplicates, about 0.5 s a page *(probed 2.5.3.144, C-8 Pro)*. 121 events of one device came back in two pages, in order, with no duplicates *(probed 2.5.3.148, C-8 Pro)*.
+  - The reply also carried `zone`, the hub's time zone name (`Canada/Eastern`) *(probed 2.5.3.144, C-8 Pro; false 2.5.3.147–2.5.3.148, C-8 Pro)*.
+- **Event keys:** `id` (string), `time` (epoch ms), `device` (the device id; `null` for a mode change), `name`, `value`, `unit`, `type`, `oldest`, `producer`, `requester`, `triggered` *(probed 2.5.3.144–2.5.3.148, C-8 Pro)*. `type` is `physical`, `digital`, `manual`, `null`, or `LOCATION_MODE_CHANGE` for a mode change *(probed 2.5.3.144, C-8 Pro)*.
+- **`producer`** is `{href, key, label, copyright}` or `null`. `key` is `APP-<id>` when an app's command made the event and `DEV-<id>` when the device did (a command sent with `/device/runmethod`); `href` is the app's or device's page *(probed 2.5.3.144–2.5.3.148, C-8 Pro)*. Of 1,063 events on one hub, 682 had an app producer, 209 a device producer and 172 none *(probed 2.5.3.144, C-8 Pro)*.
+  - The page words them "Produced by" and, for `DEV-<id>` of the event's own device, "Reported by device" *(source: vue-hub2-8656.min.js, 2.5.3.144; source: vue-hub2-8734.min.js, 2.5.3.148)*.
+- **`triggered`** is a list of the same objects, shown as "Triggered": the apps subscribed to the event. An app subscribed to a switch appeared in `triggered` of that switch's events, those it caused and those it did not *(probed 2.5.3.148, C-8 Pro, throwaway app)*. Up to 7 apps per event were seen *(probed 2.5.3.144, C-8 Pro)*.
+- **`requester`** is shown as "On requested by" / "Off requested by" *(source: vue-hub2-8656.min.js, 2.5.3.144; source: vue-hub2-8734.min.js, 2.5.3.148)*. It was `null` on every event seen, all from virtual devices or app commands *(probed 2.5.3.144–2.5.3.148, C-8 Pro)*. The release notes say switch events show which app requested the change "when that information is available" *(staff: [gopher.ny](https://community.hubitat.com/t/167413/4))*.
+- **`oldest`** is `true` on the earliest stored event of each device and attribute and never on mode events (113 of 113 pairs on one hub) *(probed 2.5.3.144, C-8 Pro)*. The earliest of 121 events of one device had it, and no other *(probed 2.5.3.148, C-8 Pro)*. The page says the hub keeps limited history for each attribute *(source: vue-hub2-8734.min.js, 2.5.3.148)*, so history ends where event retention does (`/hub/advanced/maxEventAgeDays`) *(inferred: from `oldest` and the page text)*.
+- **`attributes=common`, the default, lists only some attributes:** `switch`, `contact`, `door`, `presence`, `smoke`, `water`, `carbonMonoxide`, `lock`, and mode changes *(probed 2.5.3.144–2.5.3.148, C-8 Pro, throwaway virtual devices)*.
+  - Not listed, though each fired on a test device: `motion`, `acceleration`, `valve`, `windowShade`, `alarm`, `pushed`, `held`, `level`, `speed`, thermostat attributes, and measurements (`temperature`, `illuminance`, `power`, `energy`, `humidity`, `carbonDioxide`). HSM events are untested *(probed 2.5.3.144, C-8 Pro, throwaway virtual devices)*. The list is not each device's main attribute: a motion sensor whose `defaultCurrentState` is `motion` is left out.
+  - **`attributes=all`** lists every attribute, `motion`, `level`, `temperature` and driver-specific ones included. The value is case-sensitive: `All`, `Common` or any other value answers 200 `{"message": "Invalid activity filter"}`, with no `events` *(probed 2.5.3.148, C-8 Pro)*.
+- **Other filters** take a comma-separated list and combine with `attributes` *(source: vue-hub2-8734.min.js, 2.5.3.148)*:
+  - `device=<id>[,<id>…]` restricts to those devices and lists every attribute of them (`motion`, `temperature`, `level`) *(probed 2.5.3.144–2.5.3.148, C-8 Pro)*.
+  - `room=<id>` keeps the default attribute list, restricted to the room's devices *(probed 2.5.3.144, C-8 Pro)*. The Unassigned room (`999999`) returns no events *(probed 2.5.3.144–2.5.3.148, C-8 Pro)*.
+  - `app=<id>` restricts to events the app produced or was triggered by; a non-numeric value answers `Invalid activity filter` *(probed 2.5.3.148, C-8 Pro, throwaway app)*. With an app selected, the page asks for all attributes *(source: vue-hub2-8734.min.js, 2.5.3.148)*.
+  - `name`, `attribute`, `capability`, `q`, `search`, `type`, `limit` and `max` are ignored: each returns the same first page as no parameter *(probed 2.5.3.144–2.5.3.148, C-8 Pro)*.
+- **Search and the attribute picker run in the browser** over the events already loaded. Search covers device name, the action text, attribute, value, and the "Produced by" and "Triggered" labels *(source: vue-hub2-8656.min.js, 2.5.3.144)*.
+  - While nothing matches and `more` is true, the page fetches the next page, so a search for a left-out attribute pages through the whole history and shows nothing. With an attribute chosen in the picker it does not fetch more *(source: vue-hub2-8734.min.js, 2.5.3.148)*.
+  - The Filters panel holds Devices, Rooms and Apps, "Show attributes" (Common or All) and an Attribute picker listing the names among the loaded events *(source: vue-hub2-8734.min.js, 2.5.3.148)*.
+- An app's `httpGet` to `http://127.0.0.1:8080/activity/events` gets the same JSON (200, `application/json`) on a hub without hub security *(probed 2.5.3.144–2.5.3.148, C-8 Pro, throwaway app)*. Not tried with hub security on.
+
 ## Device creation (virtual devices)
 
 
@@ -357,6 +391,26 @@ A firmware update without the UI uses the calls the Check for Updates page makes
 
 ## Device swap and replace
 
+
+**The Swap Device page (2.5.3)** replaces the Swap Apps Device app in the UI: "Redesigned Swap Devices as a step-by-step guide so you can review which apps will use the replacement before confirming" *(staff: [gopher.ny, 2.5.3.148 release notes](https://community.hubitat.com/t/167413/4))*. `/hub2/swapDevice/devices` is a 404 on 2.5.3.136, .140 and .142 *(probed 2.5.3.136, 2.5.3.140 and 2.5.3.142, three hubs)*.
+
+- The page `swapDevice` calls three endpoints *(source: vue-hub2-swap-device.min.js, 2.5.3.144 and 2.5.3.148)*:
+  - `GET /hub2/swapDevice/devices`: `[{id, name, room, features, displayCapabilities, dashboardTypes, currentStates: [{key, value}], defaultIcon}]` *(probed 2.5.3.144–2.5.3.148, C-8 Pro)*.
+  - `GET /hub2/swapDevice/{oldId}/{newId}`, the review: it changes nothing and returns `{original, replacement, token}`, each side `{id, name, features, apps: [{id, name}]}` *(probed 2.5.3.144–2.5.3.148, C-8 Pro)*.
+  - `POST /hub2/swapDevice/{oldId}/{newId}` with the header `X-Hubitat-Swap-Review: <token>` swaps, and answers 200 with the review's body *(probed 2.5.3.144–2.5.3.148, C-8 Pro)*.
+- **Error answers:** with no token or a wrong one the POST answers 400 `{"message":"Review the swap before confirming it."}`; the same token again after the swap gives 409 `{"message":"The devices or their apps changed. Review the swap again."}` *(probed 2.5.3.144–2.5.3.148, C-8 Pro)*.
+  - The review answers 409 `{"message":"These devices no longer share a supported function."}`, with no token, for a pair with no feature in common (Virtual Switch and Virtual Contact Sensor) *(probed 2.5.3.144–2.5.3.148, C-8 Pro)*. The page offers as replacements only devices that share a feature with the original *(source: vue-hub2-swap-device.min.js, 2.5.3.144)*.
+- **Which devices the list holds:** every device with no parent, disabled ones included; a user app's child device is left out *(probed 2.5.3.144–2.5.3.148, C-8 Pro, throwaway devices and app)*.
+  - On one hub it listed 224 of 305 devices: the children of HomeKit Controller Integration and AirPlay Integration were in it, the other app children (78, Lutron's and user apps' among them) and all component children (3) were not. The old Swap Device app offered the same devices at the same moment *(probed 2.5.3.144, C-8 Pro, `parentAppId`/`parentDeviceId` from `/device/fullJson`)*.
+- **What the swap does:** it exchanges the two device records, as the old app does (below): afterwards the old id holds the replacement's name, DNI, driver and attributes, and the replacement's id the old device *(probed 2.5.3.144–2.5.3.148, C-8 Pro)*. The review does not refuse a replacement with fewer features: a Virtual Dimmer (`Switch`, `SwitchLevel`) was swapped for a Virtual Switch (`Switch`) *(probed 2.5.3.144–2.5.3.148, C-8 Pro)*.
+- The review's `apps` lists Easy Mobile Dashboard children that `/device/fullJson` `appsUsing` leaves out: 19 against 17 and 14 against 12 on two devices, the extra entries all dashboards *(probed 2.5.3.144, C-8 Pro)*.
+- **From an app over loopback:** `httpGet` of the list and the review, then `httpPost` (empty body) with the token in `headers`, 200 in 32 to 52 ms; the 400 and 409 answers come back as an `HttpResponseException` with the JSON message in `response.data`, and a second review and POST swap the pair back *(probed 2.5.3.144–2.5.3.148, C-8 Pro, no hub security, throwaway app)*.
+  - With hub security on, an app drives the same flow over loopback with the same answers *(probed 2.5.3.144, C-8 Pro, throwaway app)*.
+  - In the execution that made the swap, the app's `DeviceWrapper` still gives the old network id and label; a `runIn` 3 s later reads the swapped ones *(probed 2.5.3.144–2.5.3.148, C-8 Pro, throwaway app)*.
+- The old built-in app is still there, with no UI link to it: no UI chunk names `/installedapp/direct/swapDevice` *(source: all vue-hub2 chunks, 2.5.3.144 and 2.5.3.148)*. The URL still answers 302 to `/installedapp/create/{typeId}` (35 and 38 on two hubs) *(probed 2.5.3.144–2.5.3.148, C-8 Pro)*, whose instance shows `oldDev`, `newDev` and `closeApp` as before *(probed 2.5.3.144, C-8 Pro)*.
+- `/device/replace?oldId=&newId=` is unchanged; the add-device page builds the query with `URLSearchParams` *(source: vue-hub2-add-device.min.js, 2.5.3.144 and 2.5.3.148)*.
+
+**The Swap Apps Device app**, from before 2.5.3:
 
 - **Swap Apps Device** (Settings) is a built-in app. `GET /installedapp/direct/swapDevice` → 302 `/installedapp/create/{typeId}` → 302 `/installedapp/configure/{id}`, a pending instance. Its `mainPage` has enum inputs `oldDev` and `newDev` (submitOnChange; options as `[{"<id>":"<label>"}]`) *(probed 2.5.2.129–2.5.2.135)*.
   - `newDev` gets its options only after `oldDev` is saved, and they are the devices the hub accepts as compatible. A `doSwap` button appears once both are set.
