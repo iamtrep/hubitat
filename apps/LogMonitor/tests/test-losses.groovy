@@ -96,6 +96,13 @@ t('past the limit the oldest rows go, cut at a line start') {
 t('a cut that falls on a line end keeps the next row whole') {
     assert H.keepTail("aaaa\n", "bbbb\n", 5) == "bbbb\n"
 }
+t('a pass\'s buffer for one file keeps its newest rows within the size, and says how many went') {
+    StringBuilder sb = new StringBuilder((1..10).collect { "row${it}\n" }.join())   // 51 characters
+    assert H.trimRows(sb, 100) == 0L && sb.length() == 51
+    assert H.trimRows(sb, 20) == 7L && sb.toString() == "row8\nrow9\nrow10\n"
+    StringBuilder one = new StringBuilder("x" * 50 + "\n")
+    assert H.trimRows(one, 10) == 1L && one.length() == 0
+}
 t('a single row longer than the limit leaves an empty file') {
     assert H.keepTail("", "x" * 50 + "\n", 10) == ""
 }

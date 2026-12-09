@@ -155,6 +155,26 @@ t('notification device ids come from the capability.notification inputs only') {
 
 // --- log text: the exact inverse of the socket's escaping (& < > " ' only, one pass)
 
+t('cutLine: a line that fits comes back as it is (the same object)') {
+    String s = 'x' * 4096
+    assert B.cutLine(s, 4096).is(s) && B.cutLine(null, 10) == null
+}
+t('cutLine: a longer line is cut to the limit and says how many characters went') {
+    [4097, 5000, 65536, 1048576].each { int len ->
+        String s = 'a' * len
+        String c = B.cutLine(s, 4096)
+        def m = c =~ / \[cut: (\d+) characters\]$/
+        assert m.find() : c[-40..-1]
+        int kept = c.length() - m.group(0).length()
+        assert c.length() <= 4096 && kept + (m.group(1) as int) == len
+    }
+}
+t('cutLine: never splits a surrogate pair') {
+    String s = 'a' * 4060 + ('\uD83D\uDE00' * 100)
+    String c = B.cutLine(s, 4096)
+    String body = c.substring(0, c.indexOf(' [cut: '))
+    assert !Character.isHighSurrogate(body.charAt(body.length() - 1))
+}
 t('unescapeLogText: the five characters the socket escapes come back, apostrophe included') {
     assert B.unescapeLogText('amp&amp; lt&lt; gt&gt; quot&quot; apos&apos; end') == 'amp& lt< gt> quot" apos\' end'
 }

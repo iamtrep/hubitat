@@ -1231,7 +1231,8 @@ static String balanceLine(Map b, Map<String, String> labels) {
     if ((b.scope as String).startsWith("file:")) who = "File ${(b.scope as String).substring(5)}"
     String parts = (b.parts as Map).findAll { k, v -> v }.collect { k, v -> "${v} ${k}" }.join(", ")
     String pending = b.pending ? "; <b>${b.pending} on its way</b>" : ""
-    return "${who}, ${b.name}: ${b.total}${parts ? ' = ' + parts : ''}${pending}".toString()
+    String note = b.note ? " (${b.note})" : ""
+    return "${who}, ${b.name}: ${b.total}${parts ? ' = ' + parts : ''}${pending}${note}".toString()
 }
 
 // The four balances of the test plan's claim 1, from the app's counts (name -> n), each bridge's frame
@@ -1249,6 +1250,7 @@ static List<Map> accountingBalances(Map counts, Map<String, Map> bridges, List<S
         add("b:${dni}".toString(), "frames", b("received"), ["not watched": b("notWatched"), "dropped, queue full": b("queueDropped"),
             "cleared at reconnect": b("queueCleared"), "without a type": b("noType"), "its own device": b("ownDevice"),
             "passed": b("passed"), "failed": b("parseFailed"), "queued": b("queued")])
+        out.last().note = b("cut") ? "${b('cut')} cut to their first 4096 characters".toString() : null
     }
     add("e", "lines", n("e.admitted"), ["Log Monitor's own": n("e.ownLine"), "no filters": n("e.noFilters"),
         "no filter took": n("e.unmatched"), "matched": n("e.matched"), "dropped, outputs behind": n("e.workDropped")])
@@ -1703,6 +1705,11 @@ static String fingerprint(String bridgeDni, Map e) {
     return "${bridgeDni}|${e.type}|${e.id != null ? e.id : e.name}|${e.level}|${hash}".toString()
 }
 
+// The first notice of a line, cut as the reminders and summaries are, to fit Pushover.
+static String noticeText(String label, String formatted) {
+    return clip("${label}: ${formatted}".toString(), SUMMARY_MAX)
+}
+
 static String clip(String s, int max) {
     if (s == null || s.length() <= max) return s
     return s.substring(0, max - 1) + "…"
@@ -1842,6 +1849,17 @@ static String csvField(String s) {
 }
 
 // The file after the rows are added, cut to its newest maxChars at a line start.
+// Drops the oldest rows of sb until it fits in maxChars, cut at a line start as keepTail cuts; returns
+// how many rows went.
+static long trimRows(StringBuilder sb, int maxChars) {
+    if (sb.length() <= maxChars) return 0L
+    int nl = sb.indexOf("\n", sb.length() - maxChars - 1)
+    int end = nl < 0 ? sb.length() : nl + 1
+    long rows = rowCount(sb.substring(0, end))
+    sb.delete(0, end)
+    return rows
+}
+
 static String keepTail(String existing, String add, int maxChars) {
     String s = existing + add
     if (s.length() <= maxChars) return s
@@ -1968,8 +1986,16 @@ private void executeOutputs(Map item, Map filter, Map views, Map rt, Map<String,
     if (filter.outputLog && filter.logFile) {
         String timestamp = new Date(item.at as long).format("yyyy-MM-dd HH:mm:ss")
         String line = "${timestamp},${bridgeLabel},${logEntry.type},${logEntry.level},${csvField(v.name as String)},${csvField(v.msg as String)}\n"
-        rows.computeIfAbsent(filter.logFile as String, { String x -> new StringBuilder() } as java.util.function.Function).append(line)
+        StringBuilder sb = rows.computeIfAbsent(filter.logFile as String, { String x -> new StringBuilder() } as java.util.function.Function)
+        sb.append(line)
         count(f + "fileRows")
+        // One pass holds at most the file's size: rows past it would be cut by the write anyway.
+        int maxKb = settings.logFileMaxKb != null ? settings.logFileMaxKb as int : DEFAULT_LOG_FILE_KB
+        long cut = trimRows(sb, maxKb * 1024)
+        if (cut) {
+            count("file:${filter.logFile}:rows".toString(), cut)
+            count("file:${filter.logFile}:cutBySize".toString(), cut)
+        }
     }
 
     // HTTP POST
@@ -2024,7 +2050,7 @@ private void notifyLine(Map item, Map filter, Map logEntry, String bridgeDni, Cl
     switch (step.action) {
         case "notify":
             if (remindMinutes(filter) > 0) rt.incChanged = true
-            count(f + (sendNotice(rt, filter, "${filter.label}: ${format()}".toString()) ? "sent" : "held"))
+            count(f + (sendNotice(rt, filter, noticeText(filter.label as String, format())) ? "sent" : "held"))
             break
         case "remind":
             rt.incChanged = true

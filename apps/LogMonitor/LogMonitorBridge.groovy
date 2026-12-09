@@ -32,7 +32,8 @@ import java.util.concurrent.atomic.AtomicInteger
 @Field static final long OWN_CLOSE_WINDOW_MS = 5000L
 // Keyed by device id: @Field static is shared by every bridge device of this type.
 // Frame accounting, by device id: received = notWatched + queueDropped + queueCleared + noType + ownDevice
-// + passed + parseFailed + the frames still queued (or in the drain's hands). Longs, merged (the sandbox refuses AtomicLong); saved in state
+// + passed + parseFailed + the frames still queued (or in the drain's hands). cut: messages cut to MAX_LINE_CHARS,
+// a note beside the balance, not a part of it. Longs, merged (the sandbox refuses AtomicLong); saved in state
 // every SAVE_EVERY_PASSES drain passes, so a restart loses at most that much.
 @Field static final ConcurrentHashMap<String, ConcurrentHashMap<String, Long>> FRAME_COUNTS = new ConcurrentHashMap<>()
 @Field static final ConcurrentHashMap<String, AtomicInteger> DRAIN_PASSES = new ConcurrentHashMap<>()
@@ -70,6 +71,7 @@ import java.util.concurrent.atomic.AtomicInteger
 @Field static final int DRAIN_BATCH = 200            // frames handed to the parent per drain()
 @Field static final long DRAIN_BUDGET_MS = 800L      // a drain() stops starting frames after this
 @Field static final int QUEUE_CAP = 2000             // frames beyond this are dropped and counted
+@Field static final int MAX_LINE_CHARS = 4096        // a longer message is cut, marked and counted (cut)
 @Field static final long BACKLOG_LIMIT_MS = 30000L   // queue at the cap this long: reconnect
 @Field static final int CLOSE_CONFIRM_SECS = 5
 @Field static final int PEER_DELAY_SECS = 20       // refreshPeers after the socket opens
@@ -467,7 +469,14 @@ private void processFrame(String message) {
         }
 
         // The socket sends the text HTML-escaped; undo exactly that, once.
-        if (logEntry.msg) logEntry.msg = unescapeLogText(logEntry.msg as String)
+        if (logEntry.msg) {
+            String msg = unescapeLogText(logEntry.msg as String)
+            // No output needs more, and the app logs each line it sends: the hub's cost of logging a
+            // line grows faster than its length.
+            String cut = cutLine(msg, MAX_LINE_CHARS)
+            if (!cut.is(msg)) count("cut")
+            logEntry.msg = cut
+        }
         if (logEntry.name) logEntry.name = unescapeLogText(logEntry.name as String)
 
         logTrace "Rcv: [${logEntry.type}/${logEntry.level}] ${logEntry.name}"
@@ -535,6 +544,17 @@ private void clearFrames() {
 // inverse, in one pass: text that itself holds an entity (a driver logging "&quot;") arrives as
 // written. unescapeHtml4 would keep &apos; (not an HTML 4 entity), and a second pass would decode
 // entities the source wrote.
+// s cut to at most max characters, its end replaced by a note of how many were cut. Never splits a
+// surrogate pair. Returns s itself when it fits.
+static String cutLine(String s, int max) {
+    if (s == null || s.length() <= max) return s
+    String note = " [cut: ${s.length() - max} characters]"
+    int keep = max - note.length() - 4   // the count in the note grows by at most four digits below
+    if (keep > 0 && Character.isHighSurrogate(s.charAt(keep - 1))) keep--
+    note = " [cut: ${s.length() - keep} characters]"
+    return s.substring(0, Math.max(keep, 0)) + note
+}
+
 static String unescapeLogText(String s) {
     if (s == null || s.indexOf('&') < 0) return s
     return s.replaceAll(/&(amp|lt|gt|quot|apos);/) { String all, String n ->

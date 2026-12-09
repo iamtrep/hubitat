@@ -85,6 +85,11 @@ t('the last notice keeps a long line whole, up to the summary limit') {
     assert huge.length() <= I.SUMMARY_MAX
     assert I.reminderText('all errors', [count: 2, firstAt: 0L], 'x' * 5000, MIN, utc).length() <= I.SUMMARY_MAX
 }
+t('the first notice of a long line is cut to fit Pushover too; a short one is sent as it is') {
+    String n = I.noticeText('all errors', 'x' * 5000)
+    assert n.length() == I.SUMMARY_MAX && n.startsWith('all errors: xxx') && n.endsWith('…')
+    assert I.noticeText('all errors', '[home/dev/error] X: boom') == 'all errors: [home/dev/error] X: boom'
+}
 t('a line seen once keeps no text, and the key stays short') {
     Map inc = [:]
     String line = 'x' * 3000
