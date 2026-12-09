@@ -114,7 +114,9 @@ preferences {
 // Pages
 // ============================================================================
 
-Map mainPage() {
+// The hub can pass the parameters of the last link followed (a delete link's filterId) when it draws
+// this page next; without a Map parameter that render fails.
+Map mainPage(Map params = null) {
     savePendingBridge()
     savePendingFilter()
 
