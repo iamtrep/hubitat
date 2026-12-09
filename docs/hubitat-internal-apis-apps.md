@@ -33,6 +33,7 @@ Installing and configuring app instances, export, import and clone, app status, 
 
 
 - `GET /installedapp/create/{appTypeId}` — creates an installed instance of an app type, returns the installed app ID *(probed 2.5.2.135)*
+  - For a `singleInstance: true` type that already has an installed instance, it makes none: the 302 leads to that instance's configure page *(probed 2.5.3.147, C-8 Pro, a user app type with one installed instance)*. Whether an instance never saved counts has not been checked.
 - `GET /installedapp/configure/{installedAppId}` — opens the configuration page for the instance *(probed 2.5.2.135)*
 - Newly-created top-level instances are **not visible to `/hub2/appsList` until configured at least once.** Capture the new id from the `302 Location` header on the `create` response — don't poll appsList *(probed 2.5.2.135)*.
 
