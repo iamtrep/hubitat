@@ -3,7 +3,8 @@
 // Mode 4 extraction test for LogMonitor.groovy's single-drainer pattern (drain), dedupe
 // (isDuplicate) and per-minute rate limit (isRateLimited, perMinuteLimit). The shipped functions and the static
 // maps they use are cut out of the source and run in a small host class; drainPass, now() and the
-// logger are stubs, so the test checks the guard and the re-check, not the outputs.
+// logger are stubs, so the test checks the guard and the re-check, not the outputs. Also the queues:
+// queueWork's cap on matched lines and its merging of control work (mergePostResult).
 // Run: groovy apps/LogMonitor/tests/test-drain.groovy      (no hub; ~3 s)
 import groovy.transform.Field
 import java.util.concurrent.CountDownLatch
@@ -21,10 +22,11 @@ String fn(String startMarker, String endMarker) {
     return src.substring(a, b)
 }
 // Static maps and constants, exactly as shipped (minus the @Field annotation)
-String fields = src.readLines().findAll { it =~ /^@Field static final .* (MAX_DEDUPE_HISTORY|RECENT_EVENTS|EVENTS_THIS_MINUTE|WORK|DRAINING)\b/ }
+String fields = src.readLines().findAll { it =~ /^@Field static final .* (MAX_DEDUPE_HISTORY|RECENT_EVENTS|EVENTS_THIS_MINUTE|WORK|DRAINING|MAX_MATCH_ITEMS|WORK_SIZE|WORK_DROPPED|CONTROL|NAMES_WORK|MAX_NAMES_WORK|HTTP_STOP_STATUSES)\b/ }
     .collect { it.replace('@Field ', '') }.join('\n')
-assert fields.readLines().size() == 5 : 'expected five shipped @Field lines'
+assert fields.readLines().size() == 12 : 'expected twelve shipped @Field lines'
 String drainSrc = fn('private void drain()', '\n}\n') + '\n}\n'
+String queueSrc = fn('private boolean queueWork(', '\n// One thread at a time')
 String filterKeySrc = fn('private String filterKey', '\n}\n') + '\n}\n'
 String dedupeSrc = fn('private boolean isDuplicate', '// ====')
 String limitSrc = fn('static int perMinuteLimit', '\n}\n') + '\n}\n'
@@ -40,9 +42,12 @@ ${fields}
     Closure pass = { ConcurrentLinkedQueue<Map> q -> }
     long now() { clock }
     void logDebug(String m) {}
+    List warnings = []
+    void logWarn(String m) { warnings << m }
     void drainPass(ConcurrentLinkedQueue<Map> q) { pass.call(q) }
 ${filterKeySrc}
 ${drainSrc}
+${queueSrc}
 ${dedupeSrc}
 ${limitSrc}
 }
@@ -50,7 +55,7 @@ return H
 """
 Class H = new GroovyShell().parse(host).run()
 def newHost = {
-    H.RECENT_EVENTS.clear(); H.EVENTS_THIS_MINUTE.clear(); H.WORK.clear(); H.DRAINING.clear()
+    [H.RECENT_EVENTS, H.EVENTS_THIS_MINUTE, H.WORK, H.DRAINING, H.WORK_SIZE, H.WORK_DROPPED, H.CONTROL, H.NAMES_WORK]*.clear()
     H.newInstance()
 }
 
@@ -126,16 +131,16 @@ t('threads that find a drainer leave; never two drainers; nothing left after the
         int n = inPass.incrementAndGet()
         maxIn.accumulateAndGet(n, { a, b -> Math.max(a, b) })
         Map item
-        while ((item = q.poll()) != null) { Thread.sleep(1); done.incrementAndGet() }
+        while ((item = h.pollMatch(q)) != null) { Thread.sleep(1); done.incrementAndGet() }
         inPass.decrementAndGet()
     }
     int threads = 16, each = 25
     CountDownLatch go = new CountDownLatch(1)
-    def q = H.WORK.computeIfAbsent('7', { k -> new java.util.concurrent.ConcurrentLinkedQueue<Map>() } as java.util.function.Function)
+    def q = h.workQueue('7')
     List<Thread> ts = (1..threads).collect { int tn ->
         Thread.start {
             go.await()
-            each.times { i -> q.add([kind: 'match', n: "${tn}-${i}"]); h.drain() }
+            each.times { i -> assert h.queueWork([kind: 'match', n: "${tn}-${i}"]); h.drain() }
         }
     }
     go.countDown()
@@ -144,6 +149,7 @@ t('threads that find a drainer leave; never two drainers; nothing left after the
     assert q.isEmpty() : "left in queue: ${q.size()}"
     assert done.get() == threads * each : "processed ${done.get()} of ${threads * each}"
     assert H.DRAINING.isEmpty()
+    assert H.WORK_SIZE['7'].get() == 0
 }
 t('an item added after the drainer\'s last poll is picked up by the drainer (re-check after release)') {
     def h = newHost()
@@ -169,6 +175,7 @@ t('drain with no queue or an empty queue does nothing and takes no lock') {
     h.pass = { qq -> ran = true }
     h.drain()
     H.WORK.put('7', new java.util.concurrent.ConcurrentLinkedQueue<Map>())
+    H.CONTROL.put('7', new java.util.concurrent.ConcurrentHashMap<String, Object>())
     h.drain()
     assert !ran
     assert H.DRAINING.isEmpty()
@@ -180,6 +187,69 @@ t('the drain lock is released when a pass throws') {
     h.pass = { qq -> qq.poll(); throw new IllegalStateException('boom') }
     try { h.drain() } catch (IllegalStateException e) {}
     assert H.DRAINING.isEmpty()
+}
+
+// --- queues
+t('matched lines past MAX_MATCH_ITEMS are dropped, newest first, and counted per bridge and filter') {
+    def h = newHost()
+    int cap = H.MAX_MATCH_ITEMS
+    cap.times { i -> assert h.queueWork([kind: 'match', n: i, bridgeDni: 'b1', filterIds: ['1']]) }
+    assert !h.queueWork([kind: 'match', n: 'x', bridgeDni: 'b2', filterIds: ['1', '2']])
+    assert !h.queueWork([kind: 'match', n: 'y', bridgeDni: 'b2', filterIds: ['2']])
+    def q = H.WORK['7']
+    assert q.size() == cap && H.WORK_SIZE['7'].get() == cap && q.peek().n == 0
+    Map d = H.WORK_DROPPED['7'].collectEntries { k, v -> [k, v.get()] }
+    assert d == [total: 2, 'bridge:b2': 2, 'filter:1': 1, 'filter:2': 2]
+    h.pollMatch(q)
+    assert h.queueWork([kind: 'match', n: 'z', bridgeDni: 'b1', filterIds: ['1']])   // room again
+    assert H.WORK_SIZE['7'].get() == cap
+}
+t('control work never takes a match slot, and repeats merge: one tick, the latest prune, the latest peers per bridge') {
+    def h = newHost()
+    H.MAX_MATCH_ITEMS.times { h.queueWork([kind: 'match', bridgeDni: 'b', filterIds: []]) }
+    500.times { assert h.queueWork([kind: 'tick']) }
+    h.queueWork([kind: 'prune', keep: ['a']]); h.queueWork([kind: 'prune', keep: ['b']])
+    h.queueWork([kind: 'peers', dni: 'd1', peers: [apps: ['1']]]); h.queueWork([kind: 'peers', dni: 'd1', peers: null])
+    h.queueWork([kind: 'peers', dni: 'd2', peers: [apps: ['2']]])
+    Map c = H.CONTROL['7']
+    assert c.keySet() == ['tick', 'prune', 'peers|d1', 'peers|d2'] as Set
+    assert c.prune == ['b'] as Set && c['peers|d1'] == [peers: null] && c['peers|d2'].peers.apps == ['2']
+    assert !H.WORK_DROPPED['7']?.get('total')
+}
+t('POST results merge per URL: counts, a stop status sticks, the last result decides') {
+    def h = newHost()
+    h.queueWork([kind: 'post', url: 'u1', ok: false, status: 500, reason: 'HTTP 500', retryAfter: 30L])
+    h.queueWork([kind: 'post', url: 'u1', ok: false, status: 404, reason: 'HTTP 404'])
+    h.queueWork([kind: 'post', url: 'u1', ok: true, status: 200])
+    h.queueWork([kind: 'post', url: 'u2', ok: false, status: 503, reason: 'HTTP 503', retryAfter: 60L])
+    Map u1 = H.CONTROL['7']['post|u1'], u2 = H.CONTROL['7']['post|u2']
+    assert u1.ok == 1 && u1.failed == 2 && u1.stop && u1.lastOk && u1.reason == 'HTTP 404'
+    assert u2.failed == 1 && !u2.stop && !u2.lastOk && u2.retryAfter == 60L
+}
+t('POST results merged from many threads lose none') {
+    def h = newHost()
+    CountDownLatch go = new CountDownLatch(1)
+    List<Thread> ts = (1..8).collect { Thread.start { go.await(); 500.times { h.queueWork([kind: 'post', url: 'u', ok: false, status: 500]) } } }
+    go.countDown(); ts*.join()
+    assert H.CONTROL['7']['post|u'].failed == 4000
+}
+t('a clearAliases drops alias reads still waiting; reads after it stay; reads are capped') {
+    def h = newHost()
+    h.queueWork([kind: 'names', names: ['a']])
+    h.queueWork([kind: 'clearAliases'])
+    h.queueWork([kind: 'names', names: ['b']])
+    assert H.NAMES_WORK['7']*.names == [['b']]
+    (H.MAX_NAMES_WORK - 1).times { assert h.queueWork([kind: 'names', names: []]) }
+    assert !h.queueWork([kind: 'names', names: []])
+    assert h.warnings.size() == 1
+}
+t('drain runs a pass for control work alone') {
+    def h = newHost()
+    int passes = 0
+    h.pass = { qq -> passes++; H.CONTROL['7'].clear() }
+    h.queueWork([kind: 'tick'])
+    h.drain()
+    assert passes == 1 && H.DRAINING.isEmpty()
 }
 
 println "\n${pass} passed, ${fail} failed"

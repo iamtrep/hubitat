@@ -48,6 +48,17 @@ import java.util.regex.Pattern
 // The code version each instance has checked since the last push, so one log line runs checkVersion().
 @Field static final ConcurrentHashMap<String, String> VERSION_CHECKED = new ConcurrentHashMap<>()
 @Field static final int MAX_WORK_PER_PASS = 200
+// WORK holds matched lines only, at most MAX_MATCH_ITEMS per app (WORK_SIZE counts them: a queue's size() walks
+// it); a line past the cap is dropped and counted in WORK_DROPPED (total, bridge:<dni>, filter:<id>).
+@Field static final int MAX_MATCH_ITEMS = 2000
+@Field static final ConcurrentHashMap<String, AtomicInteger> WORK_SIZE = new ConcurrentHashMap<>()
+@Field static final ConcurrentHashMap<String, ConcurrentHashMap<String, AtomicInteger>> WORK_DROPPED = new ConcurrentHashMap<>()
+// Control work, merged so it can't pile up: tick, clearAliases (true), prune (the latest set to keep),
+// peers|<dni> ([peers: map or null]), post|<url> (results merged by mergePostResult).
+@Field static final ConcurrentHashMap<String, ConcurrentHashMap<String, Object>> CONTROL = new ConcurrentHashMap<>()
+// Parts of the alias list's daily read: three a read, one a Done; the cap guards a bug.
+@Field static final ConcurrentHashMap<String, ConcurrentLinkedQueue<Map>> NAMES_WORK = new ConcurrentHashMap<>()
+@Field static final int MAX_NAMES_WORK = 16
 // Last warn about a filter whose stored pattern no longer compiles, keyed "appId:filterId".
 // Loss costs one extra warn.
 @Field static final ConcurrentHashMap<String, Long> PATTERN_WARNED = new ConcurrentHashMap<>()
@@ -600,7 +611,7 @@ void uninstalled() {
     NAME_ORDER.keySet().removeIf { it.startsWith("${app.id}:") }
     SLOW_PATTERNS.keySet().removeIf { it.startsWith("${app.id}:") }
     String k = app.id.toString()
-    [WORK, DRAINING, RUNTIME, VERSION_CHECKED, PEERS].each { Map m -> m.remove(k) }
+    [WORK, WORK_SIZE, WORK_DROPPED, CONTROL, NAMES_WORK, DRAINING, RUNTIME, VERSION_CHECKED, PEERS].each { Map m -> m.remove(k) }
 }
 
 // ============================================================================
@@ -947,8 +958,85 @@ private String slowPatternError(String text) {
 // Queued work
 // ============================================================================
 
-private void queueWork(Map item) {
-    WORK.computeIfAbsent(app.id.toString(), { String k -> new ConcurrentLinkedQueue<Map>() } as java.util.function.Function).add(item)
+private boolean queueWork(Map item) {
+    String k = app.id.toString()
+    switch (item.kind) {
+        case "match":
+            AtomicInteger size = WORK_SIZE.computeIfAbsent(k, { String x -> new AtomicInteger() } as java.util.function.Function)
+            if (size.incrementAndGet() > MAX_MATCH_ITEMS) {
+                size.decrementAndGet()
+                countWorkDropped(k, item)
+                return false
+            }
+            workQueue(k).add(item)
+            return true
+        case "names":
+            ConcurrentLinkedQueue<Map> nq = NAMES_WORK.computeIfAbsent(k, { String x -> new ConcurrentLinkedQueue<Map>() } as java.util.function.Function)
+            if (nq.size() >= MAX_NAMES_WORK) {
+                logWarn "Name aliases: ${nq.size()} reads of the hub's names are already waiting; this one is skipped"
+                return false
+            }
+            nq.add(item)
+            return true
+    }
+    ConcurrentHashMap<String, Object> c = CONTROL.computeIfAbsent(k, { String x -> new ConcurrentHashMap<String, Object>() } as java.util.function.Function)
+    switch (item.kind) {
+        case "post":
+            c.compute("post|${item.url ?: ''}".toString(), { String x, Object old -> mergePostResult(old as Map, item) } as java.util.function.BiFunction)
+            break
+        case "peers":
+            c.put("peers|${item.dni}".toString(), [peers: item.peers])
+            break
+        case "prune":
+            c.put("prune", new HashSet((item.keep ?: []) as Collection))
+            break
+        case "clearAliases":
+            NAMES_WORK.get(k)?.clear()   // the last request wins, as it did when both shared one queue
+            c.put("clearAliases", Boolean.TRUE)
+            break
+        default:
+            c.put(item.kind as String, Boolean.TRUE)
+    }
+    return true
+}
+
+private ConcurrentLinkedQueue<Map> workQueue(String k) {
+    return WORK.computeIfAbsent(k, { String x -> new ConcurrentLinkedQueue<Map>() } as java.util.function.Function)
+}
+
+// The next matched line, with the queue's count kept in step.
+private Map pollMatch(ConcurrentLinkedQueue<Map> q) {
+    Map item = q.poll()
+    if (item != null) WORK_SIZE.get(app.id.toString())?.decrementAndGet()
+    return item
+}
+
+private void countWorkDropped(String k, Map item) {
+    ConcurrentHashMap<String, AtomicInteger> m = WORK_DROPPED.computeIfAbsent(k, { String x -> new ConcurrentHashMap<String, AtomicInteger>() } as java.util.function.Function)
+    List<String> keys = ["total", "bridge:${item.bridgeDni}".toString()] + ((item.filterIds ?: []) as List).collect { "filter:${it}".toString() }
+    keys.each { String key -> m.computeIfAbsent(key, { String x -> new AtomicInteger() } as java.util.function.Function).incrementAndGet() }
+}
+
+private boolean workPending(String k) {
+    ConcurrentLinkedQueue<Map> q = WORK.get(k)
+    return (q != null && !q.isEmpty()) || CONTROL.get(k)?.size() || NAMES_WORK.get(k)?.size()
+}
+
+// POST results for one URL since the drain last looked: counts, and the last result, which decides
+// whether the URL backs off.
+static Map mergePostResult(Map old, Map r) {
+    Map m = old != null ? new LinkedHashMap(old) : [url: r.url, ok: 0, failed: 0, stop: false]
+    if (r.ok) m.ok = (m.ok as int) + 1
+    else {
+        m.failed = (m.failed as int) + 1
+        if ((r.status as int) in HTTP_STOP_STATUSES) m.stop = true
+    }
+    m.lastOk = r.ok as boolean
+    m.shown = r.shown
+    m.status = r.status
+    m.reason = r.reason ?: m.reason
+    m.retryAfter = r.ok ? m.retryAfter : r.retryAfter
+    return m
 }
 
 // One thread at a time does the queued work, as a serial executor does: a caller that finds another
@@ -956,11 +1044,10 @@ private void queueWork(Map item) {
 // letting go, so an item added after its last poll is not stranded.
 private void drain() {
     String k = app.id.toString()
-    ConcurrentLinkedQueue<Map> q = WORK.get(k)
-    while (q != null && !q.isEmpty()) {
+    while (workPending(k)) {
         if (DRAINING.putIfAbsent(k, Boolean.TRUE) != null) return
         try {
-            drainPass(q)
+            drainPass(workQueue(k))
         } finally {
             DRAINING.remove(k)
         }
@@ -1056,9 +1143,10 @@ private void drainPass(ConcurrentLinkedQueue<Map> q) {
     Map<String, StringBuilder> rows = [:]   // file name -> rows, written once per pass
     Set<String> dirty = [] as Set
     List<Map> filters = (state.filters ?: []) as List<Map>
+    runControl(rt, filters, dirty)
     Map item
     int n = 0
-    while (n < MAX_WORK_PER_PASS && (item = q.poll()) != null) {
+    while (n < MAX_WORK_PER_PASS && (item = pollMatch(q)) != null) {
         n++
         try {
             switch (item.kind) {
@@ -1071,48 +1159,15 @@ private void drainPass(ConcurrentLinkedQueue<Map> q) {
                     }
                     if (views.learned) rt.aliasDirty = true
                     break
-                case "names":
-                    if (registerNames(rt, item.names as List, (item.skip ?: []) as List)) dirty << "aliases"
-                    if (item.seed != null && seedPart(rt.seed as Map, item.seed.toString(), item.part as String, item.names as List)) {
-                        int dropped = pruneNames(rt.aliases as Map, rt.seen as Map, (rt.seed as Map).names as Set, epochDay(now()))
-                        (rt.seed as Map).clear()
-                        if (dropped) {
-                            NAME_ORDER.keySet().removeIf { it.startsWith("${app.id}:") }
-                            dirty << "aliases"
-                            logDebug "Name aliases: ${dropped} names no longer on the hub or in the logs dropped"
-                        }
-                    }
-                    break
-                case "clearAliases":
-                    (rt.aliases as Map).clear()
-                    (rt.seen as Map).clear()
-                    NAME_ORDER.keySet().removeIf { it.startsWith("${app.id}:") }
-                    dirty << "aliases"
-                    break
-                case "post":
-                    recordPostResult(rt, item)
-                    dirty << "backoff"
-                    break
-                case "tick":
-                    incidentTick(rt, filters)
-                    if (rt.incTouched) dirty << "incidents"
-                    if (rt.notifyChanged) dirty << "notify"
-                    break
-                case "peers":
-                    Map all = applyPeers((atomicState.bridgePeers ?: [:]) as Map, item.dni as String, item.peers as Map)
-                    if (all != null) {
-                        atomicState.bridgePeers = all
-                        PEERS.remove(app.id.toString())
-                    }
-                    break
-                case "prune":
-                    Set keep = (item.keep ?: []) as Set
-                    if ((rt.backoff as Map).keySet().removeIf { !(it in keep) }) dirty << "backoff"
-                    break
             }
         } catch (Exception e) {
             logWarn "Queued ${item.kind} failed: ${maskSecrets(e.message)}"
         }
+    }
+    int dropped = WORK_DROPPED.get(app.id.toString())?.get("total")?.get() ?: 0
+    if (dropped > ((rt.dropWarnedAt ?: 0) as int) && warnDue(LOSS_WARNED, "${app.id}:work".toString(), now(), 3600000L)) {
+        logWarn "${dropped - ((rt.dropWarnedAt ?: 0) as int)} matched lines were dropped: ${MAX_MATCH_ITEMS} were already waiting for the outputs"
+        rt.dropWarnedAt = dropped
     }
     rows.each { String file, StringBuilder sb -> appendToFile(rt, file, sb.toString()) }
     // atomicState, written while this thread holds the drain: a state write would be saved when this
@@ -1147,6 +1202,73 @@ private void drainPass(ConcurrentLinkedQueue<Map> q) {
             ["notifyHold", "incidents", "httpBackoff"].each { atomicState.remove(it) }
             rt.legacyKeys = false
         }
+    }
+}
+
+// Control work, all of it, before the pass's matched lines: peers, POST results, then prune (so a result
+// for a URL just removed doesn't bring its backoff back), clearAliases, the alias reads, then the tick.
+private void runControl(Map rt, List<Map> filters, Set<String> dirty) {
+    String k = app.id.toString()
+    ConcurrentHashMap<String, Object> c = CONTROL.get(k)
+    List<String> keys = c != null ? (c.keySet() as List<String>) : []
+    keys.findAll { it.startsWith("peers|") }.each { String key ->
+        Map v = c.remove(key) as Map
+        if (v == null) return
+        control("peers") {
+            Map all = applyPeers((atomicState.bridgePeers ?: [:]) as Map, key.substring(6), v.peers as Map)
+            if (all != null) {
+                atomicState.bridgePeers = all
+                PEERS.remove(k)
+            }
+        }
+    }
+    keys.findAll { it.startsWith("post|") }.each { String key ->
+        Map r = c.remove(key) as Map
+        if (r == null) return
+        control("post") {
+            recordPostResult(rt, r)
+            dirty << "backoff"
+        }
+    }
+    Set keep = c?.remove("prune") as Set
+    if (keep != null) control("prune") {
+        if ((rt.backoff as Map).keySet().removeIf { !(it in keep) }) dirty << "backoff"
+    }
+    if (c?.remove("clearAliases") != null) control("clearAliases") {
+        (rt.aliases as Map).clear()
+        (rt.seen as Map).clear()
+        NAME_ORDER.keySet().removeIf { it.startsWith("${app.id}:") }
+        dirty << "aliases"
+    }
+    ConcurrentLinkedQueue<Map> nq = NAMES_WORK.get(k)
+    Map item
+    while (nq != null && (item = nq.poll()) != null) {
+        Map part = item
+        control("names") {
+            if (registerNames(rt, part.names as List, (part.skip ?: []) as List)) dirty << "aliases"
+            if (part.seed != null && seedPart(rt.seed as Map, part.seed.toString(), part.part as String, part.names as List)) {
+                int dropped = pruneNames(rt.aliases as Map, rt.seen as Map, (rt.seed as Map).names as Set, epochDay(now()))
+                (rt.seed as Map).clear()
+                if (dropped) {
+                    NAME_ORDER.keySet().removeIf { it.startsWith("${app.id}:") }
+                    dirty << "aliases"
+                    logDebug "Name aliases: ${dropped} names no longer on the hub or in the logs dropped"
+                }
+            }
+        }
+    }
+    if (c?.remove("tick") != null) control("tick") {
+        incidentTick(rt, filters)
+        if (rt.incTouched) dirty << "incidents"
+        if (rt.notifyChanged) dirty << "notify"
+    }
+}
+
+private void control(String kind, Closure work) {
+    try {
+        work()
+    } catch (Exception e) {
+        logWarn "Queued ${kind} failed: ${maskSecrets(e.message)}"
     }
 }
 
@@ -1798,20 +1920,22 @@ void httpPostCallback(resp, data) {
     drain()
 }
 
+// r: the results for one URL merged by mergePostResult. The last one decides: a success clears the
+// backoff, a failure adds every failure since the drain last looked.
 private void recordPostResult(Map rt, Map r) {
     String url = r.url as String    // the ciphertext, which keys the backoff
     Map all = rt.backoff as Map
-    if (r.ok) {
+    if (r.lastOk) {
         if (url) all.remove(url)
         return
     }
     if (!url) {
-        logWarn "HTTP POST failed: ${r.reason}"
+        logWarn "HTTP POST failed: ${r.reason}${(r.failed as int) > 1 ? " (${r.failed} failures)" : ""}"
         return
     }
     Map b = (all[url] ?: [failures: 0]) as Map
-    b.failures = (b.failures as int) + 1
-    if ((r.status as int) in HTTP_STOP_STATUSES) {
+    b.failures = (b.failures as int) + (r.failed as int)
+    if (r.stop) {
         b.stopped = true
         logWarn "HTTP POST to ${r.shown} failed (${r.reason}); POSTs to this URL stopped until a filter using it is saved again"
     } else {

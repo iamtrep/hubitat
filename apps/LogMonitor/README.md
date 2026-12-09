@@ -243,7 +243,7 @@ timestamp,bridge,type,level,"name","msg"
 
 ## Performance
 
-Each bridge reads every log line of its hub and keeps only those whose type and level some filter watches; the rest are discarded on arrival. The kept lines wait in a queue of at most 2000, and once a second the bridge passes up to 200 of them to the app, which checks each against every filter. A line that arrives while the queue is full is dropped and counted; if the queue stays full for 30 s, the bridge logs a warning with the count and reconnects. Lines from different bridges are checked at the same time; the outputs of matching lines (notifications, file rows, POSTs) run one line at a time, and rows for the same file are written together, so a burst of matches costs one file rewrite instead of one per row. Watching `debug` or `trace` levels, or a remote hub that logs heavily, adds the most load. Masking runs only on lines a filter sends, after the rate limit; a held-back line is masked only when it sends a notice or becomes its incident's text. With *Hide private details*, the app keeps the names it knows (up to 2000) in its state, saved at most once a minute.
+Each bridge reads every log line of its hub and keeps only those whose type and level some filter watches; the rest are discarded on arrival. The kept lines wait in a queue of at most 2000, and once a second the bridge passes up to 200 of them to the app, which checks each against every filter. A line that arrives while the queue is full is dropped and counted; if the queue stays full for 30 s, the bridge logs a warning with the count and reconnects. Lines from different bridges are checked at the same time; the outputs of matching lines (notifications, file rows, POSTs) run one line at a time, and rows for the same file are written together, so a burst of matches costs one file rewrite instead of one per row. At most 2000 matched lines wait for their outputs; a line that matches while 2000 are waiting is dropped and counted, and the app logs a warning with the count at most once an hour. The app's own scheduled work (incident endings, summaries, POST results) never waits behind matched lines. Watching `debug` or `trace` levels, or a remote hub that logs heavily, adds the most load. Masking runs only on lines a filter sends, after the rate limit; a held-back line is masked only when it sends a notice or becomes its incident's text. With *Hide private details*, the app keeps the names it knows (up to 2000) in its state, saved at most once a minute.
 
 ## File Structure
 
@@ -255,6 +255,8 @@ LogMonitor/
   tests/test-filters.groovy # Offline tests for pattern matching and the loop-guard decisions
   tests/test-bridge-queue.groovy # Offline tests for the bridge's queue helpers and the remote hub's Log Monitor instances
   tests/test-aliases.groovy # Offline tests for the name alias list, its cap and its daily cleanup
+  tests/test-drain.groovy   # Offline tests for the one-at-a-time drain, its queues, dedupe and the rate limit
+  tests/test-saves.groovy   # Offline tests for what the drain saves and the peer list changes
 ```
 
 ## License
