@@ -1830,7 +1830,10 @@ private Long retryAfterSeconds(resp) {
 @Field static final List<List> KEY_VALUE = [
     [~/(["'])([A-Za-z_][A-Za-z0-9_.-]*)\1\s*:\s*(["'])((?:\\.|(?!\3)[^\\])*+)\3/, 2, 4, true],
     [~/(?<![A-Za-z0-9_"'])([A-Za-z_][A-Za-z0-9_.-]*)\s*[:=]\s*(["'])((?:\\.|(?!\2)[^\\])*+)\2/, 1, 3, true],
-    [~/(?<![A-Za-z0-9_"'])([A-Za-z_][A-Za-z0-9_.-]*)(?:=|:[ \t]*)([^\s"',;&\]\)}<>]+)/, 1, 2, false]
+    [~/(?<![A-Za-z0-9_"'])([A-Za-z_][A-Za-z0-9_.-]*)(?:=|:[ \t]*)([^\s"',;&\]\)}<>]+)/, 1, 2, false],
+    // Prose, no separator: API key 'value', password "value" (Pushover Notifications logs its keys so).
+    // The key's words are joined with "_" before the secret-name test.
+    [~/(?i)(?<![A-Za-z0-9_"'])((?:[A-Za-z]+[ \t]+)?(?:key|token|password|passphrase|secret))[ \t]+(["'])((?:\\.|(?!\2)[^\\])*+)\2/, 1, 3, true]
 ]
 
 // Identifiers, masked only for a filter that hides private details.
@@ -1924,7 +1927,7 @@ static String maskSecrets(String s) {
         // A match that isn't a secret is searched again from inside its value: a URL first
         // matches as key "https" and would step over its ?access_token=.
         while (pos < s.length() && mm.find(pos)) {
-            String key = mm.group(kg), val = mm.group(vg)
+            String key = mm.group(kg).replaceAll(/[ \t]+/, "_"), val = mm.group(vg)
             if (secretValue(key, val, kv[3] as boolean) &&
                     addSpan(spans, mm.start(vg), mm.end(vg), PASSWORD_KEY.matcher(key).find() ? BULLETS : tokenMask(val))) {
                 pos = mm.end()

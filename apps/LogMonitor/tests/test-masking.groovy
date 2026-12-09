@@ -39,6 +39,10 @@ String JWTV = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkw.c2lnbmF0dXJlMTIzNDU
     ['JWT',                    "jwt ${JWTV}", JWTV, "jwt ${B}NDU2"],
     ['bare UUID',              "token is ${TOKEN}", TOKEN, "token is ${B}a7b8"],
     ['private key body',       '-----BEGIN PRIVATE KEY----- MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw -----END PRIVATE KEY-----', 'MIIEvQIBADANBgkqhkiG9w0', "KEY----- ${B} -----END"],
+    // Pushover Notifications (ogiewon) on badly formatted keys: prose, no ':' or '=' between key and value.
+    ['prose key, Pushover API', "deviceNotification() - API key '${KEY}' or User key 'u7Hd2Kq9Lm4Pw8Zx3Rt6' is not properly formatted!", KEY, "API key '${B}Z3nB' or"],
+    ['prose key, Pushover user', "deviceNotification() - API key '${KEY}' or User key 'u7Hd2Kq9Lm4Pw8Zx3Rt6' is not properly formatted!", 'u7Hd2Kq9Lm4Pw8Zx3Rt6', "User key '${B}3Rt6' is"],
+    ['prose password',         "login failed with password \"hunter2pass\" for bob", 'hunter2pass', "password \"${B}\" for"],
     ['URISyntaxException',     "Illegal character in query at index 40: https://h.example/x?token=${KEY} y", KEY, "token=${B}Z3nB"],
 ].each { List c ->
     t("secret: ${c[0]}", {
@@ -58,6 +62,8 @@ String JWTV = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkw.c2lnbmF0dXJlMTIzNDU
     'http://192.168.7.86/apps/api/12/devices/all',
     'GET /local/hub_inspector_ui.html done',
     'apiKey: ${settings.key}',
+    "Press the key 'A' twice",
+    "API key 'true' or User key 'null'",
 ].each { String line ->
     t("unchanged: ${line}", { assert M.maskSecrets(line) == line })
 }

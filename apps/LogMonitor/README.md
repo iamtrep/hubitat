@@ -68,7 +68,7 @@ The app also logs each line it sends, at info level.
 | A bare UUID (Hubitat's access tokens are UUIDs) | `••••••••a7b8` |
 | The body of a PEM private key | `-----BEGIN PRIVATE KEY----- •••••••• -----END PRIVATE KEY-----` |
 
-A key that only describes a secret (`tokenExpiry`, `authUrl`, `passwordSet: true`) is left as is.
+A value written after a secret-looking key without `:` or `=` (`API key '…'`, `password "…"`) is masked the same way. A key that only describes a secret (`tokenExpiry`, `authUrl`, `passwordSet: true`) is left as is.
 
 **Private details are hidden per filter**, with *Hide private details* (off by default):
 
