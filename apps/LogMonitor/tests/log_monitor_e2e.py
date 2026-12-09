@@ -38,6 +38,7 @@ FILE = "zz-lm-e2e.csv"
 FILE_DEDUPE = "zz-lm-e2e-dedupe.csv"
 FILE_OWN = "zz-lm-e2e-own.csv"
 FILE_BURST = "zz-lm-e2e-burst.csv"
+FILE_SIZE = "zz-lm-e2e-size.csv"
 NOTIFY_LABEL = "e2e notify & it's <ok>"
 # The app saves its counts when a notification, incident or POST backoff changes, else once a minute:
 # a barrier on a count alone waits past that minute.
@@ -83,9 +84,10 @@ class E2E:
 
     def add_filter(self, label, values, notify=False):
         n = len(self.filters())
-        v = {"fLabel": label, "fDedupeWindow": 0, "fMaxPerMinute": 0, **values}
+        v = {"fLabel": label, "fDedupeWindow": 0, "fMaxPerMinute": 0}
         if notify:
             v.update({"fOutputNotify": True, f"notifyDevices_{n}": [self.rig.label_to_id[NOTIFY]], "fRemindAfter": 0})
+        v.update(values)
         err = self.rig.save_page("filterPage", v)
         f = next((f for f in self.filters() if f.get("label") == label), None)
         if err or f is None:
@@ -121,6 +123,22 @@ class E2E:
                 self.t.fail(f"timed out after {timeout}s waiting for {what}")
                 return None
             time.sleep(0.5)
+
+    def warm_up(self, prefix):
+        """Logs a new line every 2 s until one reaches the file; returns the try it took."""
+        for k in range(45):
+            self.emit(EMIT, "info", f"{tag(prefix + str(k))} warm-up")
+            if self.wait_quiet(lambda: [r for r in self.file_rows() if r and f"LMT{RUN}-{prefix}" in r[-1]], 2):
+                return k + 1
+        bh.die("no warm-up line reached the file in 90 s: the bridge is not passing lines")
+
+    def incident_count(self, filter_id):
+        incs = ((self.rig.app_state().get("drainState") or {}).get("incidents")) or {}
+        return max([int(i.get("count") or 0) for i in incs.values() if str(i.get("filterId")) == str(filter_id)] or [0])
+
+    def bridge_count(self, key):
+        bc = ((self.rig.app_state().get("drainState") or {}).get("bridgeCounts")) or {}
+        return sum(int(((c or {}).get("counts") or {}).get(key) or 0) for c in bc.values())   # {dni: {counts:, since:}}
 
     def wait_quiet(self, probe, timeout):
         """As wait, but a timeout is no failure: for a retry loop's single try."""
@@ -191,6 +209,9 @@ def main(argv):
 
     t.section("Filters")
     e.clear_filters()
+    err = rig.app_settings({"logFileMaxKb": 512})          # a run that stopped early may have left it low
+    if err:
+        bh.die(f"could not reset the file size limit: {err}")
     fn = e.add_filter(NOTIFY_LABEL, {"fLevels": ["warn"], "fDeviceIds": f"{em},{cap}", "fIncludePattern": f"LMT{RUN}",
                                      "fExcludePattern": "SKIP"}, notify=True)
     ff = e.add_filter("e2e file", {"fLevels": ["info", "warn", "error"], "fDeviceIds": f"{em},{em2}",
@@ -201,6 +222,10 @@ def main(argv):
     fo = e.add_filter("e2e own app", {"fMonitorDev": False, "fMonitorApp": True, "fMonitorSys": False, "fLevels": ["info"],
                                       "fAppIds": str(rig.instance_id), "fIncludePattern": f"LMT{RUN}",
                                       "fOutputLog": True, "fLogFile": FILE_OWN})
+    fi = e.add_filter("e2e incident", {"fLevels": ["warn"], "fDeviceIds": em, "fIncludePattern": f"LMT{RUN}-I",
+                                       "fDedupeWindow": 120, "fRemindAfter": 60}, notify=True)
+    fs = e.add_filter("e2e size", {"fLevels": ["warn"], "fDeviceIds": em, "fIncludePattern": f"LMT{RUN}-S",
+                                   "fOutputLog": True, "fLogFile": FILE_SIZE})
     server = None
     fp = None
     if e.sim:
@@ -209,21 +234,13 @@ def main(argv):
         fp = e.add_filter("e2e post", {"fLevels": ["warn"], "fDeviceIds": em, "fIncludePattern": f"LMT{RUN}",
                                        "fOutputHttp": True, "fHttpUrl": f"http://127.0.0.1:{server.server_port}/lm"})
     t.ok(f"filters made: notify {fn}, file {ff}" + (f", post {fp}" if fp else ""))
-    every = [x for x in (fn, ff, fd, fo, fp) if x]
+    every = [x for x in (fn, ff, fd, fo, fi, fs, fp) if x]
     own0 = e.count("e.ownLine")
 
     t.section("Pipeline ready")
     # The bridge connects 60 s after a hub start (a fresh sim has just started), and a filter save
     # makes it fetch the watched levels again. Each try logs a new line, until one reaches the file.
-    ready = None
-    for k in range(45):
-        e.emit(EMIT, "info", f"{tag('w' + str(k))} warm-up")
-        ready = e.wait_quiet(lambda: [r for r in e.file_rows() if r and f"LMT{RUN}-w" in r[-1]], 2)
-        if ready:
-            break
-    if not ready:
-        bh.die("no warm-up line reached the file in 90 s: the bridge is not passing lines")
-    t.ok(f"a warm-up line reached the file (try {k + 1})")
+    t.ok(f"a warm-up line reached the file (try {e.warm_up('w')})")
 
     t.section("Levels and outputs")
     e.emit(EMIT, "warn", f"{tag(1)} boiler fault")
@@ -339,6 +356,44 @@ def main(argv):
         else:
             t.fail(f"{label}: not saved, but no notice: {note!r}")
 
+    t.section("Held-back lines in their incident")
+    held0, merged0 = e.count(f"f:{fi}:limitedForIncident"), e.count(f"f:{fi}:merged")
+    for _ in range(3):
+        e.emit(EMIT, "warn", f"{tag('I1')} keeps coming back")
+    if e.notified(f"e2e incident: [") and e.wait("two repeats held back and merged into the incident",
+                                                 lambda: e.count(f"f:{fi}:limitedForIncident") >= held0 + 2
+                                                 and e.count(f"f:{fi}:merged") >= merged0 + 2, COUNT_WAIT):
+        t.ok("repeats held back by dedupe still count in their incident")
+        if e.wait("the incident to count 3", lambda: e.incident_count(fi) >= 3, COUNT_WAIT):
+            t.ok("the incident counts every occurrence")
+        if e.sim and e.settled(every) is not None:
+            n = sum(1 for m in e.notifications() if (m or "").startswith("e2e incident: ") and tag("I1") in m)
+            if n == 1 and e.incident_count(fi) == 3:
+                t.ok("the incident sent one notification")
+            else:
+                t.fail(f"{n} notifications and an incident count of {e.incident_count(fi)}, not 1 and 3")
+
+    t.section("File size cut")
+    err = rig.app_settings({"logFileMaxKb": 16})
+    if err:
+        t.fail(f"could not set the file size limit: {err}")
+    else:
+        e.warm_up("sw")                      # the save restarts the bridge's watch
+        # Rows already written that a later write drops are not counted as cut: only new rows that do
+        # not fit are (cutBySize). So the case checks the file itself.
+        pad = "x" * 300
+        for k in range(1, 71):
+            e.emit(EMIT, "warn", f"{tag('S' + str(k))} {pad}")
+        if e.row(tag("S70") + " ", FILE_SIZE, 60):
+            text = rig.local_file(FILE_SIZE) or ""
+            size = len(text.encode("utf-8"))
+            first = [r for r in e.file_rows(FILE_SIZE) if r and tag("S1") + " " in r[-1]]
+            if size <= 16 * 1024 and not first:
+                t.ok(f"past 16 KB the oldest rows go and the newest stays ({size} bytes)")
+            else:
+                t.fail(f"the file is {size} bytes and its first row is {'kept' if first else 'gone'}")
+        rig.app_settings({"logFileMaxKb": 512})
+
     if e.sim:
         t.section("A burst with no rate limit (sim)")
         fb = e.add_filter("e2e burst", {"fLevels": ["warn"], "fDeviceIds": em, "fIncludePattern": f"{tag(14)} ",
@@ -357,6 +412,7 @@ def main(argv):
 
         t.section("A dropped line and a socket close (sim)")
         gaps0 = e.gaps()
+        own_dev0 = e.bridge_count("ownDevice")
         e.sim_faults([{"match": tag(8), "action": "drop"}, {"match": tag(9), "action": "close", "times": 1}])
         e.emit(EMIT, "warn", f"{tag(8)} dropped on the socket")
         e.emit(EMIT, "warn", f"{tag(9)} closes the socket")
@@ -380,6 +436,9 @@ def main(argv):
                 t.fail(f"lines not notified exactly once across the break: {twice}")
             else:
                 t.ok("across a dropped line and a socket close, nothing is notified twice and nothing invented")
+            if e.wait("the bridge's own line after the reconnect to be left out",
+                      lambda: e.bridge_count("ownDevice") > own_dev0, COUNT_WAIT):
+                t.ok("the bridge leaves out its own device's line (WebSocket connected)")
             if e.gaps() == gaps0 + 1:
                 t.ok("the close shows on the main page as one more gap")
             else:
