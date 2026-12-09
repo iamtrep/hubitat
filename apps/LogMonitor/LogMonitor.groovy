@@ -1199,6 +1199,34 @@ private List<String> fileLossText() {
         (shared ? fileSharedLines(shared, now(), location.timeZone) : [])
 }
 
+// Each bridge's frame counts and since, for the save. A bridge that can't answer keeps its last saved counts.
+private Map collectFrameCounts() {
+    Map saved = ((atomicState.drainState as Map)?.bridgeCounts ?: [:]) as Map
+    Map out = [:]
+    ((state.bridges ?: []) as List<Map>).each { Map br ->
+        String dni = br.dni as String
+        try {
+            Map c = getChildDevice(dni)?.frameCounts() as Map
+            if (c != null) {
+                Map counts = new HashMap(c)
+                Long since = counts.remove("since") as Long
+                counts.remove("queued")
+                out[dni] = [counts: counts, since: since]
+                return
+            }
+        } catch (Exception e) {
+            logDebug "Bridge ${br.label}: frame counts not read (${e.message})"
+        }
+        if (saved[dni]) out[dni] = saved[dni]
+    }
+    return out
+}
+
+// Called by a bridge (not a command) after a restart: its counts as last saved, [counts:, since:], or null.
+Map savedFrameCounts(String bridgeDni) {
+    return (((atomicState.drainState as Map)?.bridgeCounts ?: [:]) as Map)[bridgeDni] as Map
+}
+
 void appButtonHandler(String btn) {
     if (btn == "resetCounts") resetCounts()
 }
@@ -1370,11 +1398,15 @@ private void drainPass(ConcurrentLinkedQueue<Map> q) {
     // The budget, held notifications, incidents and POST backoff are one key, written when any of them
     // changed (the budget at most once a minute, on the tick): a reboot or code update keeps them.
     if (rt.incChanged) dirty << "incidents"
-    // Counts ride along: with every change, and at least once a minute (the tick) while they move.
-    if ("tick" in dirty && counts().hashCode() != rt.countsSavedHash) dirty << "counts"
+    // Counts ride along: with every change, and at least once a minute (the tick) while they move. The
+    // bridges' counts are saved here too: a driver can't save its own safely (see the bridge's FRAME_COUNTS).
+    Map bridgeCounts = "tick" in dirty ? collectFrameCounts() : (rt.bridgeCounts ?: [:]) as Map
+    if ("tick" in dirty && [counts(), bridgeCounts].hashCode() != rt.countsSavedHash) dirty << "counts"
     if (dirty.any { it in ["backoff", "notify", "incidents", "counts"] }) {
-        rt.countsSavedHash = counts().hashCode()
-        atomicState.drainState = drainStateSnapshot(rt) + [counts: new HashMap(counts()), countsSince: COUNTS_SINCE.get(app.id.toString())]
+        rt.countsSavedHash = [counts(), bridgeCounts].hashCode()
+        rt.bridgeCounts = bridgeCounts
+        atomicState.drainState = drainStateSnapshot(rt) + [counts: new HashMap(counts()), countsSince: COUNTS_SINCE.get(app.id.toString()),
+                                                           bridgeCounts: bridgeCounts]
         rt.notifyChanged = false
         rt.incChanged = false
         rt.incTouched = false

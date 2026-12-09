@@ -33,11 +33,12 @@ import java.util.concurrent.atomic.AtomicInteger
 // Keyed by device id: @Field static is shared by every bridge device of this type.
 // Frame accounting, by device id: received = notWatched + queueDropped + queueCleared + noType + ownDevice
 // + passed + parseFailed + the frames still queued (or in the drain's hands). cut: messages cut to MAX_LINE_CHARS,
-// a note beside the balance, not a part of it. Longs, merged (the sandbox refuses AtomicLong); saved in state
-// every SAVE_EVERY_PASSES drain passes, so a restart loses at most that much.
+// a note beside the balance, not a part of it. Longs, merged (the sandbox refuses AtomicLong). Never in
+// state: a driver method that touches state saves the whole store when it ends, over what other executions
+// wrote meanwhile (wsConnected among them). The parent saves them once a minute and hands them back after
+// a restart (savedFrameCounts).
 @Field static final ConcurrentHashMap<String, ConcurrentHashMap<String, Long>> FRAME_COUNTS = new ConcurrentHashMap<>()
-@Field static final ConcurrentHashMap<String, AtomicInteger> DRAIN_PASSES = new ConcurrentHashMap<>()
-@Field static final int SAVE_EVERY_PASSES = 60
+@Field static final ConcurrentHashMap<String, Long> FRAME_COUNTS_SINCE = new ConcurrentHashMap<>()
 // Reset only once a connection has stayed open STABLE_SECS: a hub that closes right after the
 // handshake (a secured hub refusing an unauthenticated logsocket) must still back off.
 @Field static final ConcurrentHashMap<String, AtomicInteger> RECONNECT_ATTEMPTS = new ConcurrentHashMap<>()
@@ -155,7 +156,7 @@ void uninstalled() {
     OWN_CLOSE_AT.remove(device.id as String)
     PASSWORD_CACHE.remove(device.id as String)
     LAST_MESSAGE.remove(device.id as String)
-    [FRAMES, FRAMES_QUEUED, FRAME_COUNTS, DRAIN_PASSES, WANTED, FULL_SINCE, DRAIN_LAST, CLOSING_SEEN, VERSION_CHECKED].each { it.remove(device.id as String) }
+    [FRAMES, FRAMES_QUEUED, FRAME_COUNTS, FRAME_COUNTS_SINCE, WANTED, FULL_SINCE, DRAIN_LAST, CLOSING_SEEN, VERSION_CHECKED].each { it.remove(device.id as String) }
 }
 
 void deviceTypeUpdated() {
@@ -188,6 +189,8 @@ void initialize() {
 
     atomicState.remove("logsReceived")
     state.remove("logsReceived")
+    state.remove("frameCounts")        // kept by the parent now
+    state.remove("frameCountsSince")
 
     gapDown(gaps(), now())
     sendEvent(name: "connectionStatus", value: "initializing")
@@ -438,9 +441,6 @@ void drain() {
     } catch (Exception e) {
         logDebug "Drain error: ${e.message}"
     } finally {
-        if (DRAIN_PASSES.computeIfAbsent(key, { String k -> new AtomicInteger() } as java.util.function.Function).incrementAndGet() % SAVE_EVERY_PASSES == 0) {
-            saveFrameCounts()
-        }
         // The chain runs while the socket is up; disconnect() and the close callbacks end it.
         if (state.wsConnected && !INTENTIONAL_DISCONNECT.get(key)) runInMillis(DRAIN_INTERVAL_MS, "drain")
     }
@@ -682,15 +682,14 @@ long getLogsDroppedCount() {
 Map frameCounts() {
     Map m = new HashMap(frameCountMap())
     m.queued = (long) framesQueued().get()
-    m.since = state.frameCountsSince
+    m.since = FRAME_COUNTS_SINCE.get(device.id as String)
     return m
 }
 
 // Called by the parent's Reset counts.
 void resetFrameCounts() {
     frameCountMap().clear()
-    state.frameCountsSince = now()
-    saveFrameCounts()
+    FRAME_COUNTS_SINCE.put(device.id as String, now())
 }
 
 // The gaps in the log stream, a copy, for the parent's main page.
@@ -834,16 +833,23 @@ private AtomicInteger framesQueued() {
     return FRAMES_QUEUED.get(key)
 }
 
-// Loaded from state the first time after a restart or code save.
+// Loaded from the parent's last save the first time after a restart or code save.
 private ConcurrentHashMap<String, Long> frameCountMap() {
     String key = device.id as String
     ConcurrentHashMap<String, Long> c = FRAME_COUNTS.get(key)
     if (c != null) return c
     c = new ConcurrentHashMap<String, Long>()
-    ((state.frameCounts ?: [:]) as Map).each { n, v -> c.put(n as String, v as Long) }
-    if (state.frameCountsSince == null) state.frameCountsSince = now()
+    Map saved = null
+    try {
+        saved = parent?.savedFrameCounts(device.deviceNetworkId) as Map
+    } catch (Exception e) {
+        logDebug "No saved frame counts: ${e.message}"
+    }
+    ((saved?.counts ?: [:]) as Map).each { n, v -> c.put(n as String, v as Long) }
     ConcurrentHashMap<String, Long> had = FRAME_COUNTS.putIfAbsent(key, c)
-    return had != null ? had : c
+    if (had != null) return had
+    FRAME_COUNTS_SINCE.putIfAbsent(key, (saved?.since ?: now()) as Long)
+    return c
 }
 
 private void count(String name, long n = 1L) {
@@ -854,10 +860,6 @@ private long counted(String name) {
     return (frameCountMap().get(name) ?: 0L) as long
 }
 
-// One execution writes it at a time: the bridge's own drain chain, or a reset.
-private void saveFrameCounts() {
-    state.frameCounts = new HashMap(frameCountMap())
-}
 
 // ── Logging ───────────────────────────────────────────────────────────
 //   ⬇️ Rx  ⬆️ Cmd  🔧 Cfg  🌐 Net  ⏰ Sched  📦 Ota  🏷️ Ver  ·  ⚠️ Warn  🛑 Error  🔬 Trace
