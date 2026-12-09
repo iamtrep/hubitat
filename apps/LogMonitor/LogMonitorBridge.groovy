@@ -468,7 +468,7 @@ private void processFrame(String message) {
             return
         }
 
-        // The socket sends the text HTML-escaped; undo exactly that, once.
+        // The socket sends the message HTML-escaped (the name comes as it is); undo exactly that, once.
         if (logEntry.msg) {
             String msg = unescapeLogText(logEntry.msg as String)
             // No output needs more, and the app logs each line it sends: the hub's cost of logging a
@@ -477,7 +477,6 @@ private void processFrame(String message) {
             if (!cut.is(msg)) count("cut")
             logEntry.msg = cut
         }
-        if (logEntry.name) logEntry.name = unescapeLogText(logEntry.name as String)
 
         logTrace "Rcv: [${logEntry.type}/${logEntry.level}] ${logEntry.name}"
 
