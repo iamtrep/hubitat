@@ -48,10 +48,13 @@ ${['CODE_VERSION', 'VERSION_CHECKED', 'PATTERN_WARNED', 'PATTERN_WARN_INTERVAL_M
     void migrateFilters() {}
     void checkVersion() {}
     void queueWork(Map item) { queued << item }
+    Map peers = [:]            // bridge dni -> [apps:, notifiers:], as peersFor gives it
+    Map peersFor(String dni) { peers[dni] as Map }
     void drain() {}
 ${fn('private String filterKey(')}
 ${fn('static boolean isOwnHubAddress(')}
 ${fn('static boolean isLocalBridge(')}
+${fn('static boolean ownAppLine(')}
 ${fn('static int perMinuteLimit(')}
 ${fn('static Pattern compiledPattern(')}
 ${fn('static String patternsOf(')}
@@ -164,6 +167,16 @@ t('the app ignores its own lines from a bridge that names this hub by its own IP
     h.processLogEntry('b', own)
     assert h.queued.isEmpty()
     h.processLogEntry('r', own)       // app 7 on another hub is another app
+    assert h.queued.size() == 1
+}
+
+t('lines from a Log Monitor on a remote hub go to no output; its other apps still do') {
+    def h = newHost([filter() + [monitorApp: true]])
+    h.state.bridges = [[dni: 'r', hubAddress: '192.0.2.9']]
+    h.peers = [r: [apps: ['233'] as Set, notifiers: ['23'] as Set]]
+    h.processLogEntry('r', [type: 'app', id: 233, name: 'Log Monitor', level: 'error', msg: 'a notification failed'])
+    assert h.queued.isEmpty()
+    h.processLogEntry('r', [type: 'app', id: 234, name: 'Other app', level: 'error', msg: 'x'])
     assert h.queued.size() == 1
 }
 

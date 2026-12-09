@@ -23,7 +23,7 @@ The parent app (`Log Monitor`) does the filtering, deduplication, rate limiting,
 - Waits 60 s before connecting when the hub has been up for less than 60 s, so it doesn't connect before the hub's websocket service is ready
 - Decodes HTML entities in log text and names, including the double encoding remote hubs often send
 - The main page shows each bridge's connection status, how many log lines it has received and dropped, and its gaps: how often and how long it had no stream since the hub or the code started. Lines a hub logs during a gap are not replayed
-- Loop guards: a bridge ignores its own device's logs, the app ignores its own logs, and a log line from a notification device never triggers a notification. A bridge counts as local when its address is blank, `127.0.0.1`, `localhost` or the hub's own IP. On a remote hub, the bridge reads which Log Monitor instances run there and which devices they notify through (when the socket opens and daily); their lines trigger no notification here, so two hubs that read each other's logs don't answer each other's failed notifications
+- Loop guards: a bridge ignores its own device's logs, the app ignores its own logs, and a log line from a notification device never triggers a notification (it still reaches file and webhook outputs, masked). A bridge counts as local when its address is blank, `127.0.0.1`, `localhost` or the hub's own IP. On a remote hub, the bridge reads which Log Monitor instances run there and which devices they notify through (when the socket opens and daily); the lines of those Log Monitor instances go to no output here, and the lines of those devices trigger no notification, so two hubs that read each other's logs don't pass lines back and forth
 
 ### Filters
 - Up to **10 filters**, each configured separately
@@ -70,7 +70,7 @@ The app also logs each line it sends, at info level.
 
 A value written after a secret-looking key without `:` or `=` (`API key '…'`, `password "…"`) is masked the same way. A key that only describes a secret (`tokenExpiry`, `authUrl`, `passwordSet: true`) is left as is.
 
-**Private details are hidden per filter**, with *Hide private details* (off by default):
+**Private details are hidden per filter**, with *Hide private details* (off by default), in every output and in the app's own log line about each line it sends:
 
 | Found in a log line | Shown as |
 |---|---|

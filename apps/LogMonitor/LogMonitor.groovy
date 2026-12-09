@@ -857,9 +857,12 @@ void processLogEntry(String bridgeDni, Map logEntry) {
         migrateFilters()   // before the re-init, so this and the next lines see migrated filters
         checkVersion()
     }
-    // Self-monitoring guard: skip own app logs. Ids repeat across hubs, so only a local bridge's entry is ours.
-    if (logEntry.type == "app" && logEntry.id?.toString() == app.id.toString() &&
-        isLocalBridge((state.bridges ?: []) as List<Map>, bridgeDni, location.hub.localIP as String)) return
+    // Loop guard: own app lines, and a peer hub's Log Monitor lines. Ids repeat across hubs, so which
+    // ids count depends on whether the bridge reads this hub.
+    if (logEntry.type == "app") {
+        boolean local = isLocalBridge((state.bridges ?: []) as List<Map>, bridgeDni, location.hub.localIP as String)
+        if (ownAppLine(logEntry, local, app.id.toString(), local ? null : peersFor(bridgeDni))) return
+    }
 
     List<Map> filters = state.filters
     if (!filters) return
@@ -1172,6 +1175,16 @@ static boolean isOwnHubAddress(String address, String hubIp) {
 static boolean isLocalBridge(List<Map> bridges, String dni, String hubIp) {
     Map br = bridges?.find { Map b -> b.dni == dni }
     return br != null && isOwnHubAddress(br.hubAddress as String, hubIp)
+}
+
+// True when a line goes to no output: this app's own line on the local hub, or a line from a Log Monitor
+// on a remote hub. Each line a filter takes is logged by the app, so two hubs whose filters watch app
+// lines would pass the same line back and forth through their logs, whatever the outputs.
+static boolean ownAppLine(Map entry, boolean local, String appId, Map peer) {
+    if (entry.type != "app") return false
+    String id = entry.id?.toString()
+    if (local) return id == appId
+    return peer != null && (peer.apps as Collection)?.contains(id)
 }
 
 // True when a line must not notify: it comes from one of this app's notification devices on the local
@@ -1609,10 +1622,10 @@ private void executeOutputs(Map item, Map filter, Map views, Map rt, Map<String,
     Map once = [:]
     Closure<String> format = {
         if (once.text == null) {
-            Map own = entryView(logEntry, bridgeDni, false, views, rt)
-            logInfo "${filter.label}: [${own.bridge}/${logEntry.type}/${logEntry.level}] ${own.name}: ${own.msg}"
-            Map w = filter.hidePrivate ? entryView(logEntry, bridgeDni, true, views, rt) : own
+            // The app's own log line is the sent text: another hub's Log Monitor can read this log.
+            Map w = entryView(logEntry, bridgeDni, filter.hidePrivate as boolean, views, rt)
             once.text = "[${w.bridge}/${logEntry.type}/${logEntry.level}] ${w.name}: ${w.msg}".toString()
+            logInfo "${filter.label}: ${once.text}"
         }
         return once.text as String
     }

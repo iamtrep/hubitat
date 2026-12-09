@@ -4,7 +4,8 @@
 // matchesFilter (include/exclude, compiled patterns cached), patternError (bad regex refused on save),
 // patternTestLines (what a new pattern is timed on), warnDue (one warn per filter per hour),
 // isOwnHubAddress and isLocalBridge (the id guards apply only to a bridge on the local hub, however it
-// is addressed) and notifyLoopLine (no notification for a notifier's line, here or on a peer hub).
+// is addressed), notifyLoopLine (no notification for a notifier's line, here or on a peer hub) and
+// ownAppLine (no output for this app's own lines, or a peer hub's Log Monitor's).
 // Run: groovy apps/LogMonitor/tests/test-filters.groovy      (no hub; ~2 s)
 import groovy.transform.Field
 @Field int pass = 0
@@ -135,6 +136,18 @@ t('on a remote hub, its Log Monitor and the devices it notifies through are held
     assert !L.notifyLoopLine(entry('x', 'error', 'dev', 24), false, null, peer)
     assert !L.notifyLoopLine(entry('x', 'error', 'sys', 23), false, null, peer)
     assert !L.notifyLoopLine(entry('x', 'error', 'dev', 23), false, ['23'], null)   // own ids mean nothing there
+}
+
+// --- ownAppLine: lines no output may take (finding F4: a loop through the app's own log, any output)
+t('own app lines on the local hub, and a peer Log Monitor on a remote hub, go to no output') {
+    Map peer = [apps: ['233'] as Set, notifiers: ['23'] as Set]
+    assert L.ownAppLine(entry('x', 'info', 'app', 77), true, '77', null)
+    assert !L.ownAppLine(entry('x', 'info', 'app', 78), true, '77', null)
+    assert !L.ownAppLine(entry('x', 'info', 'dev', 77), true, '77', null)
+    assert L.ownAppLine(entry('x', 'info', 'app', 233), false, '77', peer)
+    assert !L.ownAppLine(entry('x', 'info', 'app', 77), false, '77', peer)   // our id means nothing there
+    assert !L.ownAppLine(entry('x', 'error', 'dev', 23), false, '77', peer)  // a peer's notifier: notifications only
+    assert !L.ownAppLine(entry('x', 'info', 'app', 233), false, '77', null)  // peers not known yet
 }
 
 // --- compiled patterns and the save-time test lines
