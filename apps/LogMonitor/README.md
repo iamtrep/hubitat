@@ -36,7 +36,7 @@ The parent app (`Log Monitor`) does the filtering, deduplication, rate limiting,
 - Dedupe window (0–300 s): holds back a line identical to one already sent (same type, level, name and message) within the window
 - Rate limit (0–60 per minute, 0 for no limit): caps how many lines a filter sends each minute
 - A line held back by dedupe or the rate limit goes to no file or POST. For a filter that notifies with incidents it still counts: it adds to its incident's count, or opens a new incident and notifies, so a storm of one line can't hide a different one. The main page shows how many lines each filter held back
-- Each filter counts the lines it matched (shown on its edit page). Counts are kept in memory and start again at a reboot or code update; the pages say since when
+- Each filter counts the lines it matched (shown on its edit page). The main page's **Line accounting** section follows every line from the moment a bridge receives it to where it ended: not watched, dropped, matched by no filter, held back, sent, held for a summary, written, cut by the size limit, failed. Each total is shown with what it splits into; a line still on its way (queued, being sent, a POST not yet answered) shows as on its way, and with no lines arriving and nothing queued that is 0, so any other number is a lost line. The app saves its counts with its other saved data, at least once a minute while they change, and each bridge every minute, so a reboot or code update loses at most the last minute's counts. **Reset counts** starts them all again
 
 ### Outputs
 Each filter can send to any combination of:
@@ -257,6 +257,7 @@ LogMonitor/
   tests/test-aliases.groovy # Offline tests for the name alias list, its cap and its daily cleanup
   tests/test-drain.groovy   # Offline tests for the one-at-a-time drain, its queues, dedupe and the rate limit
   tests/test-saves.groovy   # Offline tests for what the drain saves and the peer list changes
+  tests/test-accounting.groovy # Offline tests for the line accounting's balances
 ```
 
 ## License

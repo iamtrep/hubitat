@@ -32,7 +32,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.regex.Pattern
 class H {
-${['CODE_VERSION', 'VERSION_CHECKED', 'PATTERN_WARNED', 'PATTERN_WARN_INTERVAL_MS', 'LIMITED',
+${['CODE_VERSION', 'VERSION_CHECKED', 'PATTERN_WARNED', 'PATTERN_WARN_INTERVAL_MS',
    'RECENT_EVENTS', 'EVENTS_THIS_MINUTE', 'MAX_DEDUPE_HISTORY', 'ID_SETS', 'MAX_ID_SETS', 'PATTERNS', 'MAX_PATTERNS',
    'SLOW_PATTERNS', 'SLOW_MATCH_MS', 'MATCH_LIMIT_MS', 'REGEX_TIMEOUT'].collect { fieldLine(it) }.join('\n')}
     Map app = [id: 7]
@@ -47,7 +47,12 @@ ${['CODE_VERSION', 'VERSION_CHECKED', 'PATTERN_WARNED', 'PATTERN_WARN_INTERVAL_M
     void logDebug(String m) {}
     void migrateFilters() {}
     void checkVersion() {}
-    void queueWork(Map item) { queued << item }
+    Map counts = [:]
+    void count(String n, long k = 1L) { counts[n] = ((counts[n] ?: 0L) as long) + k }
+    long counted(String n) { (counts[n] ?: 0L) as long }
+    boolean full = false       // the matched-line queue refuses
+    boolean queueWork(Map item) { if (full) { count('e.workDropped'); return false }; queued << item; true }
+    String maskSecrets(String s) { s }
     Map peers = [:]            // bridge dni -> [apps:, notifiers:], as peersFor gives it
     Map peersFor(String dni) { peers[dni] as Map }
     void drain() {}
@@ -67,12 +72,13 @@ ${fn('private boolean isRateLimited(')}
 ${fn('static int remindMinutes(')}
 ${fn('static boolean limitedLineCounts(')}
 ${fn('void processLogEntry(')}
+${fn('private void matchFailed(')}
 }
 return H
 """
 Class H = new GroovyShell().parse(host).run()
 def newHost = { List<Map> filters ->
-    [H.VERSION_CHECKED, H.PATTERN_WARNED, H.LIMITED, H.RECENT_EVENTS, H.EVENTS_THIS_MINUTE, H.SLOW_PATTERNS]*.clear()
+    [H.VERSION_CHECKED, H.PATTERN_WARNED, H.RECENT_EVENTS, H.EVENTS_THIS_MINUTE, H.SLOW_PATTERNS]*.clear()
     def h = H.newInstance()
     h.state = [version: H.CODE_VERSION, bridges: [[dni: 'b']], filters: filters]
     return h
@@ -108,14 +114,14 @@ t('a duplicate inside the dedupe window is counted and still reaches its inciden
     h.processLogEntry('b', line('same'))
     h.processLogEntry('b', line('same'))
     assert h.queued.size() == 2 && h.queued[1].limitedIds == [1]
-    assert H.LIMITED['7:1'] == 1L
+    assert h.counts['f:1:taken'] == 1L && h.counts['f:1:limitedForIncident'] == 1L
 }
 t('without incidents (reminder 0) or without notification, a limited line is dropped and counted') {
     [filter(remindAfter: 0), filter(outputNotify: false)].each { Map f ->
         def h = newHost([f])
         5.times { h.clock += 6000; h.processLogEntry('b', line("storm ${it}")) }
         assert h.queued.size() == 3
-        assert H.LIMITED['7:1'] == 2L
+        assert h.counts['f:1:limitedDropped'] == 2L && h.counts['f:1:taken'] == 3L
     }
 }
 t('a line limited in one filter still goes whole to another') {
@@ -127,7 +133,8 @@ t('a line limited in one filter still goes whole to another') {
 t('a line no filter matches queues nothing and counts nothing') {
     def h = newHost([filter()])
     h.processLogEntry('b', line('boom') + [level: 'info'])
-    assert h.queued.isEmpty() && H.LIMITED.isEmpty()
+    assert h.queued.isEmpty()
+    assert h.counts == ['e.admitted': 1L, 'f:1:seen': 1L, 'f:1:noMatch': 1L, 'e.unmatched': 1L]
 }
 
 // --- slow patterns (finding 6): the clock moves at each now(), so a match looks as slow as wanted
@@ -178,6 +185,55 @@ t('lines from a Log Monitor on a remote hub go to no output; its other apps stil
     assert h.queued.isEmpty()
     h.processLogEntry('r', [type: 'app', id: 234, name: 'Other app', level: 'error', msg: 'x'])
     assert h.queued.size() == 1
+}
+
+// --- accounting: every admitted line ends in exactly one entry outcome, and every filter's view of it in one
+Map balance(Map c, List<String> ids) {
+    long admitted = (c['e.admitted'] ?: 0L) as long
+    long ends = ['e.ownLine', 'e.noFilters', 'e.unmatched', 'e.matched', 'e.workDropped'].sum { (c[it] ?: 0L) as long } as long
+    Map out = [entries: admitted - ends]
+    ids.each { id ->
+        long seen = (c["f:${id}:seen".toString()] ?: 0L) as long
+        long parts = ['otherBridge', 'patternError', 'patternTimeout', 'failed', 'noMatch', 'taken', 'limitedForIncident', 'limitedDropped']
+            .sum { (c["f:${id}:${it}".toString()] ?: 0L) as long } as long
+        out[id] = seen - parts
+    }
+    return out
+}
+t('a mixed run balances: own lines, other bridges, bad and failing patterns, no match, limits, a full queue') {
+    def h = newHost([filter(), filter(id: 2, label: 'other bridge', bridgeDni: 'x'), filter(id: 3, label: 'bad', includePattern: '(')])
+    h.state.bridges = [[dni: 'b', hubAddress: '']]
+    h.processLogEntry('b', [type: 'app', id: 7, name: 'Log Monitor', level: 'error', msg: 'own'])
+    8.times { h.clock += 6000; h.processLogEntry('b', line("storm ${it}")) }
+    h.processLogEntry('b', line('quiet') + [level: 'info'])
+    h.full = true
+    h.clock += 61000
+    h.processLogEntry('b', line('refused'))
+    h.state.filters = []
+    h.processLogEntry('b', line('no filters'))
+    Map c = h.counts
+    assert balance(c, ['1', '2', '3']) == [entries: 0L, '1': 0L, '2': 0L, '3': 0L]
+    assert c['e.admitted'] == 12L && c['e.ownLine'] == 1L && c['e.noFilters'] == 1L && c['e.workDropped'] == 1L
+    assert c['f:2:otherBridge'] == 10L && c['f:3:patternError'] == 9L && c['f:3:noMatch'] == 1L   // the info line fails on level first
+}
+t('a filter whose check throws is skipped and counted; the other filters still get the line') {
+    def h = newHost([filter(id: 1, includePattern: 'boom'), filter(id: 2, label: 'two')])
+    int reads = 0
+    Map bad = new HashMap(line('boom')) {   // the first read of the message throws: filter 1's pattern
+        Object get(Object k) { if (k == 'msg' && reads++ == 0) throw new IllegalArgumentException('unreadable'); super.get(k) }
+    }
+    h.processLogEntry('b', bad)
+    assert h.counts['f:1:failed'] == 1L && h.queued.size() == 1 && h.queued[0].filterIds == [2]
+    assert balance(h.counts, ['1', '2']) == [entries: 0L, '1': 0L, '2': 0L]
+    assert h.warns.any { it.contains('checking a line failed') }
+}
+t('a throw in dedupe is counted the same way') {
+    def h = newHost([filter()])
+    Map bad = new HashMap(line('boom')) {
+        Object get(Object k) { if (k == 'name') throw new IllegalArgumentException('unreadable'); super.get(k) }
+    }
+    h.processLogEntry('b', bad)
+    assert h.counts['f:1:failed'] == 1L && h.queued.isEmpty() && balance(h.counts, ['1']) == [entries: 0L, '1': 0L]
 }
 
 println "\n${pass} passed, ${fail} failed"

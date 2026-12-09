@@ -22,9 +22,9 @@ String fn(String startMarker, String endMarker) {
     return src.substring(a, b)
 }
 // Static maps and constants, exactly as shipped (minus the @Field annotation)
-String fields = src.readLines().findAll { it =~ /^@Field static final .* (MAX_DEDUPE_HISTORY|RECENT_EVENTS|EVENTS_THIS_MINUTE|WORK|DRAINING|MAX_MATCH_ITEMS|WORK_SIZE|WORK_DROPPED|CONTROL|NAMES_WORK|MAX_NAMES_WORK|HTTP_STOP_STATUSES)\b/ }
+String fields = src.readLines().findAll { it =~ /^@Field static final .* (MAX_DEDUPE_HISTORY|RECENT_EVENTS|EVENTS_THIS_MINUTE|WORK|DRAINING|MAX_MATCH_ITEMS|WORK_SIZE|CONTROL|COUNTS|COUNTS_SINCE|NAMES_WORK|MAX_NAMES_WORK|HTTP_STOP_STATUSES)\b/ }
     .collect { it.replace('@Field ', '') }.join('\n')
-assert fields.readLines().size() == 12 : 'expected twelve shipped @Field lines'
+assert fields.readLines().size() == 13 : 'expected thirteen shipped @Field lines'
 String drainSrc = fn('private void drain()', '\n}\n') + '\n}\n'
 String queueSrc = fn('private boolean queueWork(', '\n// One thread at a time')
 String filterKeySrc = fn('private String filterKey', '\n}\n') + '\n}\n'
@@ -42,6 +42,7 @@ ${fields}
     Closure pass = { ConcurrentLinkedQueue<Map> q -> }
     long now() { clock }
     void logDebug(String m) {}
+    Map atomicState = [:]
     List warnings = []
     void logWarn(String m) { warnings << m }
     void drainPass(ConcurrentLinkedQueue<Map> q) { pass.call(q) }
@@ -55,7 +56,7 @@ return H
 """
 Class H = new GroovyShell().parse(host).run()
 def newHost = {
-    [H.RECENT_EVENTS, H.EVENTS_THIS_MINUTE, H.WORK, H.DRAINING, H.WORK_SIZE, H.WORK_DROPPED, H.CONTROL, H.NAMES_WORK]*.clear()
+    [H.RECENT_EVENTS, H.EVENTS_THIS_MINUTE, H.WORK, H.DRAINING, H.WORK_SIZE, H.CONTROL, H.COUNTS, H.COUNTS_SINCE, H.NAMES_WORK]*.clear()
     H.newInstance()
 }
 
@@ -198,8 +199,7 @@ t('matched lines past MAX_MATCH_ITEMS are dropped, newest first, and counted per
     assert !h.queueWork([kind: 'match', n: 'y', bridgeDni: 'b2', filterIds: ['2']])
     def q = H.WORK['7']
     assert q.size() == cap && H.WORK_SIZE['7'].get() == cap && q.peek().n == 0
-    Map d = H.WORK_DROPPED['7'].collectEntries { k, v -> [k, v.get()] }
-    assert d == [total: 2, 'bridge:b2': 2, 'filter:1': 1, 'filter:2': 2]
+    assert H.COUNTS['7'] == ['e.workDropped': 2L, 'b:b2:workDropped': 2L, 'f:1:workDropped': 1L, 'f:2:workDropped': 2L]
     h.pollMatch(q)
     assert h.queueWork([kind: 'match', n: 'z', bridgeDni: 'b1', filterIds: ['1']])   // room again
     assert H.WORK_SIZE['7'].get() == cap
@@ -214,7 +214,7 @@ t('control work never takes a match slot, and repeats merge: one tick, the lates
     Map c = H.CONTROL['7']
     assert c.keySet() == ['tick', 'prune', 'peers|d1', 'peers|d2'] as Set
     assert c.prune == ['b'] as Set && c['peers|d1'] == [peers: null] && c['peers|d2'].peers.apps == ['2']
-    assert !H.WORK_DROPPED['7']?.get('total')
+    assert !H.COUNTS['7']
 }
 t('POST results merge per URL: counts, a stop status sticks, the last result decides') {
     def h = newHost()

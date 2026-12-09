@@ -31,7 +31,12 @@ import java.util.concurrent.atomic.AtomicInteger
 @Field static final ConcurrentHashMap<String, Long> OWN_CLOSE_AT = new ConcurrentHashMap<>()
 @Field static final long OWN_CLOSE_WINDOW_MS = 5000L
 // Keyed by device id: @Field static is shared by every bridge device of this type.
-@Field static final ConcurrentHashMap<String, AtomicInteger> LOGS_RECEIVED = new ConcurrentHashMap<>()
+// Frame accounting, by device id: received = notWatched + queueDropped + queueCleared + noType + ownDevice
+// + passed + parseFailed + the frames still queued (or in the drain's hands). Longs, merged (the sandbox refuses AtomicLong); saved in state
+// every SAVE_EVERY_PASSES drain passes, so a restart loses at most that much.
+@Field static final ConcurrentHashMap<String, ConcurrentHashMap<String, Long>> FRAME_COUNTS = new ConcurrentHashMap<>()
+@Field static final ConcurrentHashMap<String, AtomicInteger> DRAIN_PASSES = new ConcurrentHashMap<>()
+@Field static final int SAVE_EVERY_PASSES = 60
 // Reset only once a connection has stayed open STABLE_SECS: a hub that closes right after the
 // handshake (a secured hub refusing an unauthenticated logsocket) must still back off.
 @Field static final ConcurrentHashMap<String, AtomicInteger> RECONNECT_ATTEMPTS = new ConcurrentHashMap<>()
@@ -46,7 +51,6 @@ import java.util.concurrent.atomic.AtomicInteger
 @Field static final ConcurrentHashMap<String, ConcurrentLinkedQueue<String>> FRAMES = new ConcurrentHashMap<>()
 @Field static final ConcurrentHashMap<String, AtomicInteger> FRAMES_QUEUED = new ConcurrentHashMap<>()
 // Frames dropped because the queue was full, keyed by device id.
-@Field static final ConcurrentHashMap<String, AtomicInteger> LOGS_DROPPED = new ConcurrentHashMap<>()
 // "type/level" pairs the parent's filters want from this bridge, keyed by device id. Absent
 // (after a push or reboot) means keep every frame until drain() has fetched it from the parent.
 @Field static final ConcurrentHashMap<String, Set<String>> WANTED = new ConcurrentHashMap<>()
@@ -149,7 +153,7 @@ void uninstalled() {
     OWN_CLOSE_AT.remove(device.id as String)
     PASSWORD_CACHE.remove(device.id as String)
     LAST_MESSAGE.remove(device.id as String)
-    [FRAMES, FRAMES_QUEUED, LOGS_DROPPED, WANTED, FULL_SINCE, DRAIN_LAST, CLOSING_SEEN, VERSION_CHECKED].each { it.remove(device.id as String) }
+    [FRAMES, FRAMES_QUEUED, FRAME_COUNTS, DRAIN_PASSES, WANTED, FULL_SINCE, DRAIN_LAST, CLOSING_SEEN, VERSION_CHECKED].each { it.remove(device.id as String) }
 }
 
 void deviceTypeUpdated() {
@@ -177,8 +181,6 @@ void initialize() {
     try { interfaces.webSocket.close() } catch (Exception ignored) { }
     state.wsConnected = false
     reconnectAttempts().set(0)
-    logsReceived().set(0)
-    logsDropped().set(0)
     clearFrames()
     WANTED.remove(device.id as String)   // fetched again from the parent by the next drain()
 
@@ -403,11 +405,14 @@ void parse(String message) {
         VERSION_CHECKED.put(key, CODE_VERSION)
         checkVersion()
     }
-    logsReceived().incrementAndGet()
+    count("received")
     LAST_MESSAGE.put(key, now())
 
-    if (!wantedFrame(message, WANTED.get(key))) return
-    if (!offerCapped(frames(), framesQueued(), QUEUE_CAP, message)) logsDropped().incrementAndGet()
+    if (!wantedFrame(message, WANTED.get(key))) {
+        count("notWatched")
+        return
+    }
+    if (!offerCapped(frames(), framesQueued(), QUEUE_CAP, message)) count("queueDropped")
 }
 
 // Called once a second while connected, by a runInMillis chain started when the socket opens.
@@ -431,6 +436,9 @@ void drain() {
     } catch (Exception e) {
         logDebug "Drain error: ${e.message}"
     } finally {
+        if (DRAIN_PASSES.computeIfAbsent(key, { String k -> new AtomicInteger() } as java.util.function.Function).incrementAndGet() % SAVE_EVERY_PASSES == 0) {
+            saveFrameCounts()
+        }
         // The chain runs while the socket is up; disconnect() and the close callbacks end it.
         if (state.wsConnected && !INTENTIONAL_DISCONNECT.get(key)) runInMillis(DRAIN_INTERVAL_MS, "drain")
     }
@@ -438,19 +446,25 @@ void drain() {
 
 private void requeue(List<String> rest) {
     // Order across a rare overrun is not worth a deque: the rest goes behind what arrived meanwhile.
-    rest.each { String f -> offerCapped(frames(), framesQueued(), QUEUE_CAP, f) }
+    rest.each { String f -> if (!offerCapped(frames(), framesQueued(), QUEUE_CAP, f)) count("queueDropped") }
 }
 
 private void processFrame(String message) {
     try {
         Map logEntry = new JsonSlurper().parseText(message)
 
-        if (!logEntry?.type) return
+        if (!logEntry?.type) {
+            count("noType")
+            return
+        }
 
         // Self-monitoring guard: skip own device logs. Ids repeat across hubs, so only a bridge on
         // the local hub (blank, loopback or this hub's own address) can be reading its own device.
         if (logEntry.type == "dev" && logEntry.id?.toString() == device.id.toString() &&
-            isOwnHubAddress(settings.hubAddress as String, location.hub.localIP as String)) return
+            isOwnHubAddress(settings.hubAddress as String, location.hub.localIP as String)) {
+            count("ownDevice")
+            return
+        }
 
         // The socket sends the text HTML-escaped; undo exactly that, once.
         if (logEntry.msg) logEntry.msg = unescapeLogText(logEntry.msg as String)
@@ -459,7 +473,9 @@ private void processFrame(String message) {
         logTrace "Rcv: [${logEntry.type}/${logEntry.level}] ${logEntry.name}"
 
         parent?.processLogEntry(device.deviceNetworkId, logEntry)
+        count("passed")
     } catch (Exception e) {
+        count("parseFailed")
         logDebug "Parse error: ${e.message}"
     }
 }
@@ -477,7 +493,7 @@ private void checkBacklog(String key) {
         FULL_SINCE.put(key, now())
     } else if (backlogExceeded(since, now(), BACKLOG_LIMIT_MS)) {
         FULL_SINCE.remove(key)
-        logWarn "Backlog at ${QUEUE_CAP} frames for over ${(BACKLOG_LIMIT_MS / 1000) as int} s (${logsDropped().get()} dropped); reconnecting"
+        logWarn "Backlog at ${QUEUE_CAP} frames for over ${(BACKLOG_LIMIT_MS / 1000) as int} s (${counted('queueDropped')} dropped); reconnecting"
         reconnect()
     }
 }
@@ -499,9 +515,15 @@ void setWanted(List<String> pairs) {
     else WANTED.put(device.id as String, new HashSet<String>(pairs))
 }
 
+// Polled out rather than cleared, so a frame parse() adds meanwhile is either counted here or stays queued.
 private void clearFrames() {
-    frames().clear()
-    framesQueued().set(0)
+    ConcurrentLinkedQueue<String> q = frames()
+    long n = 0L
+    while (q.poll() != null) {
+        framesQueued().decrementAndGet()
+        n++
+    }
+    if (n) count("queueCleared", n)
     FULL_SINCE.remove(device.id as String)
 }
 
@@ -627,13 +649,28 @@ static void gapUp(Map g, long nowMs) {
  * Can be called by the parent app to display status without attribute overhead.
  */
 // Not a command: a parent calling a method that is also declared as a command gets null back.
-int getLogsReceivedCount() {
-    return logsReceived().get()
+long getLogsReceivedCount() {
+    return counted("received")
 }
 
 // Frames dropped because the queue was full; the parent shows it next to the received count.
-int getLogsDroppedCount() {
-    return logsDropped().get()
+long getLogsDroppedCount() {
+    return counted("queueDropped")
+}
+
+// The frame counts, a copy, with the frames still queued, for the parent's accounting.
+Map frameCounts() {
+    Map m = new HashMap(frameCountMap())
+    m.queued = (long) framesQueued().get()
+    m.since = state.frameCountsSince
+    return m
+}
+
+// Called by the parent's Reset counts.
+void resetFrameCounts() {
+    frameCountMap().clear()
+    state.frameCountsSince = now()
+    saveFrameCounts()
 }
 
 // The gaps in the log stream, a copy, for the parent's main page.
@@ -777,16 +814,29 @@ private AtomicInteger framesQueued() {
     return FRAMES_QUEUED.get(key)
 }
 
-private AtomicInteger logsDropped() {
+// Loaded from state the first time after a restart or code save.
+private ConcurrentHashMap<String, Long> frameCountMap() {
     String key = device.id as String
-    LOGS_DROPPED.putIfAbsent(key, new AtomicInteger())
-    return LOGS_DROPPED.get(key)
+    ConcurrentHashMap<String, Long> c = FRAME_COUNTS.get(key)
+    if (c != null) return c
+    c = new ConcurrentHashMap<String, Long>()
+    ((state.frameCounts ?: [:]) as Map).each { n, v -> c.put(n as String, v as Long) }
+    if (state.frameCountsSince == null) state.frameCountsSince = now()
+    ConcurrentHashMap<String, Long> had = FRAME_COUNTS.putIfAbsent(key, c)
+    return had != null ? had : c
 }
 
-private AtomicInteger logsReceived() {
-    String key = device.id as String
-    LOGS_RECEIVED.putIfAbsent(key, new AtomicInteger())
-    return LOGS_RECEIVED.get(key)
+private void count(String name, long n = 1L) {
+    frameCountMap().merge(name, n, { Long a, Long b -> a + b } as java.util.function.BiFunction)
+}
+
+private long counted(String name) {
+    return (frameCountMap().get(name) ?: 0L) as long
+}
+
+// One execution writes it at a time: the bridge's own drain chain, or a reset.
+private void saveFrameCounts() {
+    state.frameCounts = new HashMap(frameCountMap())
 }
 
 // ── Logging ───────────────────────────────────────────────────────────

@@ -46,6 +46,9 @@ ${fieldLine('MATCH_LIMIT_MS')}
     Closure readError = null   // returns an exception to throw from downloadHubFile, or null
     Closure writeError = null
     List<String> warns = []
+    Map counts = [:]
+    void count(String n, long k = 1L) { counts[n] = ((counts[n] ?: 0L) as long) + k }
+    long counted(String n) { (counts[n] ?: 0L) as long }
     long now() { clock }
     void logWarn(String m) { warns << m }
     String maskSecrets(String s) { s }
@@ -65,6 +68,7 @@ ${fn('static String classifyFileRead(')}
 ${fn('private void appendToFile(')}
 ${fn('private void fileLoss(')}
 ${fn('private void fileShared(')}
+${fn('static long rowCount(')}
 }
 return H
 """
@@ -101,6 +105,7 @@ t('a missing file is created with the rows') {
     def h = newHost(); Map r = rt()
     h.appendToFile(r, 'lm.csv', "a\n")
     assert h.files['lm.csv'] == "a\n" && r.fileErrors.isEmpty()
+    assert h.counts == ['file:lm.csv:rows': 1L, 'file:lm.csv:written': 1L]
 }
 t('rows are appended to the existing file') {
     def h = newHost(); Map r = rt()
@@ -118,12 +123,24 @@ t('a read error leaves the file as it was and counts the loss') {
     assert r.fileErrors['lm.csv'].count == 2
     assert r.fileErrors['lm.csv'].reason.contains('could not be read')
     assert h.warns.size() == 1     // one warn an hour per file
+    assert h.counts == ['file:lm.csv:rows': 2L, 'file:lm.csv:lostReadFailed': 2L]
 }
 t('a failed write counts the loss') {
     def h = newHost(); Map r = rt()
     h.writeError = { new java.nio.file.FileSystemException('lm.csv') }
     h.appendToFile(r, 'lm.csv', "a\n")
     assert r.fileErrors['lm.csv'].count == 1 && r.fileErrors['lm.csv'].reason.contains('write failed')
+    assert h.counts == ['file:lm.csv:rows': 1L, 'file:lm.csv:lostWriteFailed': 1L]
+}
+t('rows of one write that do not fit the size setting are counted as cut') {
+    def h = newHost(); Map r = rt()
+    h.settings.logFileMaxKb = 1
+    h.appendToFile(r, 'lm.csv', ("y" * 99 + "\n") * 15)       // 1,500 characters, 10 rows fit in 1 KB
+    assert h.counts['file:lm.csv:rows'] == 15L
+    assert h.counts['file:lm.csv:written'] == 10L && h.counts['file:lm.csv:cutBySize'] == 5L
+}
+t('rowCount counts line ends') {
+    assert H.rowCount('') == 0L && H.rowCount('a') == 0L && H.rowCount('a\nb\n') == 2L
 }
 t('the file is kept under the size setting, 512 KB by default') {
     def h = newHost(); Map r = rt()
