@@ -59,6 +59,7 @@ The live log and event websockets and the Logs page endpoints, LAN messages to a
 - **From 2.5.3, `/logsocket` and `/eventsocket` need a login on a secured hub.** Without a cookie they accept the upgrade, then close at once with 1008 `Unauthorized` *(probed 2.5.3.107–2.5.3.133, C-7, hub security on)*.
   - A `HUBSESSION` cookie from a successful `POST /login` (form `username`, `password`; success is 302 to `/`) sent on the upgrade request lets them stream *(probed 2.5.3.107–2.5.3.133, C-7, hub security on)*.
   - A rejected login answers 200 with the login page and still sets a `HUBSESSION` cookie, which the sockets refuse, so check the redirect, not the cookie *(probed 2.5.3.107, C-8 Pro, hub security on)*.
+  - With hub security off, a login with a user the hub does not know answers 200, with no redirect and no cookie, to a plain POST and to `asynchttpPost` alike, so a username set for such a hub reads as a rejected login *(probed 2.5.3.149, C-8 Pro, hub security off)*.
   - `/zigbeeLogsocket` streams frames without a cookie *(probed 2.5.3.107–2.5.3.133, C-7, hub security on)*,
   - and so does `/zwaveLogsocket` *(probed 2.5.3.133, C-7, Z-Wave JS, hub security on)*.
   - With hub security off, `/logsocket` needs no cookie *(probed 2.5.3.107–2.5.3.133, C-8 Pro)*.
