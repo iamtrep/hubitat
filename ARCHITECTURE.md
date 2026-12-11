@@ -537,3 +537,4 @@ Project-level architecture guides inherit everything in this document and add th
 When writing or reviewing a project's architecture guide, prefer extending or referencing this document over duplicating its contents. Existing examples:
 
 - [`apps/HubInspector/ARCHITECTURE.md`](apps/HubInspector/ARCHITECTURE.md) — Hub Inspector app and SPA
+- [`apps/LogMonitor/ARCHITECTURE.md`](apps/LogMonitor/ARCHITECTURE.md) — Log Monitor app and its bridge driver

@@ -19,7 +19,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 
-@Field static final String CODE_VERSION = "1.0.10"
+@Field static final String CODE_VERSION = "1.0.11"
 @Field static final int STARTUP_DELAY_SECS = 60
 // Set by disconnect() so the socket-closed callback doesn't reconnect. Not atomicState: in a
 // driver, a state write-back at method exit overwrites atomicState keys written after the
@@ -79,6 +79,13 @@ import java.util.concurrent.atomic.AtomicInteger
 // Decrypted hub password, kept in memory only: decrypt() costs 350–830 ms. Keyed by device id;
 // value [ciphertext, plaintext].
 @Field static final ConcurrentHashMap<String, List<String>> PASSWORD_CACHE = new ConcurrentHashMap<>()
+// The login each purpose ("socket", "peers") waits for, keyed "deviceId|purpose": a token its callback
+// must match, so a callback that arrives after disconnect() or a newer login does nothing.
+@Field static final ConcurrentHashMap<String, String> LOGIN_PENDING = new ConcurrentHashMap<>()
+// The remote hub read refreshPeers() has under way, by device id: [token:, headers:, apps:, notifiers:,
+// pending: AtomicInteger, failed:]. All HTTP here is async: a remote hub that does not answer would
+// hold a shared worker for minutes whatever the timeout.
+@Field static final ConcurrentHashMap<String, Map> PEER_READ = new ConcurrentHashMap<>()
 
 metadata {
     definition(
@@ -156,7 +163,8 @@ void uninstalled() {
     OWN_CLOSE_AT.remove(device.id as String)
     PASSWORD_CACHE.remove(device.id as String)
     LAST_MESSAGE.remove(device.id as String)
-    [FRAMES, FRAMES_QUEUED, FRAME_COUNTS, FRAME_COUNTS_SINCE, WANTED, FULL_SINCE, DRAIN_LAST, CLOSING_SEEN, VERSION_CHECKED].each { it.remove(device.id as String) }
+    [FRAMES, FRAMES_QUEUED, FRAME_COUNTS, FRAME_COUNTS_SINCE, WANTED, FULL_SINCE, DRAIN_LAST, CLOSING_SEEN, VERSION_CHECKED, PEER_READ].each { it.remove(device.id as String) }
+    LOGIN_PENDING.keySet().removeIf { it.startsWith("${device.id}|") }
 }
 
 void deviceTypeUpdated() {
@@ -211,27 +219,73 @@ void refreshPeers() {
         parent?.setBridgePeers(device.deviceNetworkId, [apps: [], notifiers: []])
         return
     }
-    Map headers = [:]
     if (hubUsername) {
-        String cookie = login(host)
-        if (cookie == null) return
-        if (cookie) headers.Cookie = cookie
+        if (!startLogin(host, "peers")) logDebug "Remote hub's Log Monitor instances not read: no hub password stored"
+        return
     }
+    readPeerApps(host, "")
+}
+
+// The apps list, then each Log Monitor's settings, all async; the peers are set once every read has
+// answered. A read that fails keeps the peers last set. cookie: "" for none, null when the login failed.
+private void readPeerApps(String host, String cookie) {
+    if (cookie == null) return
+    String token = UUID.randomUUID().toString()
+    Map headers = cookie ? [Cookie: cookie] : [:]
+    PEER_READ.put(device.id as String, [token: token, host: host, headers: headers, apps: [],
+                                        notifiers: new ConcurrentHashMap<String, Boolean>(), pending: new AtomicInteger(), failed: false])
+    asynchttpGet("peerAppsCallback", [uri: "http://${host}", path: "/hub2/appsList", headers: headers, timeout: 15], [token: token])
+}
+
+void peerAppsCallback(resp, data) {
+    Map r = peerRead(data)
+    if (r == null) return
+    List<String> apps
     try {
-        List<String> apps = []
-        httpGet([uri: "http://${host}", path: "/hub2/appsList", headers: headers, timeout: 15]) { resp -> apps = peerAppIds(resp.data) }
-        Set<String> notifiers = new LinkedHashSet<String>()
-        apps.each { String id ->
-            httpGet([uri: "http://${host}", path: "/installedapp/statusJson/${id}", headers: headers, timeout: 15]) { resp ->
-                notifiers.addAll(notifierIds(resp.data))
-            }
-        }
-        parent?.setBridgePeers(device.deviceNetworkId, [apps: apps, notifiers: notifiers as List])
-        logNet "Remote hub: ${apps.size()} Log Monitor instance(s), ${notifiers.size()} notification device(s)"
+        if (resp.hasError() || resp.getStatus() != 200) throw new IllegalStateException("HTTP ${resp.getStatus()}")
+        apps = peerAppIds(resp.getJson())
     } catch (Exception e) {
         // A hub with hub security and no username set answers with its login page; the guard then has nothing.
+        PEER_READ.remove(device.id as String, r)
         logDebug "Could not read the remote hub's Log Monitor instances: ${e.message}"
+        return
     }
+    r.apps = apps
+    if (!apps) {
+        finishPeers(r)
+        return
+    }
+    (r.pending as AtomicInteger).set(apps.size())
+    apps.each { String id ->
+        asynchttpGet("peerStatusCallback", [uri: "http://${r.host}", path: "/installedapp/statusJson/${id}", headers: r.headers, timeout: 15],
+                     [token: r.token])
+    }
+}
+
+void peerStatusCallback(resp, data) {
+    Map r = peerRead(data)
+    if (r == null) return
+    try {
+        if (resp.hasError() || resp.getStatus() != 200) throw new IllegalStateException("HTTP ${resp.getStatus()}")
+        notifierIds(resp.getJson()).each { String id -> (r.notifiers as Map).put(id, Boolean.TRUE) }
+    } catch (Exception e) {
+        r.failed = true
+        logDebug "Could not read a remote Log Monitor's settings: ${e.message}"
+    }
+    if ((r.pending as AtomicInteger).decrementAndGet() == 0) finishPeers(r)
+}
+
+// The read this callback belongs to, or null when a newer read or a disconnect replaced it.
+private Map peerRead(data) {
+    Map r = PEER_READ.get(device.id as String)
+    return r != null && r.token == data?.token ? r : null
+}
+
+private void finishPeers(Map r) {
+    if (!PEER_READ.remove(device.id as String, r) || r.failed) return
+    List<String> notifiers = ((r.notifiers as Map).keySet() as List<String>).sort()
+    parent?.setBridgePeers(device.deviceNetworkId, [apps: r.apps, notifiers: notifiers])
+    logNet "Remote hub: ${(r.apps as List).size()} Log Monitor instance(s), ${notifiers.size()} notification device(s)"
 }
 
 void checkVersion(boolean reinit = true) {
@@ -266,38 +320,44 @@ void connect() {
         sendEvent(name: "connectionStatus", value: "connecting")
 
         String host = hubAddress ? "${hubAddress}" : "127.0.0.1:8080"
-        String uri = "ws://${host}/logsocket"
-        Map opts = [pingInterval: (pingInterval ?: 30).toInteger()]
         // A hub with hub security may close an unauthenticated logsocket right after the
         // handshake, loopback included. Log in on every connect so an expired session heals on
-        // the next reconnect.
+        // the next reconnect; loginCallback() opens the socket.
         if (hubUsername) {
-            String cookie = login(host)
-            if (cookie == null) {
-                state.wsConnected = false
-                sendEvent(name: "connectionStatus", value: "login failed")
-                if (autoReconnect) scheduleReconnect()
-                return
-            }
-            if (cookie) opts.headers = [Cookie: cookie]
+            if (!startLogin(host, "socket")) loginFailed()
+            return
         }
-        interfaces.webSocket.connect(opts, uri)
-        logNet "WebSocket connect initiated"
+        openSocket(host, "")
     } catch (Exception e) {
-        state.wsConnected = false
-        sendEvent(name: "connectionStatus", value: "error")
-        logError "WebSocket connection failed: ${e.message}"
-
-        if (autoReconnect) {
-            scheduleReconnect()
-        }
+        connectFailed(e)
     }
+}
+
+private void openSocket(String host, String cookie) {
+    Map opts = [pingInterval: (pingInterval ?: 30).toInteger()]
+    if (cookie) opts.headers = [Cookie: cookie]
+    interfaces.webSocket.connect(opts, "ws://${host}/logsocket")
+    logNet "WebSocket connect initiated"
+}
+
+private void connectFailed(Exception e) {
+    state.wsConnected = false
+    sendEvent(name: "connectionStatus", value: "error")
+    logError "WebSocket connection failed: ${e.message}"
+    if (autoReconnect) scheduleReconnect()
+}
+
+private void loginFailed() {
+    state.wsConnected = false
+    sendEvent(name: "connectionStatus", value: "login failed")
+    if (autoReconnect) scheduleReconnect()
 }
 
 void disconnect() {
     logNet "Disconnecting WebSocket..."
     INTENTIONAL_DISCONNECT.put(device.id.toString(), true)
     OWN_CLOSE_AT.put(device.id.toString(), now())
+    LOGIN_PENDING.remove("${device.id}|socket".toString())
     unschedule("connect")
 
     unschedule("drain")
@@ -645,6 +705,40 @@ static List<String> notifierIds(Object statusJson) {
     return ids as List<String>
 }
 
+// The values of every header with this name, in any case. An async reply's headers iterate as entries
+// with name and value on 2.5.3, and as a Map of Strings on 2.5.0, which keeps one value per name.
+static List<String> headerValues(Object headers, String name) {
+    List<String> out = []
+    if (headers == null) return out
+    headers.each { h ->
+        Object n, v
+        if (h instanceof Map.Entry) {
+            n = ((Map.Entry) h).getKey()
+            v = ((Map.Entry) h).getValue()
+        } else {
+            n = h.name
+            v = h.value
+        }
+        if (v != null && !(v instanceof CharSequence)) v = v.value
+        if (n != null && v != null && (n as String).equalsIgnoreCase(name)) out << (v as String)
+    }
+    return out
+}
+
+// The login's result: the HUBSESSION cookie, "" when the hub set none, or null when the login failed.
+// Success is a redirect away from /login (302 to /). A rejected login answers 200 with the login
+// page again, and still sets an unauthenticated session cookie.
+static String loginCookie(int status, String location, List<String> setCookies) {
+    if (status < 300 || status >= 400 || location?.contains("/login")) return null
+    String c = setCookies.find { it.startsWith("HUBSESSION=") }
+    return c ? c.tokenize(";")[0] : ""
+}
+
+// A form body, URL-encoded.
+static String formBody(Map<String, String> fields) {
+    return fields.collect { k, v -> URLEncoder.encode(k, "UTF-8") + "=" + URLEncoder.encode(v ?: "", "UTF-8") }.join("&")
+}
+
 static boolean backlogExceeded(Long fullSince, long nowMs, long limitMs) {
     return fullSince != null && nowMs - fullSince > limitMs
 }
@@ -741,47 +835,59 @@ private String passwordValue() {
     }
 }
 
-// Returns the HUBSESSION cookie, "" when the hub sets none (no hub security), or null when the
-// login failed. Never logs the cookie or the password.
-private String login(String host) {
+// Starts an async login; loginCallback() goes on with purpose ("socket" or "peers"). False when no
+// password is stored. The cookie and the password are never logged.
+private boolean startLogin(String host, String purpose) {
     String pw = passwordValue()
     if (!pw) {
         logWarn "A hub username is set but no password is stored; enter the hub password"
-        return null
+        return false
     }
-    String cookie = ""
-    String location = null
-    int status = 0
-    try {
-        httpPost([
-            uri: "http://${host}",
-            path: "/login",
-            requestContentType: "application/x-www-form-urlencoded",
-            body: [username: hubUsername, password: pw],
-            textParser: true,
-            timeout: 10
-        ]) { resp ->
-            status = resp.status
-            resp.headers.each { h ->
-                if (h.name.equalsIgnoreCase("Set-Cookie") && h.value.startsWith("HUBSESSION=")) {
-                    cookie = h.value.tokenize(";")[0]
-                } else if (h.name.equalsIgnoreCase("Location")) {
-                    location = h.value
-                }
-            }
-        }
-    } catch (Exception e) {
-        logWarn "Hub login to ${host} failed: ${e.message}"
-        return null
-    }
+    String token = UUID.randomUUID().toString()
+    LOGIN_PENDING.put("${device.id}|${purpose}".toString(), token)
+    asynchttpPost("loginCallback", [
+        uri: "http://${host}",
+        path: "/login",
+        requestContentType: "application/x-www-form-urlencoded",
+        // asynchttpPost sends a Map body as JSON: a form goes as an encoded String.
+        body: formBody([username: hubUsername as String, password: pw]),
+        textParser: true,
+        timeout: 10
+    ], [purpose: purpose, token: token, host: host])
+    return true
+}
+
+void loginCallback(resp, data) {
+    String purpose = data?.purpose as String
+    if (!LOGIN_PENDING.remove("${device.id}|${purpose}".toString(), data?.token as String)) return
+    String host = data.host as String
+    int status = resp.getStatus()
+    // A successful login is a 302, which an async POST reports as an error with its headers.
+    List<String> cookies = headerValues(resp.getHeaders(), "Set-Cookie")
+    String location = headerValues(resp.getHeaders(), "Location").find()
+    String cookie = loginCookie(status, location, cookies)
     logNet "Hub login: HTTP ${status}, redirect ${location}, session cookie ${cookie ? 'received' : 'not set'}"
-    // Success is a redirect away from /login (302 to /). A rejected login answers
-    // 200 with the login page again, and still sets an unauthenticated session cookie.
-    if (status < 300 || status >= 400 || location?.contains("/login")) {
-        logWarn "Hub login to ${host} was rejected (HTTP ${status}); check the hub username and password, or clear the username if that hub has no hub security"
-        return null
+    if (cookie == null) {
+        if (status == 408 || (resp.hasError() && status != 200 && (status < 300 || status >= 400))) {
+            logWarn "Hub login to ${host} failed: ${resp.hasError() ? resp.getErrorMessage() : 'HTTP ' + status}"
+        } else {
+            logWarn "Hub login to ${host} was rejected (HTTP ${status}); check the hub username and password, or clear the username if that hub has no hub security"
+        }
     }
-    return cookie
+    if (purpose == "peers") {
+        readPeerApps(host, cookie)
+        return
+    }
+    if (INTENTIONAL_DISCONNECT.get(device.id.toString()) || state.wsConnected) return
+    if (cookie == null) {
+        loginFailed()
+        return
+    }
+    try {
+        openSocket(host, cookie)
+    } catch (Exception e) {
+        connectFailed(e)
+    }
 }
 
 void checkSilence() {

@@ -209,10 +209,10 @@ t('a slow filter shows its time and the lines skipped under the limit') {
     assert H.slowPatternNote([ms: 180L, timeouts: 0L]) == '<b>patterns took 180 ms on one line, so each line now gets at most 250 ms</b> (saving the filter lifts the limit)'
     assert H.slowPatternNote([ms: 180L, timeouts: 2L]).contains('; 2 lines took longer and were skipped')
 }
-t('the filter note names held-back lines and failed notifications') {
-    assert H.filterLossNote(0, 0, true) == ''
-    assert H.filterLossNote(12, 0, true) == '<b>12 held back by dedupe or the rate limit (counted in incidents)</b>'
-    assert H.filterLossNote(12, 1, false) == '<b>12 held back by dedupe or the rate limit, 1 notification failed</b>'
+t('the filter note names held-back lines, and whether incidents count them') {
+    assert H.filterLossNote(0, true) == ''
+    assert H.filterLossNote(12, true) == '<b>12 held back by dedupe or the rate limit (counted in incidents)</b>'
+    assert H.filterLossNote(12, false) == '<b>12 held back by dedupe or the rate limit</b>'
 }
 t('one line per file that lost rows') {
     List l = H.fileLossLines(['lm.csv': [count: 3L, at: 0L, reason: 'the write failed (x)']], 60000L, utc)

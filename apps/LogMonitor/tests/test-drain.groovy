@@ -22,9 +22,9 @@ String fn(String startMarker, String endMarker) {
     return src.substring(a, b)
 }
 // Static maps and constants, exactly as shipped (minus the @Field annotation)
-String fields = src.readLines().findAll { it =~ /^@Field static final .* (MAX_DEDUPE_HISTORY|RECENT_EVENTS|EVENTS_THIS_MINUTE|WORK|DRAINING|MAX_MATCH_ITEMS|WORK_SIZE|CONTROL|COUNTS|COUNTS_SINCE|NAMES_WORK|MAX_NAMES_WORK|HTTP_STOP_STATUSES)\b/ }
+String fields = src.readLines().findAll { it =~ /^@Field static final .* (MAX_DEDUPE_HISTORY|RECENT_EVENTS|EVENTS_THIS_MINUTE|WORK|DRAINING|MAX_MATCH_ITEMS|WORK_SIZE|CONTROL|COUNTS|COUNTS_SINCE|NAMES_WORK|MAX_NAMES_WORK|HTTP_STOP_STATUSES|DRAIN_BUDGET_MS|DRAIN_HANDOFF_MS)\b/ }
     .collect { it.replace('@Field ', '') }.join('\n')
-assert fields.readLines().size() == 13 : 'expected thirteen shipped @Field lines'
+assert fields.readLines().size() == 15 : 'expected fifteen shipped @Field lines'
 String drainSrc = fn('private void drain()', '\n}\n') + '\n}\n'
 String queueSrc = fn('private boolean queueWork(', '\n// One thread at a time')
 String filterKeySrc = fn('private String filterKey', '\n}\n') + '\n}\n'
@@ -46,6 +46,8 @@ ${fields}
     List warnings = []
     void logWarn(String m) { warnings << m }
     void drainPass(ConcurrentLinkedQueue<Map> q) { pass.call(q) }
+    List scheduled = []
+    void runInMillis(long ms, String handler) { scheduled << [ms, handler] }
 ${filterKeySrc}
 ${drainSrc}
 ${queueSrc}
@@ -188,6 +190,33 @@ t('the drain lock is released when a pass throws') {
     h.pass = { qq -> qq.poll(); throw new IllegalStateException('boom') }
     try { h.drain() } catch (IllegalStateException e) {}
     assert H.DRAINING.isEmpty()
+}
+
+t('a drainer past DRAIN_BUDGET_MS lets go and schedules drainLater for what is left') {
+    def h = newHost()
+    def q = h.workQueue('7')
+    5.times { i -> h.queueWork([kind: 'match', n: i]) }
+    int passes = 0
+    h.pass = { qq -> passes++; h.pollMatch(qq); h.clock += H.DRAIN_BUDGET_MS }   // one item, then the budget is gone
+    h.drain()
+    assert passes == 1 : "passes ${passes}"
+    assert H.WORK_SIZE['7'].get() == 4
+    assert h.scheduled == [[H.DRAIN_HANDOFF_MS, 'drainLater']]
+    assert H.DRAINING.isEmpty()
+}
+t('a drainer that empties the queue within its budget schedules nothing') {
+    def h = newHost()
+    5.times { i -> h.queueWork([kind: 'match', n: i]) }
+    h.pass = { qq -> while (h.pollMatch(qq) != null) h.clock += 10 }
+    h.drain()
+    assert H.WORK_SIZE['7'].get() == 0 && h.scheduled.isEmpty()
+}
+t('a drainer out of budget with nothing left schedules nothing') {
+    def h = newHost()
+    h.queueWork([kind: 'match', n: 0])
+    h.pass = { qq -> h.pollMatch(qq); h.clock += 5 * H.DRAIN_BUDGET_MS }
+    h.drain()
+    assert h.scheduled.isEmpty()
 }
 
 // --- queues

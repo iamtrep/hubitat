@@ -73,6 +73,8 @@ ${fn('static int remindMinutes(')}
 ${fn('static boolean limitedLineCounts(')}
 ${fn('void processLogEntry(')}
 ${fn('private void matchFailed(')}
+${fn('static boolean missingBridge(')}
+${fn('static String notifyKey(')}
 }
 return H
 """
@@ -234,6 +236,20 @@ t('a throw in dedupe is counted the same way') {
     }
     h.processLogEntry('b', bad)
     assert h.counts['f:1:failed'] == 1L && h.queued.isEmpty() && balance(h.counts, ['1']) == [entries: 0L, '1': 0L]
+}
+
+// --- bridges and notification settings
+t('a filter on a deleted bridge is flagged; one on all bridges or a present one is not') {
+    List<Map> bridges = [[dni: 'logmon-bridge-0'], [dni: 'logmon-bridge-2']]
+    assert H.missingBridge(bridges, [bridgeDni: 'logmon-bridge-1'])
+    assert !H.missingBridge(bridges, [bridgeDni: 'logmon-bridge-2'])
+    assert !H.missingBridge(bridges, [bridgeDni: ''])
+    assert !H.missingBridge(bridges, [:])
+    assert H.missingBridge([], [bridgeDni: 'logmon-bridge-0'])
+}
+t('notification devices are kept under the filter id, which deleting another filter does not change') {
+    assert H.notifyKey(3) == 'notifyDevices_f3'
+    assert H.notifyKey('12') == 'notifyDevices_f12'
 }
 
 println "\n${pass} passed, ${fail} failed"

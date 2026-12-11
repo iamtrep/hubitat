@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.regex.Matcher
 import java.util.regex.Pattern
 
-@Field static final String CODE_VERSION = "1.3.1"
+@Field static final String CODE_VERSION = "1.3.2"
 @Field static final int MAX_BRIDGES = 5
 @Field static final int MAX_FILTERS = 10
 @Field static final int MAX_DEDUPE_HISTORY = 100
@@ -48,6 +48,10 @@ import java.util.regex.Pattern
 // The code version each instance has checked since the last push, so one log line runs checkVersion().
 @Field static final ConcurrentHashMap<String, String> VERSION_CHECKED = new ConcurrentHashMap<>()
 @Field static final int MAX_WORK_PER_PASS = 200
+// The drainer is whichever thread called drain(): a bridge's scheduled drain, a POST callback, a page.
+// Past this it stops and a scheduled drainLater() takes the rest, so no shared worker is held long.
+@Field static final long DRAIN_BUDGET_MS = 1000L
+@Field static final long DRAIN_HANDOFF_MS = 200L
 // WORK holds matched lines only, at most MAX_MATCH_ITEMS per app (WORK_SIZE counts them: a queue's size() walks
 // it); a line past the cap is dropped and counted (e.workDropped, b:<dni>:workDropped, f:<id>:workDropped).
 @Field static final int MAX_MATCH_ITEMS = 2000
@@ -157,6 +161,7 @@ Map mainPage(Map params = null) {
         }
         section("Filters") {
             List<Map> filters = state.filters ?: []
+            List<Map> bridges = state.bridges ?: []
             if (filters.size() == 0) {
                 paragraph "<i>No filters configured yet.</i>"
             } else {
@@ -165,6 +170,7 @@ Map mainPage(Map params = null) {
                     String types = buildTypesSummary(filter)
                     String outputs = buildOutputsSummary(filter)
                     String source = filter.bridgeDni ? bridgeLabelForDni(filter.bridgeDni) : "all bridges"
+                    if (missingBridge(bridges, filter)) source = "<b>bridge ${filter.bridgeDni} was deleted; this filter matches nothing until another source is chosen</b>"
                     String losses = filterLosses(filter)
                     href(name: "editFilter${i}", page: "filterPage",
                         title: "<b>${filter.label ?: "Filter ${i + 1}"}</b>",
@@ -268,6 +274,7 @@ Map deleteBridgePage(Map params) {
     List<Map> bridges = state.bridges ?: []
     int idx = bridges.findIndexOf { it.dni == params?.bridgeDni }
     String label = null
+    List<String> orphans = []
 
     if (idx >= 0) {
         Map br = bridges[idx]
@@ -281,6 +288,7 @@ Map deleteBridgePage(Map params) {
         state.bridges = bridges
         queueWork([kind: "peers", dni: br.dni, peers: null])
         drain()
+        orphans = ((state.filters ?: []) as List<Map>).findAll { it.bridgeDni == br.dni }.collect { it.label as String }
     }
 
     state.remove("editingBridgeIndex")
@@ -289,6 +297,7 @@ Map deleteBridgePage(Map params) {
     dynamicPage(name: "deleteBridgePage", title: "Bridge Deleted", install: false, uninstall: false, nextPage: "mainPage") {
         section {
             paragraph label ? "<b>${label}</b> has been deleted." : "This bridge was already deleted."
+            if (orphans) paragraph "<b>These filters read only from it and now match nothing until another source is chosen:</b> ${orphans.join(', ')}"
         }
     }
 }
@@ -301,10 +310,17 @@ Map filterPage(Map params) {
         state.editingFilterIndex = idx
         List<Map> filters = state.filters ?: []
         Map filter = (idx >= 0 && idx < filters.size()) ? filters[idx] : [:]
+        // A new filter takes its id now: its notification devices are saved under it before the filter is.
+        state.editingFilterId = filter.id != null ? filter.id : nextFilterId(filters)
         populateSettingsFromFilter(filter)
     }
 
     int idx = state.editingFilterIndex as int
+    if (state.editingFilterId == null) {
+        // An edit that was open across the 1.3.2 update.
+        List<Map> filters = state.filters ?: []
+        state.editingFilterId = idx >= 0 && idx < filters.size() && filters[idx].id != null ? filters[idx].id : nextFilterId(filters)
+    }
     boolean isNew = (idx == -1)
     String pageTitle = isNew ? "New Filter" : "Edit Filter"
 
@@ -315,11 +331,14 @@ Map filterPage(Map params) {
         String ip = br.hubAddress ?: "local"
         bridgeOptions[br.dni] = "${br.label} (${ip})"
     }
+    String chosen = settings.fBridgeDni as String
+    boolean gone = chosen && !bridgeOptions.containsKey(chosen)
+    if (gone) bridgeOptions[chosen] = "${chosen} (deleted; this filter matches nothing)".toString()
 
     dynamicPage(name: "filterPage", title: pageTitle, install: false, uninstall: false, nextPage: "mainPage") {
         section("Filter Settings") {
             input name: "fLabel", type: "text", title: "Filter name", required: true
-            if (bridges.size() > 1) {
+            if (bridges.size() > 1 || gone) {
                 input name: "fBridgeDni", type: "enum", title: "Source bridge",
                     options: bridgeOptions, defaultValue: "", required: false
             }
@@ -369,8 +388,7 @@ Map filterPage(Map params) {
                 title: "Send to notification device(s)", defaultValue: false,
                 submitOnChange: true
             if (settings.fOutputNotify) {
-                int settingsIdx = (idx >= 0) ? idx : ((state.filters ?: []).size())
-                input name: "notifyDevices_${settingsIdx}", type: "capability.notification",
+                input name: notifyKey(state.editingFilterId), type: "capability.notification",
                     title: "Notification devices", multiple: true, required: true
                 paragraph "A line that keeps coming back is one incident: the first one is sent, repeats are counted, and a reminder with the count is sent when a repeat arrives after the reminder delay, which doubles after each reminder, up to 24 hours. When the repeats stop, a last notice gives the count. File and POST outputs still get every line."
                 input name: "fRemindAfter", type: "number",
@@ -429,21 +447,8 @@ Map deleteFilterPage(Map params) {
     if (idx >= 0) {
         label = filters[idx]?.label ?: "Filter ${idx + 1}"
         clearFilterRuntime(filters[idx])
-        app.removeSetting("notifyDevices_${idx}")
+        app.removeSetting(notifyKey(filters[idx].id))
         filters.remove(idx)
-        // Re-key notify settings for filters that shifted down
-        for (int i = idx; i < filters.size(); i++) {
-            if (filters[i].notifySettingsKey) {
-                String oldKey = "notifyDevices_${i + 1}"
-                String newKey = "notifyDevices_${i}"
-                List devs = settings[oldKey] as List
-                if (devs) {
-                    app.updateSetting(newKey, devs)
-                }
-                app.removeSetting(oldKey)
-                filters[i].notifySettingsKey = newKey
-            }
-        }
         state.filters = filters
         pushWanted()
         queueWork([kind: "prune", keep: httpUrlKeys(filters)])
@@ -451,6 +456,7 @@ Map deleteFilterPage(Map params) {
     }
 
     state.remove("editingFilterIndex")
+    state.remove("editingFilterId")
     clearFilterSettings()
 
     dynamicPage(name: "deleteFilterPage", title: "Filter Deleted", install: false, uninstall: false, nextPage: "mainPage") {
@@ -471,6 +477,9 @@ void installed() {
 
 void updated() {
     logDebug "updated()"
+    unsubscribe()
+    // initialize() re-arms every job: the minute tick, the name reads, and drain() runs the queue.
+    unschedule()
     savePendingBridge()
     savePendingFilter()
     initialize()
@@ -542,6 +551,7 @@ private void migrateFilters() {
     boolean plainUrls = false
     filters.each { Map f ->
         if (f.id == null) f.id = nextFilterId(filters)
+        migrateNotifyKey(f)
         // The match count is kept in memory only from 1.3.0.
         f.remove("eventsMatched")
         f.remove("processedEvents")
@@ -560,6 +570,24 @@ private void migrateFilters() {
     state.filters = filters
     // Its keys were the plain URLs.
     if (plainUrls) state.remove("httpBackoff")
+}
+
+// A filter's notification devices are saved under its id from 1.3.2; before, under its place in the
+// list, which deleting a filter shifted. Safe to run again: a copy already made is kept.
+private void migrateNotifyKey(Map f) {
+    String old = f.notifySettingsKey as String
+    String want = notifyKey(f.id)
+    if (!old || old == want) return
+    List devs = (settings[old] ?: []) as List
+    if (!settings[want] && devs) {
+        app.updateSetting(want, [type: "capability.notification", value: devs.collect { it.id.toString() }])
+    }
+    if (settings[want] || !devs) app.removeSetting(old)
+    f.notifySettingsKey = want
+}
+
+static String notifyKey(Object filterId) {
+    return "notifyDevices_f${filterId}".toString()
 }
 
 private int nextFilterId(List<Map> filters) {
@@ -654,15 +682,15 @@ private void savePendingBridge() {
             if (oldAddress != hubAddress) dev.reconnect()
         }
     } else {
-        // New bridge
-        int nextIdx = bridges.size()
+        // New bridge. A DNI is never used twice: a filter left on a deleted bridge would read the new one.
+        List<Map> filters = (state.filters ?: []) as List<Map>
+        int nextIdx = Math.max((state.nextBridgeNum ?: 0) as int, bridges.size())
         String dni = "logmon-bridge-${nextIdx}"
-
-        // Ensure unique DNI
-        while (getChildDevice(dni)) {
+        while (getChildDevice(dni) || bridges.any { it.dni == dni } || filters.any { it.bridgeDni == dni }) {
             nextIdx++
             dni = "logmon-bridge-${nextIdx}"
         }
+        state.nextBridgeNum = nextIdx + 1
 
         addChildDevice("iamtrep", "Log Monitor Bridge", dni,
             [name: "Log Monitor Bridge", label: label, isComponent: false])
@@ -718,19 +746,20 @@ private void populateSettingsFromFilter(Map filter) {
 private void savePendingFilter() {
     if (!settings.containsKey("fLabel") || !settings.fLabel) {
         // A page left without a name must not leave its index behind: the next edit link would open a new form.
-        state.remove("editingFilterIndex")
-        clearFilterSettings()
+        endFilterEdit()
         return
     }
 
     int idx = state.editingFilterIndex != null ? state.editingFilterIndex as int : -1
     List<Map> filters = state.filters ?: []
+    boolean editing = idx >= 0 && idx < filters.size()
+    Object fid = editing && filters[idx].id != null ? filters[idx].id :
+        (state.editingFilterId != null ? state.editingFilterId : nextFilterId(filters))
 
-    int actualIdx = (idx >= 0) ? idx : filters.size()
-    Map filter = buildFilterFromSettings(actualIdx)
+    Map filter = buildFilterFromSettings(fid)
     // A pattern that does not compile would end the filter loop for every entry. Keep the old one.
     // A new filter with a refused pattern is not saved: an empty include pattern would match every line.
-    boolean isNewFilter = !(idx >= 0 && idx < filters.size())
+    boolean isNewFilter = !editing
     List<String> refused = []
     ["includePattern": "Include", "excludePattern": "Exclude"].each { String key, String what ->
         String old = isNewFilter ? "" : (filters[idx][key] ?: "")
@@ -744,8 +773,7 @@ private void savePendingFilter() {
     }
     if (refused && isNewFilter) {
         state.filterError = "Filter \"${filter.label}\" not saved: ${refused.join('; ')}".toString()
-        state.remove("editingFilterIndex")
-        clearFilterSettings()
+        endFilterEdit()
         return
     }
     if (refused) state.filterError = "Filter \"${filter.label}\": ${refused.join('; ')}; the previous pattern was kept".toString()
@@ -757,13 +785,9 @@ private void savePendingFilter() {
         filter.httpUrlShown = filters[idx].httpUrlShown
     }
 
-    if (idx >= 0 && idx < filters.size()) {
-        filter.id = filters[idx].id != null ? filters[idx].id : nextFilterId(filters)
-        filters[idx] = filter
-    } else {
-        filter.id = nextFilterId(filters)
-        filters.add(filter)
-    }
+    filter.id = fid
+    if (editing) filters[idx] = filter
+    else filters.add(filter)
     // Saving the filter gives its patterns a fresh start without the time limit.
     SLOW_PATTERNS.remove(filterKey(filter))
 
@@ -774,11 +798,21 @@ private void savePendingFilter() {
     Set<String> urls = httpUrlKeys(filters)
     if (filter.httpUrlEnc) urls.remove(filter.httpUrlEnc as String)
     queueWork([kind: "prune", keep: urls])
+    endFilterEdit()
+}
+
+// Ends an edit of the filter page. A new filter that was not saved leaves no notification devices behind.
+private void endFilterEdit() {
+    Object fid = state.editingFilterId
+    if (fid != null && !((state.filters ?: []) as List<Map>).any { it.id?.toString() == fid.toString() }) {
+        app.removeSetting(notifyKey(fid))
+    }
     state.remove("editingFilterIndex")
+    state.remove("editingFilterId")
     clearFilterSettings()
 }
 
-private Map buildFilterFromSettings(int filterIdx) {
+private Map buildFilterFromSettings(Object filterId) {
     return [
         label:              settings.fLabel,
         bridgeDni:          settings.fBridgeDni ?: "",
@@ -795,7 +829,7 @@ private Map buildFilterFromSettings(int filterIdx) {
         dedupeWindow:       settings.fDedupeWindow != null ? settings.fDedupeWindow as int : 5,
         maxPerMinute:       settings.fMaxPerMinute != null ? settings.fMaxPerMinute as int : 30,
         outputNotify:       settings.fOutputNotify ?: false,
-        notifySettingsKey:  "notifyDevices_${filterIdx}",
+        notifySettingsKey:  notifyKey(filterId),
         remindAfter:        settings.fRemindAfter != null ? settings.fRemindAfter as int : 60,
         closeAfter:         settings.fCloseAfter != null ? settings.fCloseAfter as int : 30,
         outputLog:          settings.fOutputLog ?: false,
@@ -1135,9 +1169,11 @@ static Map mergePostResult(Map old, Map r) {
 
 // One thread at a time does the queued work, as a serial executor does: a caller that finds another
 // thread draining leaves its item for it and returns. The drainer looks at the queue again after
-// letting go, so an item added after its last poll is not stranded.
+// letting go, so an item added after its last poll is not stranded. A drainer that has worked
+// DRAIN_BUDGET_MS lets go of its thread and leaves the rest to drainLater().
 private void drain() {
     String k = app.id.toString()
+    long started = now()
     while (workPending(k)) {
         if (DRAINING.putIfAbsent(k, Boolean.TRUE) != null) return
         try {
@@ -1145,7 +1181,16 @@ private void drain() {
         } finally {
             DRAINING.remove(k)
         }
+        if (now() - started >= DRAIN_BUDGET_MS) {
+            if (workPending(k)) runInMillis(DRAIN_HANDOFF_MS, "drainLater")
+            return
+        }
     }
+}
+
+// The rest of a drain that ran out of time. A lost one heals within a minute: the tick drains too.
+void drainLater() {
+    drain()
 }
 
 // The drain thread's runtime data, loaded from state after a push or reboot.
@@ -1195,10 +1240,9 @@ private static Map<String, Map> copyIncidents(Map saved) {
 private String filterLosses(Map filter) {
     String f = "f:${filter.id}:".toString()
     long limited = counted(f + "limitedForIncident") + counted(f + "limitedDropped")
-    long failed = counted(f + "threw")
     Map slow = SLOW_PATTERNS.get(filterKey(filter))
     if (slow != null && slow.patterns != patternsOf(filter)) slow = null
-    return [filterLossNote(limited, failed, limitedLineCounts(filter)), slowPatternNote(slow)].findAll { it }.join("\n")
+    return [filterLossNote(limited, limitedLineCounts(filter)), slowPatternNote(slow)].findAll { it }.join("\n")
 }
 
 private List<String> fileLossText() {
@@ -1878,7 +1922,7 @@ static List<String> incidentLines(Map incidents, List<Map> filters, long nowMs, 
 // Losses and the log file
 // ============================================================================
 // What the app could not deliver is counted in memory and shown on the main page: lines held back
-// by dedupe or the per-minute limit, failed notifications, failed file writes and each bridge's gaps.
+// by dedupe or the per-minute limit, failed file writes and each bridge's gaps.
 // Everything from here to "End of losses" is static, so tests/test-losses.groovy runs it off the hub.
 
 @Field static final int DEFAULT_LOG_FILE_KB = 512
@@ -1909,12 +1953,10 @@ static String keepTail(String existing, String add, int maxChars) {
     return nl < 0 ? "" : s.substring(nl + 1)
 }
 
-// The filter's note on the main page.
-static String filterLossNote(long limited, long notifyErrors, boolean counted) {
-    List<String> parts = []
-    if (limited > 0) parts << "${limited} held back by dedupe or the rate limit${counted ? ' (counted in incidents)' : ''}".toString()
-    if (notifyErrors > 0) parts << "${notifyErrors} notification${notifyErrors == 1 ? '' : 's'} failed".toString()
-    return parts ? "<b>${parts.join(', ')}</b>".toString() : ""
+// The filter's note on the main page. A failed notification is not among them: the app never sees one
+// (see sendNotice).
+static String filterLossNote(long limited, boolean counted) {
+    return limited > 0 ? "<b>${limited} held back by dedupe or the rate limit${counted ? ' (counted in incidents)' : ''}</b>".toString() : ""
 }
 
 // A filter whose patterns were slow on a line: [ms:, timeouts:]. Null gives nothing.
@@ -2107,7 +2149,8 @@ private void notifyLine(Map item, Map filter, Map logEntry, String bridgeDni, Cl
 
 // Sends one notification to the filter's devices, or holds it for the next summary when the
 // hour's budget is used up. Summaries themselves are never held. Drain thread only.
-// True when sent, false when held. Each device's result is counted: delivered or threw.
+// True when sent, false when held. "delivered" counts the calls made: an exception inside the
+// notification device's driver stays in that driver, so the app cannot tell a failed send.
 private boolean sendNotice(Map rt, Map filter, String text, boolean summary = false) {
     long t = now()
     int budget = settings.notifyBudget != null ? settings.notifyBudget as int : DEFAULT_NOTIFY_BUDGET
@@ -2129,7 +2172,7 @@ private boolean sendNotice(Map rt, Map filter, String text, boolean summary = fa
             dev.deviceNotification(text)
             count("f:${filter.id}:delivered".toString())
         } catch (Exception e) {
-            count("f:${filter.id}:threw".toString())
+            // Only the call itself failing gets here, not the driver's send.
             if (warnDue(LOSS_WARNED, "${app.id}:notify:${filter.id}".toString(), t, PATTERN_WARN_INTERVAL_MS)) {
                 logWarn "${filter.label}: a notification to ${dev} failed: ${maskSecrets(e.message)}"
             }
@@ -2641,7 +2684,12 @@ void seedDevicesCallback(resp, data) {
         return
     }
     List names = [], skip = []
-    collectDeviceNames((resp.getJson()?.devices ?: []) as List, names, skip)
+    try {
+        collectDeviceNames((resp.getJson()?.devices ?: []) as List, names, skip)
+    } catch (Exception e) {
+        logWarn "Device list for name aliases unreadable: ${e.message}"
+        return
+    }
     queueWork([kind: "names", names: skip + names, skip: skip, seed: data?.round, part: "devices"])
     drain()
     logDebug "Name aliases: ${names.size()} device and room names read"
@@ -2661,11 +2709,17 @@ void seedAppsCallback(resp, data) {
         logWarn "App list for name aliases unavailable: HTTP ${resp.getStatus()}"
         return
     }
-    Map json = resp.getJson() as Map
     Map<String, String> typeNames = [:]
-    ((json.systemAppTypes ?: []) + (json.userAppTypes ?: [])).each { Map t -> typeNames[t.id as String] = t.name as String }
-    List names = [], skip = typeNames.values() as List
-    collectAppNames((json.apps ?: []) as List, typeNames, names, skip)
+    List names = [], skip = []
+    try {
+        Map json = resp.getJson() as Map
+        ((json.systemAppTypes ?: []) + (json.userAppTypes ?: [])).each { Map t -> typeNames[t.id as String] = t.name as String }
+        skip = typeNames.values() as List
+        collectAppNames((json.apps ?: []) as List, typeNames, names, skip)
+    } catch (Exception e) {
+        logWarn "App list for name aliases unreadable: ${e.message}"
+        return
+    }
     queueWork([kind: "names", names: skip + names, skip: skip, seed: data?.round, part: "apps"])
     drain()
     logDebug "Name aliases: ${names.size()} app names read"
@@ -2783,6 +2837,12 @@ private List<String> openIncidentLines(Map incidents, List<Map> filters) {
 // ============================================================================
 // UI Helpers
 // ============================================================================
+
+// True when the filter reads from one bridge and that bridge no longer exists.
+static boolean missingBridge(List<Map> bridges, Map filter) {
+    String dni = filter.bridgeDni as String
+    return dni && !(bridges ?: []).any { Map b -> b.dni == dni }
+}
 
 private String bridgeLabelForDni(String dni) {
     if (!dni) return "all"

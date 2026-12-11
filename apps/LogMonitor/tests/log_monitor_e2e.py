@@ -86,10 +86,14 @@ class E2E:
             bh.die(f"could not delete the test instance's filters: {[f.get('label') for f in left]}")
 
     def add_filter(self, label, values, notify=False):
-        n = len(self.filters())
         v = {"fLabel": label, "fDedupeWindow": 0, "fMaxPerMinute": 0}
         if notify:
-            v.update({"fOutputNotify": True, f"notifyDevices_{n}": [self.rig.label_to_id[NOTIFY]], "fRemindAfter": 0})
+            # The page gives a new filter its id when it opens; the notification devices are saved under it.
+            self.rig.fetch(f"/installedapp/configure/json/{self.rig.instance_id}/filterPage")
+            fid = self.rig.app_state().get("editingFilterId")
+            if fid is None:
+                bh.die("the filter page gave the new filter no id")
+            v.update({"fOutputNotify": True, f"notifyDevices_f{fid}": [self.rig.label_to_id[NOTIFY]], "fRemindAfter": 0})
         v.update(values)
         err = self.rig.save_page("filterPage", v)
         f = next((f for f in self.filters() if f.get("label") == label), None)

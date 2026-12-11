@@ -190,5 +190,34 @@ t('unescapeLogText: non-ASCII, tab, newline and null pass through') {
     assert B.unescapeLogText('') == ''
 }
 
+// --- async login
+t('headerValues: every header of a name, in any case, as 2.5.3 iterates them (entries with name and value)') {
+    List h = [[name: 'Set-Cookie', value: 'a=1; Path=/'], [name: 'set-cookie', value: 'HUBSESSION=xyz; Path=/'],
+              [name: 'Location', value: 'http://10.0.0.2/']]
+    assert B.headerValues(h, 'Set-Cookie') == ['a=1; Path=/', 'HUBSESSION=xyz; Path=/']
+    assert B.headerValues(h, 'LOCATION') == ['http://10.0.0.2/']
+    assert B.headerValues(h, 'Retry-After') == []
+    assert B.headerValues(null, 'Location') == []
+}
+t('headerValues: a 2.5.0 Map of String values, and a value that is itself an entry') {
+    assert B.headerValues([Location: 'http://10.0.0.2/', 'Set-Cookie': 'HUBSESSION=q'], 'location') == ['http://10.0.0.2/']
+    assert B.headerValues([[name: 'Location', value: [value: 'http://x/']]], 'Location') == ['http://x/']
+}
+t('loginCookie: a 302 away from /login is success, with its session cookie or none') {
+    assert B.loginCookie(302, 'http://10.0.0.2/', ['a=1', 'HUBSESSION=xyz; Path=/; HttpOnly']) == 'HUBSESSION=xyz'
+    assert B.loginCookie(302, 'http://10.0.0.2/', []) == ''
+    assert B.loginCookie(302, null, ['HUBSESSION=xyz']) == 'HUBSESSION=xyz'
+}
+t('loginCookie: the login page again, a redirect to /login, or a failed call is a failed login') {
+    assert B.loginCookie(200, null, ['HUBSESSION=unauth']) == null
+    assert B.loginCookie(302, 'http://10.0.0.2/login?loginRedirect=%2F', ['HUBSESSION=unauth']) == null
+    assert B.loginCookie(408, null, []) == null
+    assert B.loginCookie(500, null, []) == null
+}
+t('formBody: fields URL-encoded, so a password with & = + and spaces arrives whole') {
+    assert B.formBody([username: 'me', password: 'a&b=c+d e']) == 'username=me&password=a%26b%3Dc%2Bd+e'
+    assert B.formBody([username: 'me', password: null]) == 'username=me&password='
+}
+
 println "\n${pass} passed, ${fail} failed"
 System.exit(fail ? 1 : 0)
