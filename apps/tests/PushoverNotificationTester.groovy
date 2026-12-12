@@ -860,10 +860,9 @@ private List getTestCases() {
         // Mock only: faults and known defects. Whether the driver catches a network error (D9) does
         // not show here: a device command's exception stays on the device, so the caller sees no
         // event either way. That check reads the hub log, outside this app.
-        [name: "Mock: one 503 is absorbed by the hub's own resend", mockOnly: true, message: "Test: after one 503",
-         mockCtl: [faults: [[path: "messages", kind: "status", status: 503, count: 1]]], mockRequests: 2, expect: [message: "Test: after one 503"]],
-        [name: "Mock: two 503s, the message is not sent", mockOnly: true, message: "Test: after two 503s", expectSent: false,
-         mockCtl: [faults: [[path: "messages", kind: "status", status: 503, count: 2]]], mockRequests: 2],
+        // The hub resent a 429 or 503 once by itself up to 2.5.3.146; from 2.5.3.147 it doesn't
+        [name: "Mock: a 503, the message is not sent", mockOnly: true, message: "Test: after a 503", expectSent: false,
+         mockCtl: [faults: [[path: "messages", kind: "status", status: 503, count: 1]]], mockRequests: 1],
         [name: "Mock: a hung connection: the message is not sent", mockOnly: true, message: "Test: hung connection", expectSent: false,
          mockCtl: [faults: [[path: "messages", kind: "hang", seconds: 15, count: 1]]]],
         [name: "Mock: a dropped connection: the message is not sent", mockOnly: true, message: "Test: dropped connection", expectSent: false,
@@ -876,9 +875,18 @@ private List getTestCases() {
          maxLen: [url: 512, url_title: 100]],
         [name: "Mock: messagesRemaining follows the reply headers", mockOnly: true, message: "Test: quota headers",
          mockCtl: [quota: [remaining: 4321]], expectAttr: [messagesRemaining: "4320"]],
-        [name: "Mock: after a quota 429 the next send is held back", mockOnly: true, expectSent: false, mockRequests: 2,
+        [name: "Mock: after a quota 429 the next send is held back", mockOnly: true, expectSent: false, mockRequests: 1,
          messages: ["Test: refused, quota used up", "Test: must not be sent until the reset"],
-         mockCtl: [faults: [[path: "messages", kind: "quota", count: 2]]], knownDefect: "no hold after a quota 429 (feature, not yet agreed)"],
+         mockCtl: [faults: [[path: "messages", kind: "quota", count: 1]]], expectAttr: [quotaStatus: "blocked"]],
+        [name: "Mock: after a 429 without limit headers the next send is held back", mockOnly: true, expectSent: false, mockRequests: 1,
+         messages: ["Test: refused, 429 without limit headers", "Test: must not be sent until the reset"],
+         mockCtl: [faults: [[path: "messages", kind: "quota", count: 1, headers: false]]], expectAttr: [quotaStatus: "blocked"]],
+        [name: "Mock: below the warning level quotaStatus is low", mockOnly: true, message: "Test: quota below the warning level",
+         prefs: [quotaWarnAt: [1000, "number"]], mockCtl: [quota: [remaining: 501]], expectAttr: [messagesRemaining: "500", quotaStatus: "low"]],
+        [name: "Mock: within the reserve High goes out and Normal is held back", mockOnly: true, mockRequests: 1, expectSent: false,
+         messages: ["[H]Test: high priority, brings the count to the reserve", "Test: normal priority, held back within the reserve"],
+         prefs: [quotaReserve: [50, "number"]], mockCtl: [quota: [remaining: 51]],
+         expect: [priority: "1"], expectAttr: [messagesRemaining: "50", quotaStatus: "reserve"]],
         [name: "Mock: a 404 on the receipt poll ends in emergencyAck=error", mockOnly: true, emergency: true, expectAck: "error",
          message: "[E][EM.POLL=${TEST_EMERGENCY_POLL}]Test: receipt poll answered 404", mockCtl: [faults: [[path: "receipts", kind: "status", status: 404]]]],
     ]
@@ -1192,6 +1200,12 @@ private String mockPrepare(Map testCase) {
                quota: [limit: 10000, remaining: 10000]] + (testCase.mockCtl ?: [:])
     try {
         Map st = mockCall("POST", "/_mock", ctl) as Map
+        // A quota hold left by an earlier case would hold this one's sends too: the driver lifts
+        // it when getMsgLimits reads the mock's quota (drivers with quota awareness only)
+        if (pushoverDevice.currentValue("quotaStatus") == "blocked") {
+            pushoverDevice.getMsgLimits()
+            st = mockCall("GET", "/_mock", null) as Map
+        }
         state.mockSeq = st.requests
     } catch (e) {
         return "mock control call failed: ${e.message}"
