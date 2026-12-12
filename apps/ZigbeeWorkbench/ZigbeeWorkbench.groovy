@@ -3009,6 +3009,23 @@ private void refreshHubTables(int tries) {
     logCmd "hub tables: ${state.hubTables.data.neighbors.size()} neighbours, ${state.hubTables.data.routes.size()} routes"
 }
 
+// Zigbee messages the hub has sent since it started, from its own entry in the Zigbee details
+// ("This hub", short address 0000, listed since 2.5.3.148): the commands drivers and apps send and
+// its replies to devices, not its own network management. Null when the firmware has no such entry.
+static Integer hubSentCount(Map details) {
+    Map hub = (Map) ((List) (details?.devices ?: [])).find { it instanceof Map && it.shortZigbeeId?.toString() == '0000' }
+    return hub?.messageCount != null ? (hub.messageCount as Integer) : null
+}
+
+// "N (x.xx a minute since the hub started)", or N alone when the uptime is unknown.
+static String hubSentText(Integer count, Long uptimeSeconds) {
+    if (count == null) return null
+    String n = count.toString()
+    if (!uptimeSeconds) return n
+    BigDecimal rate = (new BigDecimal(count) * 60 / uptimeSeconds).setScale(2, BigDecimal.ROUND_HALF_UP)
+    return "${n} (${rate.toPlainString()} a minute since the hub started)".toString()
+}
+
 private Map summarizeHubTables(Map info, Map details) {
     List<Map> neighbors = ((List) (info.neighbors ?: [])).collect {
         [nwk: it.id?.toString(), lqi: it.lqi, inCost: it.inCost, outCost: it.outCost, age: it.age]
@@ -3022,7 +3039,7 @@ private Map summarizeHubTables(Map info, Map details) {
     return [neighbors: neighbors, children: children, routes: routes,
             lowestLqi: lqis ? lqis.min() : null,
             channel: details.channel, panId: details.panId, extendedPanId: details.extendedPanId,
-            powerLevel: details.powerLevel, networkState: details.networkState]
+            powerLevel: details.powerLevel, networkState: details.networkState, hubSent: hubSentCount(details)]
 }
 
 // PAGES
@@ -3332,6 +3349,8 @@ Map hubPage(Map params = null) {
             String line = "Channel <b>${esc(s.channel ?: '?')}</b> · PAN <b>${esc(s.panId ?: '?')}</b> · extended PAN <b>${esc(s.extendedPanId ?: '?')}</b> · " +
                 "power level <b>${esc(s.powerLevel ?: '?')}</b> · network <b>${esc(s.networkState?.toString() ?: '?')}</b><br>" +
                 "${s.neighbors.size()} neighbours · ${s.children.size()} children · ${s.routes.size()} routes · lowest neighbour LQI <b>${esc(s.lowestLqi ?: '–')}</b>"
+            String sent = hubSentText((Integer) s.hubSent, location.hub.uptime as Long)
+            if (sent) line += "<br>Messages sent by the hub <b>${esc(sent)}</b><br><small>The commands drivers and apps send and the hub's replies to devices; not its own network management.</small>"
             if (refreshing) line += "<br><i>The hub is refreshing its tables…</i>"
             paragraph line
             input "zbw:hubTables", "button", title: "Refresh", width: 3
