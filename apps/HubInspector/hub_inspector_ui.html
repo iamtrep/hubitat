@@ -347,6 +347,14 @@ function zwProblemNodes(nodes){
 }
 function zbWeakNeighbors(neighbors){ return (neighbors||[]).filter(n=>n.lqi!=null&&n.lqi<ZIGBEE_LQI_CRIT); }
 function zbStaleNeighbors(neighbors){ return (neighbors||[]).filter(n=>n.age!=null&&n.age>6); }
+// Older radio stats hold the hub's own Zigbee entry ("This hub", no id) as a device; move its
+// count to zigbeeHubSent so checkpoints saved before the split read like new ones.
+function normRadioStats(rs){
+  if(!rs||!rs.zigbee)return rs;
+  const hub=rs.zigbee.find(r=>r.id==null&&r.name==='This hub');
+  if(!hub)return rs;
+  return {...rs,zigbee:rs.zigbee.filter(r=>r!==hub),zigbeeHubSent:rs.zigbeeHubSent!=null?rs.zigbeeHubSent:(hub.msgCount||0)};
+}
 // Flatten the raw per-radio message counts into one device list (Z-Wave keys off deviceId,
 // Zigbee off id). Replaces the old Groovy buildRadioDeviceList — the hub ships raw radioStats.
 function flattenRadioDevices(rs){
@@ -365,7 +373,7 @@ function topRadioTalkers(rs){
 // of the !base shortcut. Field-for-field port of the old Groovy buildZeroBaseline().
 function zeroBaseline(comp){
   if(!comp)return null;
-  const rs=comp.radioStats||{};
+  const rs=normRadioStats(comp.radioStats)||{};
   return {
     timestampMs:0,uptime:"0h 0m 0s",uptimeSeconds:0,
     devicesUptime:"0h 0m 0s",appsUptime:"0h 0m 0s",
@@ -377,7 +385,8 @@ function zeroBaseline(comp){
     appStats:(comp.appStats||[]).map(a=>({id:a.id,name:a.name,total:0,pct:0,count:0,average:0,stateSize:0,hubActionCount:0,cloudCallCount:0})),
     radioStats:{
       zwave:(rs.zwave||[]).map(n=>({id:n.id,deviceId:n.deviceId,name:n.name,msgCount:0,routeChanges:0})),
-      zigbee:(rs.zigbee||[]).map(d=>({id:d.id,name:d.name,msgCount:0}))
+      zigbee:(rs.zigbee||[]).map(d=>({id:d.id,name:d.name,msgCount:0})),
+      zigbeeHubSent:rs.zigbeeHubSent!=null?0:null
     }
   };
 }
@@ -427,12 +436,13 @@ function diffStats(base, comp) {
   // Diff radio stats and compute msgs/min
   if (comp.radioStats && base.radioStats) {
     const elapsedMin = elapsedMs / 60000;
+    const cR = normRadioStats(comp.radioStats), bR = normRadioStats(base.radioStats);
     res.radioStats = {};
     ['zwave', 'zigbee'].forEach(proto => {
-      if (comp.radioStats[proto] && base.radioStats[proto]) {
+      if (cR[proto] && bR[proto]) {
         const baseMap = {};
-        base.radioStats[proto].forEach(d => { baseMap[d.id] = d; });
-        res.radioStats[proto] = comp.radioStats[proto].map(d => {
+        bR[proto].forEach(d => { baseMap[d.id] = d; });
+        res.radioStats[proto] = cR[proto].map(d => {
           const bd = baseMap[d.id];
           const diffMsgs = (d.msgCount || 0) - (bd ? (bd.msgCount || 0) : 0);
           const r = { ...d, msgCount: diffMsgs, msgPerMin: elapsedMin > 0 ? diffMsgs / elapsedMin : 0 };
@@ -441,6 +451,9 @@ function diffStats(base, comp) {
         });
       }
     });
+    // A hub restart between the two points resets the count; no interval value then.
+    const hs = (typeof cR.zigbeeHubSent === 'number' && typeof bR.zigbeeHubSent === 'number') ? cR.zigbeeHubSent - bR.zigbeeHubSent : null;
+    res.radioStats.zigbeeHubSent = hs != null && hs >= 0 ? hs : null;
     res.radioElapsedMin = elapsedMin;
   }
   return res;
@@ -1394,6 +1407,7 @@ const HELP={
   'zb.channel':{t:'Zigbee channel',d:'The 2.4 GHz channel the hub\'s Zigbee network uses. Channels 15, 20 and 25 sit between WiFi channels 1, 6 and 11, which do not overlap each other, so they are shown in green; other channels in orange. The spectrum chart below shows which WiFi channels overlap.',doc:'zigbee'},
   'zb.panId':{t:'PAN ID / Extended PAN ID',d:'The identifiers of the hub\'s Zigbee network: a short 16-bit one and a long 64-bit one. The channel scan uses the PAN ID to tell the hub\'s own network from neighbouring ones.',doc:'zigbee'},
   'zb.join':{t:'Join Mode',d:'Active while the hub is accepting new Zigbee devices (pairing).',doc:'zigbee'},
+  'zb.hubSent':{t:'Sent by Hub (Zigbee)',d:'Zigbee messages the hub has sent: replies to devices and the commands it sends them. The hub lists this count as a "This hub" entry among its Zigbee devices; Hub Inspector shows it here and leaves it out of per-device counts and message-rate alerts. The rate is per minute of hub uptime.',doc:'zigbee'},
   'zb.power':{t:'Power Level',d:'The transmit power setting of the hub\'s Zigbee radio, as the hub reports it.',doc:'zigbee'},
   'zb.neighbors':{t:'Neighbors (Zigbee)',d:'Entries in the hub\'s neighbour table: Zigbee devices the hub hears directly.',doc:'zigbee'},
   'zb.routes':{t:'Routes (Zigbee)',d:'Entries in the hub\'s route table: destinations the hub reaches through another device.',doc:'zigbee'},
@@ -3271,6 +3285,7 @@ async function rNetwork(){const P='p-network';loading(P);try{
     o+=ni('Channel',z.channel,([15,20,25].includes(z.channel)?'var(--ok)':'var(--warn)'),false,'zb.channel');
     o+=ni('PAN ID',z.panId,null,false,'zb.panId');o+=ni('Extended PAN ID',z.extendedPanId,null,false,'zb.panId');
     o+=ni('Devices',z.deviceCount);o+=ni('Join Mode',z.joinMode?'Active':'Inactive',null,false,'zb.join');
+    if(z.hubSentCount!=null)o+=ni('Sent by Hub',z.hubSentCount.toLocaleString()+(d.uptimeSeconds>0?' ('+(z.hubSentCount/(d.uptimeSeconds/60)).toFixed(2)+'/min)':''),null,false,'zb.hubSent');
     if(z.powerLevel!=null)o+=ni('Power Level',z.powerLevel,null,false,'zb.power');
     o+='</div>';
     // Zigbee mesh
@@ -3784,6 +3799,7 @@ async function rPerf(){if(_perfInFlight)return;_perfInFlight=true;const P='p-per
   if(hasZw||hasZb){
     o+='<div class="card"><div class="card-h">Radio Message Counts'+(isComp?' (Delta)':'')+'</div><div class="card-b">';
     if(uptimeMin>0)o+='<div style="margin-bottom:8px;color:var(--muted)">'+(isComp?'Interval':'Uptime')+': '+fmsDuration(uptimeMin*60000)+'</div>';
+    if(typeof rs.zigbeeHubSent==='number')o+='<div style="margin-bottom:8px">Zigbee messages sent by the hub: <b>'+rs.zigbeeHubSent.toLocaleString()+'</b>'+(uptimeMin>0?' ('+(rs.zigbeeHubSent/uptimeMin).toFixed(2)+'/min)':'')+helpBtn('zb.hubSent')+'</div>';
     // Spammy alerts
     if(uptimeMin>0){
       const alerts=[];const warns=[];

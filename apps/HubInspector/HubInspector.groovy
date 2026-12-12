@@ -1010,10 +1010,7 @@ Map apiPerformanceCompare() {
         // app thread for tens of seconds on a stressed hub.
         Map zwaveData = fetchRadioForCheckpoint(true) ?: [:]
         Map zigbeeData = fetchRadioForCheckpoint(false) ?: [:]
-        checkpointStats.radioStats = [
-            zwave: extractZwaveMessageCounts(zwaveData),
-            zigbee: extractZigbeeMessageCounts(zigbeeData)
-        ]
+        checkpointStats.radioStats = buildRadioStats(zwaveData, zigbeeData)
         checkpointStats.temperature = fetchTemperature()
         checkpointStats.databaseSize = fetchDatabaseSize()
         checkpointStats.timestampMs = now()
@@ -1465,9 +1462,10 @@ Map getNetworkData(Map shared = [:]) {
             enabled: zigbeeRaw.enabled, healthy: zigbeeRaw.healthy,
             networkState: zigbeeRaw.networkState, channel: zigbeeRaw.channel,
             panId: zigbeeRaw.panId, extendedPanId: zigbeeRaw.extendedPanId,
-            deviceCount: (zigbeeRaw.devices ?: []).size(), joinMode: zigbeeRaw.inJoinMode,
+            deviceCount: zigbeeDeviceEntries(zigbeeRaw).size(), joinMode: zigbeeRaw.inJoinMode,
             powerLevel: zigbeeRaw.powerLevel,
             messageCounts: extractZigbeeMessageCounts(networkData.zigbee ?: [:]),
+            hubSentCount: zigbeeHubSentCount(zigbeeRaw),
             // Raw device identity list — the SPA joins neighbors/routes to devices by shortId
             // (both payloads ride this same response, so the join is a pure client derivation).
             devicesSlim: (zigbeeRaw.devices ?: []).collect { Map d ->
@@ -1548,7 +1546,7 @@ Map getPerformanceData(Map shared = [:]) {
         return (r.ok && r.data) ? r.data : null
     }
     // Ship the raw per-device message counts; the SPA ranks the top talkers (sort + top-N).
-    Map radioStats = [zwave: extractZwaveMessageCounts(zwaveData), zigbee: extractZigbeeMessageCounts(zigbeeData)]
+    Map radioStats = buildRadioStats(zwaveData, zigbeeData)
 
     Map appsListResp = fetchAppsList() ?: [:]
 
@@ -2911,9 +2909,27 @@ List extractZwaveMessageCounts(Map zwaveData) {
     }
 }
 
-List extractZigbeeMessageCounts(Map zigbeeData) {
+// zigbeeDetails.devices without the coordinator: recent firmware lists the hub itself as
+// "This hub" at short address 0000 (no id). Its messageCount counts frames the hub sends.
+List zigbeeDeviceEntries(Map zigbeeData) {
     if (!zigbeeData || !zigbeeData.devices) return []
-    return zigbeeData.devices.collect { Map device ->
+    return (zigbeeData.devices as List).findAll { Map d -> d.shortZigbeeId?.toString() != '0000' }
+}
+
+// Messages the hub's Zigbee radio has sent since boot; null when the firmware lists no hub entry.
+Integer zigbeeHubSentCount(Map zigbeeData) {
+    if (!zigbeeData || !zigbeeData.devices) return null
+    Map hubEntry = (Map) (zigbeeData.devices as List).find { Map d -> d.shortZigbeeId?.toString() == '0000' }
+    return hubEntry?.messageCount != null ? (hubEntry.messageCount as int) : null
+}
+
+Map buildRadioStats(Map zwaveData, Map zigbeeData) {
+    return [zwave: extractZwaveMessageCounts(zwaveData), zigbee: extractZigbeeMessageCounts(zigbeeData),
+            zigbeeHubSent: zigbeeHubSentCount(zigbeeData)]
+}
+
+List extractZigbeeMessageCounts(Map zigbeeData) {
+    return zigbeeDeviceEntries(zigbeeData).collect { Map device ->
         [id: device.id, name: device.name ?: "Device ${device.id}",
          msgCount: (device.messageCount ?: 0) as int]
     }
@@ -3965,10 +3981,7 @@ private void finalizeAsyncCheckpoint() {
             resources: asyncCheckpointStaging.resources,
             temperature: asyncCheckpointStaging.temperature,
             databaseSize: asyncCheckpointStaging.databaseSize,
-            radioStats: [
-                zwave: extractZwaveMessageCounts(zwaveData),
-                zigbee: extractZigbeeMessageCounts(zigbeeData)
-            ]
+            radioStats: buildRadioStats(zwaveData, zigbeeData)
         ]
         persistCheckpoint(cp)
         long elapsed = now() - (asyncCheckpointStaging.chainStartMs as Long)
@@ -4017,8 +4030,6 @@ private boolean doCreateCheckpoint() {
     // app-thread time. If the call still fails, store empty arrays rather than crashing.
     Map zwaveData = fetchRadioForCheckpoint(true)
     Map zigbeeData = fetchRadioForCheckpoint(false)
-    List zwaveRadio = extractZwaveMessageCounts(zwaveData)
-    List zigbeeRadio = extractZigbeeMessageCounts(zigbeeData)
 
     Map checkpoint = [
         timestamp: new Date().format("yyyy-MM-dd HH:mm:ss"),
@@ -4027,10 +4038,7 @@ private boolean doCreateCheckpoint() {
         resources: resources,
         temperature: temperature,
         databaseSize: databaseSize,
-        radioStats: [
-            zwave: zwaveRadio,
-            zigbee: zigbeeRadio
-        ]
+        radioStats: buildRadioStats(zwaveData, zigbeeData)
     ]
 
     persistCheckpoint(checkpoint)

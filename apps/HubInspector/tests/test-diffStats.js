@@ -27,7 +27,7 @@ function extractFn(name) {
   return src.slice(start, i);
 }
 const tmp = path.join(os.tmpdir(), 'hd_diffstats_' + process.pid + '.js');
-fs.writeFileSync(tmp, ['parseRuntimeMs', 'fmsDuration', 'diffStats', 'zeroBaseline'].map(extractFn).join('\n') +
+fs.writeFileSync(tmp, ['parseRuntimeMs', 'fmsDuration', 'normRadioStats', 'diffStats', 'zeroBaseline'].map(extractFn).join('\n') +
   '\nmodule.exports = { parseRuntimeMs, fmsDuration, diffStats, zeroBaseline };');
 const { parseRuntimeMs, fmsDuration, diffStats, zeroBaseline } = require(tmp);
 process.on('exit', () => { try { fs.unlinkSync(tmp); } catch (e) {} });
