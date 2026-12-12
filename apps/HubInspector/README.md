@@ -8,7 +8,7 @@ SPDX-License-Identifier: MIT
 A comprehensive diagnostic dashboard for Hubitat Elevation hubs. Provides real-time and historical visibility into devices, apps, network health, performance, and configuration — all in a single web UI served directly from your hub.
 
 <!-- AUTO:hubinspector-version -->
-**Current version:** 6.4.4
+**Current version:** 6.4.5
 <!-- /AUTO -->
 
 ---
@@ -356,6 +356,7 @@ Shows a warning if both Ethernet and WiFi are active simultaneously (known to ca
 ### Zigbee
 
 - Radio status (enabled, healthy, channel, PAN ID, device count, join mode, power level)
+- **Sent by Hub** (firmware 2.5.3.148 and later): the Zigbee messages the hub has sent since it started, and their rate per minute. It counts the commands drivers and apps send and the hub's replies to devices, not the hub's own network management, so it is not the total Zigbee traffic. The hub lists this count as a "This hub" device; Hub Inspector leaves that entry out of the device count, the per-device message counts and the message-rate alerts.
 
 **Mesh Quality** — Average LQI (Link Quality Indicator), min/max, weak neighbors (LQI < 150), stale neighbors (age ≥ 7 rounds).
 
@@ -461,7 +462,7 @@ When no comparison is active, these cards show current values:
 
 **Device Runtime Detail** — The same for devices, with the driver as the type and no cloud calls column, since devices don't receive cloud calls.
 
-**Radio Message Counts** — Per-device message counts and msgs/min for Z-Wave and Zigbee. Devices exceeding the chatty device threshold are highlighted with a critical alert banner; devices in the warn band (60% of threshold) show a warning banner.
+**Radio Message Counts** — Per-device message counts and msgs/min for Z-Wave and Zigbee, and the Zigbee messages sent by the hub (for a comparison, over the interval). Devices exceeding the chatty device threshold are highlighted with a critical alert banner; devices in the warn band (60% of threshold) show a warning banner.
 
 **Cloud Calls** (firmware 2.5.2.129+, `/logs/cloudCalls/json`) — Inbound cloud-relay requests per hour, with this hour's count, the last 24 hours, and a per-app table. Calls to an app ID that no longer exists are listed as **Deleted** and raise a warning alert while they continue: a device, app or service still uses that app's cloud URL. The hub's counts reset at reboot, so each completed hour's per-app counts are also kept for 30 days in `hub_diagnostics_hourly.json`; hours the app could not record (hub down, or the hour ended before a reboot was rolled up) show hatched.
 
