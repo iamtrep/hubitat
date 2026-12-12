@@ -93,6 +93,12 @@
         }
     },
     "apps/BatteryChangeLogger.groovy": {
+        "file-read": {
+            "version": 1,
+            "items": [
+                "classifyFileRead"
+            ]
+        },
         "logging-app": {
             "version": 1,
             "items": [
@@ -120,12 +126,6 @@
             "version": 2,
             "items": [
                 "checkVersion"
-            ]
-        },
-        "file-read": {
-            "version": 1,
-            "items": [
-                "classifyFileRead"
             ]
         }
     },
@@ -779,6 +779,12 @@
         }
     },
     "apps/LogMonitor/LogMonitor.groovy": {
+        "file-read": {
+            "version": 1,
+            "items": [
+                "classifyFileRead"
+            ]
+        },
         "logging-app": {
             "version": 1,
             "items": [
@@ -802,16 +808,22 @@
                 "logsOff"
             ]
         },
+        "secret-store-app": {
+            "version": 1,
+            "items": [
+                "secretsEncrypted",
+                "encryptSecretsHelp",
+                "storeSecrets",
+                "readSecret",
+                "hasSecret",
+                "writeSecret",
+                "forgetSecrets"
+            ]
+        },
         "version-check-app": {
             "version": 2,
             "items": [
                 "checkVersion"
-            ]
-        },
-        "file-read": {
-            "version": 1,
-            "items": [
-                "classifyFileRead"
             ]
         }
     },
@@ -838,6 +850,18 @@
             "version": 1,
             "items": [
                 "logsOff"
+            ]
+        },
+        "secret-store-driver": {
+            "version": 1,
+            "items": [
+                "secretsEncrypted",
+                "encryptSecretsHelp",
+                "storeSecrets",
+                "readSecret",
+                "hasSecret",
+                "writeSecret",
+                "forgetSecrets"
             ]
         },
         "version-check-app": {
@@ -891,6 +915,18 @@
             "items": [
                 "checkOAuth",
                 "autoEnableOAuth"
+            ]
+        },
+        "secret-store-app": {
+            "version": 1,
+            "items": [
+                "secretsEncrypted",
+                "encryptSecretsHelp",
+                "storeSecrets",
+                "readSecret",
+                "hasSecret",
+                "writeSecret",
+                "forgetSecrets"
             ]
         }
     },
@@ -1056,6 +1092,12 @@
         }
     },
     "apps/WellMonitor/WellMonitor.groovy": {
+        "file-read": {
+            "version": 1,
+            "items": [
+                "classifyFileRead"
+            ]
+        },
         "github-version": {
             "version": 1,
             "items": [
@@ -1090,12 +1132,6 @@
             "version": 2,
             "items": [
                 "checkVersion"
-            ]
-        },
-        "file-read": {
-            "version": 1,
-            "items": [
-                "classifyFileRead"
             ]
         }
     },
@@ -1572,6 +1608,18 @@
                 "logsOff"
             ]
         },
+        "secret-store-driver": {
+            "version": 1,
+            "items": [
+                "secretsEncrypted",
+                "encryptSecretsHelp",
+                "storeSecrets",
+                "readSecret",
+                "hasSecret",
+                "writeSecret",
+                "forgetSecrets"
+            ]
+        },
         "send-changed": {
             "version": 1,
             "items": [
@@ -1656,6 +1704,18 @@
             "version": 1,
             "items": [
                 "logsOff"
+            ]
+        },
+        "secret-store-driver": {
+            "version": 1,
+            "items": [
+                "secretsEncrypted",
+                "encryptSecretsHelp",
+                "storeSecrets",
+                "readSecret",
+                "hasSecret",
+                "writeSecret",
+                "forgetSecrets"
             ]
         }
     },
@@ -1761,6 +1821,18 @@
             "version": 1,
             "items": [
                 "logsOff"
+            ]
+        },
+        "secret-store-driver": {
+            "version": 1,
+            "items": [
+                "secretsEncrypted",
+                "encryptSecretsHelp",
+                "storeSecrets",
+                "readSecret",
+                "hasSecret",
+                "writeSecret",
+                "forgetSecrets"
             ]
         }
     },
@@ -2410,6 +2482,18 @@
                 "logDebug"
             ]
         },
+        "secret-store-app": {
+            "version": 1,
+            "items": [
+                "secretsEncrypted",
+                "encryptSecretsHelp",
+                "storeSecrets",
+                "readSecret",
+                "hasSecret",
+                "writeSecret",
+                "forgetSecrets"
+            ]
+        },
         "version-check-app": {
             "version": 2,
             "items": [
@@ -2466,6 +2550,18 @@
             "version": 1,
             "items": [
                 "logsOff"
+            ]
+        },
+        "secret-store-app": {
+            "version": 1,
+            "items": [
+                "secretsEncrypted",
+                "encryptSecretsHelp",
+                "storeSecrets",
+                "readSecret",
+                "hasSecret",
+                "writeSecret",
+                "forgetSecrets"
             ]
         },
         "version-check-app": {
@@ -2564,6 +2660,18 @@
                 "logsOff"
             ]
         },
+        "secret-store-app": {
+            "version": 1,
+            "items": [
+                "secretsEncrypted",
+                "encryptSecretsHelp",
+                "storeSecrets",
+                "readSecret",
+                "hasSecret",
+                "writeSecret",
+                "forgetSecrets"
+            ]
+        },
         "version-check-app": {
             "version": 2,
             "items": [
@@ -2613,6 +2721,18 @@
                 "logTrace",
                 "logInfo",
                 "logDebug"
+            ]
+        },
+        "secret-store-app": {
+            "version": 1,
+            "items": [
+                "secretsEncrypted",
+                "encryptSecretsHelp",
+                "storeSecrets",
+                "readSecret",
+                "hasSecret",
+                "writeSecret",
+                "forgetSecrets"
             ]
         },
         "version-check-app": {

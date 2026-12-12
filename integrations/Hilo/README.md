@@ -81,7 +81,7 @@ The app page, the devices' event descriptions and settings, the notifications an
 
 Hilo has no login of its own for third-party apps, so the manager uses the public client of the Home Assistant integration. Its only registered return address is my.home-assistant.io, hence the paste step. No Home Assistant install or account is needed. my.home-assistant.io receives the login code in the page address, as it does for Home Assistant users, but the code is useless without the PKCE verifier that only the app holds.
 
-The refresh token is stored encrypted and renewed with each use. The access token lasts an hour and is kept in memory only, so a reboot or code update costs one refresh. If Hilo refuses the saved login (for example after a password change, or about 14 days without the hub reaching Hilo), the manager logs an error, stops polling, marks the device offline, and shows the login link again.
+The refresh token is stored encrypted and renewed with each use. To keep the login across a move to another hub, turn off "Store the Hilo login encrypted" and save before the backup, then turn it back on after the restore. The access token lasts an hour and is kept in memory only, so a reboot or code update costs one refresh. If Hilo refuses the saved login (for example after a password change, or about 14 days without the hub reaching Hilo), the manager logs an error, stops polling, marks the device offline, and shows the login link again.
 
 **Log out of Hilo** forgets the tokens and stops polling and the live stream.
 

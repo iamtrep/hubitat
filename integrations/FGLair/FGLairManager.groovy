@@ -33,7 +33,7 @@ definition(
     iconX2Url: ""
 )
 
-@Field static final String CODE_VERSION = "0.4.0"
+@Field static final String CODE_VERSION = "0.5.0"
 
 // Region-specific Ayla endpoints + app credentials, lifted from
 // ayla-iot-unofficial/src/ayla_iot_unofficial/const.py and fujitsu_consts.py.
@@ -102,8 +102,7 @@ definition(
 // token calls always go, writes keep 1 free, wakes and single-unit reads keep 2.
 @Field static final int ASYNC_CAP = 8
 @Field static final Map<String, Object> REQ = new ConcurrentHashMap<String, Object>()
-// Decrypted secrets, kept in memory only: decrypt() costs ~350 ms on a C-8 Pro, ~830 ms on a C-7.
-// Keyed by app id + state key; the stored ciphertext rides along so a refreshed value misses.
+// Decrypted password and tokens, kept in memory only (shared/secret-store-app.groovy)
 @Field static final ConcurrentHashMap<String, List<String>> SECRET_CACHE = new ConcurrentHashMap<>()
 
 preferences {
@@ -168,6 +167,7 @@ Map mainPage() {
         section("Settings") {
             label title: "Assign a name", required: false
             input name: "region",      type: "enum", title: "Region", options: ["us", "eu"], defaultValue: "us"
+            input name: "encryptSecrets", type: "bool", title: "Store the password and tokens encrypted", description: encryptSecretsHelp(), defaultValue: true
             input name: "txtEnable",   type: "bool", title: "Enable info logging", defaultValue: true
             input name: "debugEnable", type: "bool", title: "Enable debug logging",           defaultValue: false, submitOnChange: true
             if (debugEnable) {
@@ -190,7 +190,7 @@ Map loginPage() {
         section("Credentials") {
             input "fglairEmail",    "text",     title: "Email",    required: true, submitOnChange: true
             input "fglairPassword", "password", title: state.passwordEnc ? "Password (stored, enter only to change it)" : "Password",
-                  required: !state.passwordEnc, submitOnChange: true
+                  required: !hasSecret("password", "fglairPassword"), submitOnChange: true
             input "btnLogin",       "button",   title: "Login"
         }
     }
@@ -214,13 +214,14 @@ void updated() {
 }
 void uninstalled() {
     logDebug "uninstalled"
-    ["accessTokenEnc", "refreshTokenEnc", "passwordEnc"].each { dropSecret(it) }
+    forgetSecrets()
 }
 void initialize()  {
     logDebug "initialize"
     checkVersion(false)
     migrateSensedSetting()
-    encryptStoredSecrets()
+    // Also encrypts what 0.3.1 and earlier stored in plain text
+    storeSecrets(SECRET_NAMES)
     // 0.3.0 keeps failure streaks with their start and reminder times.
     state.remove("consecutiveFetchFailures")
     state.remove("unitFailures")
@@ -496,42 +497,20 @@ private List<ChildDeviceWrapper> unitChildren() {
 }
 
 // --- Authentication ---
-// The password and tokens are kept encrypted with the hub's key, so the app's state and
-// settings pages don't show them. A hub migration loses the key: log in again after one.
+// The password and tokens are kept encrypted with the hub's key unless encryptSecrets is off, so
+// the app's state and settings pages don't show them. A hub migration loses the key: turn
+// encryption off before one, or log in again after it.
 
-private boolean isAuthenticated() { return state.accessTokenEnc != null || state.accessToken != null }
+@Field static final Map<String, String> SECRET_NAMES = [accessToken: null, refreshToken: null, password: "fglairPassword"]
 
-private String accessToken()   { return state.accessToken  ?: decryptState("accessTokenEnc") }
-private String refreshTokenValue() { return state.refreshToken ?: decryptState("refreshTokenEnc") }
+private boolean isAuthenticated() { return hasSecret("accessToken") }
 
-private String decryptState(String key) {
-    String enc = state[key] as String
-    if (!enc) return null
-    List<String> hit = SECRET_CACHE.get("${app.id}:${key}".toString())
-    if (hit != null && hit[0] == enc) return hit[1]
-    try {
-        String plain = decrypt(enc)
-        SECRET_CACHE.put("${app.id}:${key}".toString(), [enc, plain])
-        return plain
-    } catch (Exception e) {
-        logWarn "could not decrypt ${key} (${e.message}); log in again"
-        state.remove(key)
-        dropSecret(key)
-        return null
-    }
-}
+private String accessToken()   { return readSecret("accessToken") }
+private String refreshTokenValue() { return readSecret("refreshToken") }
 
-private void dropSecret(String key) { SECRET_CACHE.remove("${app.id}:${key}".toString()) }
-
-// Converts what 0.3.1 and earlier stored in plain text.
-private void encryptStoredSecrets() {
-    if (state.accessToken)  { state.accessTokenEnc  = encrypt(state.accessToken as String);  state.remove("accessToken") }
-    if (state.refreshToken) { state.refreshTokenEnc = encrypt(state.refreshToken as String); state.remove("refreshToken") }
-    if (settings.fglairPassword) {
-        state.passwordEnc = encrypt(settings.fglairPassword as String)
-        dropSecret("passwordEnc")
-        app.removeSetting("fglairPassword")
-    }
+private void forgetPassword() {
+    writeSecret("password", null)
+    app.removeSetting("fglairPassword")
 }
 
 private String currentRegion() { return (settings.region ?: "us") as String }
@@ -544,17 +523,13 @@ private Map<String, String> regionConfig() {
 // through postSignIn(false) inside the refresh's in-flight window.
 void signIn() {
     atomicState.authStartedAt = now()
-    if (settings.fglairPassword) {
-        state.passwordEnc = encrypt(settings.fglairPassword as String)
-        dropSecret("passwordEnc")
-        app.removeSetting("fglairPassword")
-    }
+    storeSecrets([password: "fglairPassword"])
     postSignIn(true)
 }
 
 private void postSignIn(boolean manual) {
     String email = settings.fglairEmail
-    String password = decryptState("passwordEnc")
+    String password = readSecret("password", "fglairPassword")
     if (!email || !password) {
         atomicState.remove("authStartedAt")
         if (manual) state.authError = "Email and password required."
@@ -618,10 +593,7 @@ void signInCallback(resp, data) {
 
 private void signInRejected(resp, int status, boolean manual) {
     String msg = "Sign-in failed (HTTP ${status}). Check email/password and region."
-    if (status in [400, 401, 403]) {
-        state.remove("passwordEnc")
-        dropSecret("passwordEnc")
-    }
+    if (status in [400, 401, 403]) forgetPassword()
     if (manual) {
         logError "signIn ${httpError(resp)}"
         state.authError = msg
@@ -643,12 +615,8 @@ private Map parseTokens(resp, String what) {
 }
 
 private void storeTokens(Map parsed) {
-    state.accessTokenEnc  = encrypt(parsed.access_token as String)
-    state.refreshTokenEnc = parsed.refresh_token ? encrypt(parsed.refresh_token as String) : null
-    state.remove("accessToken")
-    state.remove("refreshToken")
-    dropSecret("accessTokenEnc")
-    dropSecret("refreshTokenEnc")
+    writeSecret("accessToken", parsed.access_token as String)
+    writeSecret("refreshToken", parsed.refresh_token as String)
     long expiresInMs = ((parsed.expires_in ?: 3600L) as long) * 1000L
     state.tokenExpiry = now() + expiresInMs
     state.sessionRegion = currentRegion()
@@ -751,9 +719,8 @@ private void haltAuth(String reason) {
 }
 
 private void clearSession() {
-    ["accessToken", "refreshToken", "accessTokenEnc", "refreshTokenEnc"].each { state.remove(it) }
-    dropSecret("accessTokenEnc")
-    dropSecret("refreshTokenEnc")
+    writeSecret("accessToken", null)
+    writeSecret("refreshToken", null)
     state.remove("tokenExpiry")
     atomicState.remove("authStartedAt")
     atomicState.remove("authRejects")
@@ -1246,8 +1213,7 @@ private void computeOrphans(Set<String> liveDnis) {
 void disconnect() {
     logInfo "disconnecting"
     clearSession()
-    state.remove("passwordEnc")
-    dropSecret("passwordEnc")
+    forgetPassword()
     markUnitsOffline("disconnected from FGLair")
 }
 
@@ -1608,3 +1574,103 @@ void logError(String m) { log.error logp('🛑') + m }
 void logTrace(String m) { if (traceEnable) log.trace logp('🔬') + m }
 void logInfo (String m) { if (txtEnable != false) log.info  "${app.getLabel()}: ${m}" }
 void logDebug(String m) { if (debugEnable) log.debug "${app.getLabel()}: ${m}" }
+
+// Unset counts as on: an install saved before the setting existed keeps encrypting
+boolean secretsEncrypted() {
+    return settings?.encryptSecrets != false
+}
+
+// The description for the app's encryptSecrets input
+String encryptSecretsHelp() {
+    return "Encrypted secrets can be read only on this hub. Before moving to another hub, turn this off and save, " +
+        "back up, restore the backup on the new hub, then turn it back on. With it off, the secrets show in this " +
+        "app's settings and state and in hub backups."
+}
+
+// Moves each secret to where the current mode keeps it. names maps a secret's name to the setting
+// the user types it in, or to null for a secret received from a service. Encrypting: a typed or a
+// plain stored value goes to state["<name>Enc"] and the plain copy is removed. Not encrypting: the
+// stored value is decrypted back into its setting, or into state[name], and the encrypted copy removed
+void storeSecrets(Map<String, String> names) {
+    boolean encrypting = secretsEncrypted()
+    names.each { String name, String setting ->
+        String encName = "${name}Enc".toString()
+        String typed = setting ? settings?."${setting}"?.toString() : null
+        if (encrypting) {
+            String plain = typed ?: (setting ? null : state[name] as String)
+            if (plain) writeSecret(name, plain)
+            if (typed) app.removeSetting(setting)
+            return
+        }
+        if (state[encName] == null) return
+        String plain = typed ?: readSecret(name)
+        if (setting) {
+            if (plain && !typed) app.updateSetting(setting, [value: plain, type: "password"])
+        } else if (plain) {
+            state[name] = plain
+        }
+        state.remove(encName)
+        SECRET_CACHE.remove("${app.id}:${name}".toString())
+    }
+}
+
+// The secret in clear: a value typed in its setting, else the stored one, else null. A ciphertext
+// this hub can't decrypt (made on another hub) is removed with a warning, so the caller sees null
+String readSecret(String name, String setting = null) {
+    String typed = setting ? settings?."${setting}"?.toString() : null
+    if (typed) return typed
+    if (!setting && state[name] != null) return state[name] as String
+    String encName = "${name}Enc".toString()
+    String enc = state[encName] as String
+    if (!enc) return null
+    String key = "${app.id}:${name}".toString()
+    List<String> hit = SECRET_CACHE.get(key)
+    if (hit != null && hit[0] == enc) return hit[1]
+    String plain = null
+    try {
+        plain = decrypt(enc)
+    } catch (Exception ignored) {
+        // The hub returns null for another hub's ciphertext; a JDK cipher throws instead
+    }
+    if (!plain) {
+        logWarn "the stored ${name} can't be decrypted on this hub (restored from another hub?); it is cleared"
+        state.remove(encName)
+        SECRET_CACHE.remove(key)
+        return null
+    }
+    SECRET_CACHE.put(key, [enc, plain])
+    return plain
+}
+
+// Whether a secret is typed or stored, without decrypting it
+boolean hasSecret(String name, String setting = null) {
+    if (setting && settings?."${setting}") return true
+    return (!setting && state[name] != null) || state["${name}Enc".toString()] != null
+}
+
+// Stores a secret received from a service the way the current mode keeps it; null or empty clears it
+void writeSecret(String name, String plain) {
+    String key = "${app.id}:${name}".toString()
+    String encName = "${name}Enc".toString()
+    if (!plain) {
+        state.remove(name)
+        state.remove(encName)
+        SECRET_CACHE.remove(key)
+        return
+    }
+    if (secretsEncrypted()) {
+        String enc = encrypt(plain)
+        state[encName] = enc
+        state.remove(name)
+        SECRET_CACHE.put(key, [enc, plain])
+    } else {
+        state[name] = plain
+        state.remove(encName)
+        SECRET_CACHE.remove(key)
+    }
+}
+
+// For uninstalled(): drops every cached plaintext of this app
+void forgetSecrets() {
+    SECRET_CACHE.keySet().removeIf { String k -> k.startsWith("${app.id}:".toString()) }
+}

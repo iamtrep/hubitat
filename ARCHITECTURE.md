@@ -342,9 +342,11 @@ Anyone with admin access to a hub can read app settings, `state`, device prefere
 
 **Storage.**
 - A secret the user types is read once, stored with `encrypt()` in `state`, and its setting removed (`app.removeSetting()` / `device.removeSetting()`). A token received from a service is stored only encrypted.
+- Encryption is on by default, and the user can turn it off with an `encryptSecrets` setting ("Store … encrypted"). The hub's key stays with the hub, so a backup restored onto other hardware can't decrypt anything: a login, password, pairing or token has to be entered or made again. With the setting off, a typed secret goes back into its setting and a token into plain `state`, and they survive the move; turning it back on encrypts them again. Any app or driver that stores a secret offers the setting. The built-in lock drivers' "Encrypt lock codes" preference is the same trade, and Hubitat's [Lock Code Manager docs](https://docs2.hubitat.com/en/apps/lock-code-manager) note that encrypted codes don't survive a migration.
+- `shared/secret-store-app.groovy` and `shared/secret-store-driver.groovy` hold the setting, the reads and writes, the cache below and the handling of a ciphertext from another hub. Use them.
 - `decrypt()` costs 350–830 ms, so the plaintext is cached in a `@Field static ConcurrentHashMap` keyed by app or device id, holding `[ciphertext, plaintext]` so a rewritten value misses. Drop the entry when the value is cleared and in `uninstalled()`.
-- Plaintext never goes into `state`, settings, data values, attributes, events, logs or scheduled-job data.
-- Values stored in plain text by an earlier version are encrypted on upgrade.
+- With encryption on, plaintext never goes into `state`, settings, data values, attributes, events, logs or scheduled-job data. With it off, it goes only to the setting or `state` key the secret is stored in.
+- Values stored in plain text by an earlier version are encrypted on upgrade, unless the setting is off.
 - Keep secret and non-secret parts apart. In a URL only the secret parts are secret: the password in `user:pass@`, and the value of a query parameter named like a credential (`access_token`, `apiKey`, `X-Amz-Signature`, ...). Host, path and other parameters stay readable.
 
 **Display.** Show a stored secret the way WordPress shows an API key ([`_wp_connectors_mask_api_key()`](https://developer.wordpress.org/reference/functions/_wp_connectors_mask_api_key/)):

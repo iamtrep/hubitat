@@ -35,7 +35,7 @@ metadata {
     preferences {
         input "deviceIP", "string", title: "Device IP Address (Optional)", description: "Enter the IP address of the device to monitor (leave blank to use HTTP GET only)", required: false
         input "httpURL", "string", title: "HTTP URL (Optional)",
-              description: "Enter a full URL for HTTP GET (leave blank to use ICMP ping only). Secret values (a password in user:pass@, a query parameter such as access_token) are stored encrypted and shown masked, e.g. access_token=${BULLETS}a1b2; leave a masked value as it is to keep it", required: false
+              description: "Enter a full URL for HTTP GET (leave blank to use ICMP ping only). Secret values (a password in user:pass@, a query parameter such as access_token) are stored apart (encrypted unless turned off below) and shown masked, e.g. access_token=${BULLETS}a1b2; leave a masked value as it is to keep it", required: false
         input "pingInterval", "number", title: "Ping Interval (minutes)", description: "How often to check if device is online", defaultValue: 5, range: "1..*", required: true
         input "retryInterval", "number", title: "Initial Retry Interval (seconds)", description: "How long to wait before first retry after a failed ping", defaultValue: 30, range: "1..*", required: true
         input "maxRetries", "number", title: "Maximum Retry Count", description: "Maximum number of retry attempts before backing off to regular schedule", defaultValue: 5, range: "0..*", required: true
@@ -44,6 +44,7 @@ metadata {
         input "httpTimeout", "number", title: "HTTP Timeout (seconds)", description: "How long to wait for an HTTP response", defaultValue: DEFAULT_HTTP_TIMEOUT, range: "1..60", required: true
         input "slowThreshold", "number", title: "Slow Response Threshold (ms)", description: "Log a warning when response time exceeds this value (0 = disabled)", defaultValue: 0, range: "0..*", required: false
 
+        input name: "encryptSecrets", type: "bool", title: "Store the URL's secret values encrypted", description: encryptSecretsHelp(), defaultValue: true
         input name: "txtEnable", type: "bool", title: "Enable info logging", defaultValue: true
         input name: "debugEnable", type: "bool", title: "Enable debug logging info", defaultValue: false, required: true, submitOnChange: true
         if (debugEnable) {
@@ -57,7 +58,7 @@ import groovy.transform.Field
 import groovy.transform.CompileStatic
 import java.util.concurrent.ConcurrentHashMap
 
-@Field static final String CODE_VERSION = "0.1.8"
+@Field static final String CODE_VERSION = "0.2.0"
 @Field static final int RESPONSE_HISTORY_SIZE = 21
 @Field static final int DEBUG_LOG_TIMEOUT = 1800
 @Field static final int INITIAL_PING_DELAY = 2
@@ -65,8 +66,8 @@ import java.util.concurrent.ConcurrentHashMap
 @Field static final int DEFAULT_RETRY_THRESHOLD = 3
 // Statuses a retry can't fix: the HTTP check stops until preferences are saved or Initialize runs.
 @Field static final List<Integer> HTTP_STOP_STATUSES = [401, 403, 404, 410]
-// The URL stays readable in its preference except its secret values, which are kept encrypted in
-// state.httpUrlSecretsEnc and masked the way WordPress masks API keys: a token shows bullets and
+// The URL stays readable in its preference except its secret values, which are kept apart, as JSON,
+// in state.httpUrlSecretsEnc (encrypted) or state.httpUrlSecrets (with encryptSecrets off), and masked the way WordPress masks API keys: a token shows bullets and
 // its last 4 characters, so it can be matched against the issuing app's token list; a password
 // shows bullets only. Secret values are the password in user:pass@ and the value of a query
 // parameter whose name matches SECRET_PARAM. Hosts, paths, usernames and other parameters stay
@@ -83,9 +84,8 @@ import java.util.concurrent.ConcurrentHashMap
 // How 0.1.6 showed a stored value, and its key for the whole user-info part.
 @Field static final String STORED_016 = "<stored>"
 @Field static final String USERINFO_016 = "@userinfo"
-// Decrypted secret values as JSON, kept in memory only: decrypt() costs ~350 ms on a C-8 Pro,
-// ~830 ms on a C-7. Keyed by device id; value [ciphertext, plaintext].
-@Field static final ConcurrentHashMap<String, List<String>> URL_CACHE = new ConcurrentHashMap<>()
+// Decrypted secret values as JSON, kept in memory only (shared/secret-store-driver.groovy)
+@Field static final ConcurrentHashMap<String, List<String>> SECRET_CACHE = new ConcurrentHashMap<>()
 // The preference value storeHttpUrl() last wrote, by device id. Preferred over the setting: the
 // execution that writes a setting may still read the old one, and an upgrade runs inside ping().
 @Field static final ConcurrentHashMap<String, String> SAVED_URL = new ConcurrentHashMap<>()
@@ -105,7 +105,7 @@ void updated() {
 }
 
 void uninstalled() {
-    URL_CACHE.remove(device.id.toString())
+    forgetSecrets()
     SAVED_URL.remove(device.id.toString())
 }
 
@@ -119,12 +119,11 @@ private void storeHttpUrl() {
     Map split = typed ? splitSecrets(typed, urlSecrets()) : null
     if (split?.missing) logWarn "No stored value matches ${(split.missing as List).join(', ')}; enter the full value in the HTTP URL"
     Map secrets = (split?.secrets ?: [:]) as Map
-    if (secrets) state.httpUrlSecretsEnc = encrypt(groovy.json.JsonOutput.toJson(secrets))
-    else state.remove("httpUrlSecretsEnc")
+    // Stored the way encryptSecrets says, which also moves them when it changes
+    writeSecret("httpUrlSecrets", secrets ? groovy.json.JsonOutput.toJson(secrets) : null)
     if (split && split.masked != settings.httpURL) device.updateSetting("httpURL", [value: split.masked, type: "string"])
     ["httpUrlEnc", "httpUrlShown"].each { state.remove(it) }
     device.removeSetting("clearHttpUrl")    // a 0.1.5 preference
-    URL_CACHE.remove(device.id.toString())
     if (split) SAVED_URL.put(device.id.toString(), split.masked as String)
     else SAVED_URL.remove(device.id.toString())
 }
@@ -141,13 +140,8 @@ private String checkUrl() {
 }
 
 private Map urlSecrets() {
-    String enc = state.httpUrlSecretsEnc as String
-    if (!enc) return [:]
-    String key = device.id.toString()
-    List<String> hit = URL_CACHE.get(key)
-    String json = (hit && hit[0] == enc) ? hit[1] : decryptOrNull(enc, "stored URL values")
-    if (json == null) return [:]
-    URL_CACHE.put(key, [enc, json])
+    String json = readSecret("httpUrlSecrets")
+    if (!json) return [:]
     return new groovy.json.JsonSlurper().parseText(json) as Map
 }
 
@@ -633,3 +627,104 @@ void logError(String m) { log.error logp('🛑') + m }
 void logTrace(String m) { if (traceEnable) log.trace logp('🔬') + m }
 void logInfo (String m) { if (txtEnable != false) log.info  "${device.displayName}: ${m}" }
 void logDebug(String m) { if (debugEnable) log.debug "${device.displayName}: ${m}" }
+
+// Unset counts as on: an install saved before the setting existed keeps encrypting
+boolean secretsEncrypted() {
+    return settings?.encryptSecrets != false
+}
+
+// The description for the driver's encryptSecrets input
+String encryptSecretsHelp() {
+    return "Encrypted secrets can be read only on this hub. Before moving to another hub, turn this off and save, " +
+        "back up, restore the backup on the new hub, then turn it back on. With it off, the secrets show in this " +
+        "device's preferences and state and in hub backups."
+}
+
+// Moves each secret to where the current mode keeps it. names maps a secret's name to the setting
+// the user types it in, or to null for a secret received from a service. Encrypting: a typed or a
+// plain stored value goes to state["<name>Enc"] and the plain copy is removed. Not encrypting: the
+// stored value is decrypted back into its setting, or into state[name], and the encrypted copy removed
+void storeSecrets(Map<String, String> names) {
+    boolean encrypting = secretsEncrypted()
+    names.each { String name, String setting ->
+        String encName = "${name}Enc".toString()
+        String typed = setting ? device?.getSetting(setting)?.toString() : null
+        if (encrypting) {
+            String plain = typed ?: (setting ? null : state[name] as String)
+            if (plain) writeSecret(name, plain)
+            if (typed) device.removeSetting(setting)
+            return
+        }
+        if (state[encName] == null) return
+        String plain = typed ?: readSecret(name)
+        if (setting) {
+            if (plain && !typed) device.updateSetting(setting, [value: plain, type: "password"])
+        } else if (plain) {
+            state[name] = plain
+        }
+        state.remove(encName)
+        SECRET_CACHE.remove("${device.id}:${name}".toString())
+    }
+}
+
+// The secret in clear: a value typed in its setting, else the stored one, else null. A ciphertext
+// this hub can't decrypt (made on another hub) is removed with a warning, so the caller sees null
+String readSecret(String name, String setting = null) {
+    String typed = setting ? device?.getSetting(setting)?.toString() : null
+    if (typed) return typed
+    if (!setting && state[name] != null) return state[name] as String
+    String encName = "${name}Enc".toString()
+    String enc = state[encName] as String
+    if (!enc) return null
+    String key = "${device.id}:${name}".toString()
+    List<String> hit = SECRET_CACHE.get(key)
+    if (hit != null && hit[0] == enc) return hit[1]
+    String plain = null
+    try {
+        plain = decrypt(enc)
+    } catch (Exception ignored) {
+        // The hub returns null for another hub's ciphertext; a JDK cipher throws instead
+    }
+    if (!plain) {
+        logWarn "the stored ${name} can't be decrypted on this hub (restored from another hub?); it is cleared"
+        state.remove(encName)
+        SECRET_CACHE.remove(key)
+        return null
+    }
+    SECRET_CACHE.put(key, [enc, plain])
+    return plain
+}
+
+// Whether a secret is typed or stored, without decrypting it. Safe in preferences, which the code
+// save evaluates with no device
+boolean hasSecret(String name, String setting = null) {
+    if (setting && device?.getSetting(setting)) return true
+    return (!setting && state[name] != null) || state["${name}Enc".toString()] != null
+}
+
+// Stores a secret received from a service the way the current mode keeps it; null or empty clears it
+void writeSecret(String name, String plain) {
+    String key = "${device.id}:${name}".toString()
+    String encName = "${name}Enc".toString()
+    if (!plain) {
+        state.remove(name)
+        state.remove(encName)
+        SECRET_CACHE.remove(key)
+        return
+    }
+    if (secretsEncrypted()) {
+        String enc = encrypt(plain)
+        state[encName] = enc
+        state.remove(name)
+        SECRET_CACHE.put(key, [enc, plain])
+    } else {
+        state[name] = plain
+        state.remove(encName)
+        SECRET_CACHE.remove(key)
+    }
+}
+
+// For uninstalled(): drops every cached plaintext of this device
+void forgetSecrets() {
+    SECRET_CACHE.keySet().removeIf { String k -> k.startsWith("${device.id}:".toString()) }
+}

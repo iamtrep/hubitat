@@ -109,8 +109,10 @@ loopback address either way; you can enter the LAN IP or the loopback address:
 http://127.0.0.1:8080/apps/api/123/api/?access_token=<token>
 ```
 
-Peer hubs use their normal LAN IP. Tokens are stored only in the app's settings; they never
-leave the hub and are never returned by `/api/peers`.
+Peer hubs use their normal LAN IP. Tokens are moved out of the URL into the app's state, encrypted
+unless "Store the peer tokens encrypted" is off; they never leave the hub and are never returned by
+`/api/peers`. Encrypted tokens can be read only on this hub: before moving to another hub, turn the
+setting off and save, back up, restore, then turn it back on.
 
 ## v1 limitations
 

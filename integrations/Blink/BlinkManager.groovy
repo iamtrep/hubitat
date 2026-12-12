@@ -42,7 +42,7 @@ definition(
 
 // --- Constants ---
 
-@Field static final String CODE_VERSION = "1.1.14"
+@Field static final String CODE_VERSION = "1.2.0"
 
 @Field static final String OAUTH_BASE_URL = "https://api.oauth.blink.com"
 // The REST API host of a region ("tier"); {tier} is replaced. One constant, so a test build can point it elsewhere.
@@ -80,9 +80,8 @@ definition(
 @Field static final int HOMESCREEN_401_REFRESH_LIMIT = 1
 @Field static final int DEBUG_LOG_TIMEOUT = 1800
 
-// Decrypted tokens, kept in memory only: decrypt() costs ~350 ms on a C-8 Pro, ~830 ms on a C-7.
-// Keyed by app id + token name; the stored ciphertext rides along so a refreshed token misses.
-@Field static final ConcurrentHashMap<String, List<String>> TOKEN_CACHE = new ConcurrentHashMap<>()
+// Decrypted tokens, kept in memory only (shared/secret-store-app.groovy)
+@Field static final ConcurrentHashMap<String, List<String>> SECRET_CACHE = new ConcurrentHashMap<>()
 // Login handshake (PKCE verifier, CSRF token, session cookies), kept in memory only from the
 // credential POST to the token exchange, so state never holds a live login session. A reboot
 // or code update while waiting for the PIN means starting the login again.
@@ -180,6 +179,7 @@ Map mainPage() {
         }
         section(hideable: true, hidden: true, "⚙️ Settings") {
             label title: "Assign a name", required: false
+            input name: "encryptSecrets", type: "bool", title: "Store the Blink tokens encrypted", description: encryptSecretsHelp(), defaultValue: true
             input name: "txtEnable", type: "bool", title: "Enable info logging", defaultValue: true
             input name: "debugEnable", type: "bool", title: "Enable debug logging", defaultValue: false, submitOnChange: true
             if (debugEnable) {
@@ -197,8 +197,9 @@ Map mainPage() {
 Map diagnosticsPage() {
     dynamicPage(name: "diagnosticsPage", title: "Blink Manager — Diagnostics", nextPage: "mainPage") {
         section("🩺 State snapshot") {
-            String at = hasToken("accessToken") ? "set (encrypted)" : "<i>null</i>"
-            String rt = hasToken("refreshToken") ? "set (encrypted)" : "<i>null</i>"
+            String stored = secretsEncrypted() ? "set (encrypted)" : "set (not encrypted)"
+            String at = hasSecret("accessToken") ? stored : "<i>null</i>"
+            String rt = hasSecret("refreshToken") ? stored : "<i>null</i>"
             String exp = state.tokenExpiry ? new Date((long) state.tokenExpiry).format('HH:mm:ss', location.timeZone) : "<i>null</i>"
             paragraph rawHtml: true, """
                 <b>isAuthenticated:</b> ${isAuthenticated()}<br>
@@ -311,7 +312,7 @@ void updated() {
 void uninstalled() {
     logCfg "uninstalled"
     unschedule()
-    clearTokenCache()
+    forgetSecrets()
     LOGIN_SESSION.remove(app.id.toString())
     getChildDevices()?.each { ChildDeviceWrapper c ->
         try { deleteChildDevice(c.deviceNetworkId) } catch (Exception ignored) {}
@@ -321,9 +322,8 @@ void uninstalled() {
 void initialize() {
     logDebug "initialize"
     checkVersion(false)
-    // 1.1.1 and earlier stored the tokens in plain text.
-    if (state.accessToken) storeToken("accessToken", state.accessToken as String)
-    if (state.refreshToken) storeToken("refreshToken", state.refreshToken as String)
+    // Also encrypts the plain tokens 1.1.1 and earlier stored
+    storeSecrets([accessToken: null, refreshToken: null])
     subscribe(location, "systemStart", "systemStartHandler")
     if (!isAuthenticated()) {
         logSched "not authenticated yet, skipping schedules"
@@ -731,11 +731,11 @@ void exchangeCodeForTokens(String code) {
         ]) { resp ->
             Map json = (resp.data instanceof String) ? (new groovy.json.JsonSlurper().parseText(resp.data as String) as Map) : (resp.data as Map)
             logTrace "token exchange response keys: ${json?.keySet()}"
-            storeToken("accessToken", json.access_token as String)
-            storeToken("refreshToken", json.refresh_token as String)
+            writeSecret("accessToken", json.access_token as String)
+            writeSecret("refreshToken", json.refresh_token as String)
             long expiresIn = (json.expires_in ?: 3600L) as long
             state.tokenExpiry = now() + (expiresIn * 1000L)
-            logInfo "token exchange OK, expires in ${expiresIn}s, accessToken: ${hasToken("accessToken") ? 'set' : 'NULL'}"
+            logInfo "token exchange OK, expires in ${expiresIn}s, accessToken: ${hasSecret("accessToken") ? 'set' : 'NULL'}"
             scheduleTokenRefresh()
             cleanupEphemeralState()
             fetchTierInfo(true, true)
@@ -754,7 +754,7 @@ void exchangeCodeForTokens(String code) {
 boolean refreshAccessToken() {
     checkVersion()
     logNet "refreshing access token"
-    if (!hasToken("refreshToken")) {
+    if (!hasSecret("refreshToken")) {
         logError "no refresh token available"
         return false
     }
@@ -763,7 +763,7 @@ boolean refreshAccessToken() {
         client_id    : CLIENT_ID,
         grant_type   : "refresh_token",
         hardware_id  : state.hardwareId ?: UUID.randomUUID().toString().toUpperCase(),
-        refresh_token: token("refreshToken"),
+        refresh_token: readSecret("refreshToken"),
         scope        : SCOPE
     ])
 
@@ -804,8 +804,8 @@ boolean refreshAccessToken() {
     }
     if (json == null) return false
     try {
-        storeToken("accessToken", json.access_token as String)
-        if (json.refresh_token) storeToken("refreshToken", json.refresh_token as String)
+        writeSecret("accessToken", json.access_token as String)
+        if (json.refresh_token) writeSecret("refreshToken", json.refresh_token as String)
         long expiresIn = (json.expires_in ?: 3600L) as long
         state.tokenExpiry = now() + (expiresIn * 1000L)
         logInfo "token refreshed, expires in ${expiresIn}s"
@@ -842,8 +842,8 @@ void refreshTokenResponse(resp, data) {
     }
     try {
         Map json = resp.json as Map
-        storeToken("accessToken", json.access_token as String)
-        if (json.refresh_token) storeToken("refreshToken", json.refresh_token as String)
+        writeSecret("accessToken", json.access_token as String)
+        if (json.refresh_token) writeSecret("refreshToken", json.refresh_token as String)
         long expiresIn = (json.expires_in ?: 3600L) as long
         state.tokenExpiry = now() + (expiresIn * 1000L)
         logInfo "token refreshed, expires in ${expiresIn}s"
@@ -863,7 +863,7 @@ void scheduleTokenRefresh() {
 }
 
 private void ensureValidToken() {
-    if (!hasToken("accessToken")) return
+    if (!hasSecret("accessToken")) return
     if (state.tokenExpiry && now() >= (((long) state.tokenExpiry) - TOKEN_REFRESH_BUFFER_MS)) {
         logNet "token near expiry, refreshing inline"
         refreshAccessToken()
@@ -878,7 +878,7 @@ void fetchTierInfo(boolean thenPoll = false, boolean thenFlags = false) {
     // blinkpy's tier_info call shape: android UA + form-urlencoded Content-Type.
     Map headers = [
         "User-Agent"   : "27.0ANDROID_28373244",
-        "Authorization": "Bearer ${token("accessToken")}",
+        "Authorization": "Bearer ${readSecret("accessToken")}",
         "Accept"       : "application/json",
         "Content-Type" : "application/x-www-form-urlencoded"
     ]
@@ -1933,7 +1933,7 @@ private void blinkPostAsync(String path, String handler, Map context) {
 private Map bearerHeaders() {
     return [
         "User-Agent"   : UA_TOKEN,
-        "Authorization": "Bearer ${token("accessToken")}",
+        "Authorization": "Bearer ${readSecret("accessToken")}",
         "Accept"       : "application/json"
     ]
 }
@@ -2061,42 +2061,12 @@ void logout() {
 }
 
 private boolean isAuthenticated() {
-    return hasToken("accessToken") && hasToken("refreshToken")
+    return hasSecret("accessToken") && hasSecret("refreshToken")
 }
 
-// The tokens are kept encrypted with the hub's key, so the app's state page doesn't show them.
-// A hub migration loses the key: log in again after one.
-private boolean hasToken(String name) { return state[name] != null || state["${name}Enc"] != null }
-
-private void storeToken(String name, String value) {
-    if (value) state["${name}Enc"] = encrypt(value)
-    else state.remove("${name}Enc")
-    state.remove(name)
-    TOKEN_CACHE.remove("${app.id}:${name}".toString())
-}
-
-private String token(String name) {
-    if (state[name]) return state[name] as String
-    String enc = state["${name}Enc"] as String
-    if (!enc) return null
-    String key = "${app.id}:${name}"
-    List<String> hit = TOKEN_CACHE.get(key)
-    if (hit && hit[0] == enc) return hit[1]
-    try {
-        String plain = decrypt(enc)
-        TOKEN_CACHE.put(key, [enc, plain])
-        return plain
-    } catch (Exception e) {
-        logWarn "could not decrypt ${name} (${e.message}); log in again"
-        state.remove("${name}Enc")
-        TOKEN_CACHE.remove(key)
-        return null
-    }
-}
-
-private void clearTokenCache() {
-    ["accessToken", "refreshToken"].each { TOKEN_CACHE.remove("${app.id}:${it}".toString()) }
-}
+// The tokens are kept encrypted with the hub's key unless encryptSecrets is off, so the app's state
+// page doesn't show them. A hub migration loses the key: turn encryption off before one, or log in
+// again after it.
 
 private void clearAuthState() {
     logout()
@@ -2106,8 +2076,9 @@ private void clearAuthState() {
 }
 
 private void clearTokensOnly() {
-    ["accessToken", "refreshToken", "accessTokenEnc", "refreshTokenEnc", "tokenExpiry"].each { state.remove(it) }
-    clearTokenCache()
+    writeSecret("accessToken", null)
+    writeSecret("refreshToken", null)
+    state.remove("tokenExpiry")
 }
 
 private void cleanupEphemeralState() {
@@ -2363,3 +2334,103 @@ void logError(String m) { log.error logp('🛑') + m }
 void logTrace(String m) { if (traceEnable) log.trace logp('🔬') + m }
 void logInfo (String m) { if (txtEnable != false) log.info  "${app.getLabel()}: ${m}" }
 void logDebug(String m) { if (debugEnable) log.debug "${app.getLabel()}: ${m}" }
+
+// Unset counts as on: an install saved before the setting existed keeps encrypting
+boolean secretsEncrypted() {
+    return settings?.encryptSecrets != false
+}
+
+// The description for the app's encryptSecrets input
+String encryptSecretsHelp() {
+    return "Encrypted secrets can be read only on this hub. Before moving to another hub, turn this off and save, " +
+        "back up, restore the backup on the new hub, then turn it back on. With it off, the secrets show in this " +
+        "app's settings and state and in hub backups."
+}
+
+// Moves each secret to where the current mode keeps it. names maps a secret's name to the setting
+// the user types it in, or to null for a secret received from a service. Encrypting: a typed or a
+// plain stored value goes to state["<name>Enc"] and the plain copy is removed. Not encrypting: the
+// stored value is decrypted back into its setting, or into state[name], and the encrypted copy removed
+void storeSecrets(Map<String, String> names) {
+    boolean encrypting = secretsEncrypted()
+    names.each { String name, String setting ->
+        String encName = "${name}Enc".toString()
+        String typed = setting ? settings?."${setting}"?.toString() : null
+        if (encrypting) {
+            String plain = typed ?: (setting ? null : state[name] as String)
+            if (plain) writeSecret(name, plain)
+            if (typed) app.removeSetting(setting)
+            return
+        }
+        if (state[encName] == null) return
+        String plain = typed ?: readSecret(name)
+        if (setting) {
+            if (plain && !typed) app.updateSetting(setting, [value: plain, type: "password"])
+        } else if (plain) {
+            state[name] = plain
+        }
+        state.remove(encName)
+        SECRET_CACHE.remove("${app.id}:${name}".toString())
+    }
+}
+
+// The secret in clear: a value typed in its setting, else the stored one, else null. A ciphertext
+// this hub can't decrypt (made on another hub) is removed with a warning, so the caller sees null
+String readSecret(String name, String setting = null) {
+    String typed = setting ? settings?."${setting}"?.toString() : null
+    if (typed) return typed
+    if (!setting && state[name] != null) return state[name] as String
+    String encName = "${name}Enc".toString()
+    String enc = state[encName] as String
+    if (!enc) return null
+    String key = "${app.id}:${name}".toString()
+    List<String> hit = SECRET_CACHE.get(key)
+    if (hit != null && hit[0] == enc) return hit[1]
+    String plain = null
+    try {
+        plain = decrypt(enc)
+    } catch (Exception ignored) {
+        // The hub returns null for another hub's ciphertext; a JDK cipher throws instead
+    }
+    if (!plain) {
+        logWarn "the stored ${name} can't be decrypted on this hub (restored from another hub?); it is cleared"
+        state.remove(encName)
+        SECRET_CACHE.remove(key)
+        return null
+    }
+    SECRET_CACHE.put(key, [enc, plain])
+    return plain
+}
+
+// Whether a secret is typed or stored, without decrypting it
+boolean hasSecret(String name, String setting = null) {
+    if (setting && settings?."${setting}") return true
+    return (!setting && state[name] != null) || state["${name}Enc".toString()] != null
+}
+
+// Stores a secret received from a service the way the current mode keeps it; null or empty clears it
+void writeSecret(String name, String plain) {
+    String key = "${app.id}:${name}".toString()
+    String encName = "${name}Enc".toString()
+    if (!plain) {
+        state.remove(name)
+        state.remove(encName)
+        SECRET_CACHE.remove(key)
+        return
+    }
+    if (secretsEncrypted()) {
+        String enc = encrypt(plain)
+        state[encName] = enc
+        state.remove(name)
+        SECRET_CACHE.put(key, [enc, plain])
+    } else {
+        state[name] = plain
+        state.remove(encName)
+        SECRET_CACHE.remove(key)
+    }
+}
+
+// For uninstalled(): drops every cached plaintext of this app
+void forgetSecrets() {
+    SECRET_CACHE.keySet().removeIf { String k -> k.startsWith("${app.id}:".toString()) }
+}

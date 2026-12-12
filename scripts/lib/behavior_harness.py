@@ -317,6 +317,24 @@ class Rig:
                 return f"'{name}' did not land: wanted {want}, hub has {after.get(name)}"
         return None
 
+    def update_code(self, kind, name, source, timeout=120):
+        """Replaces the source of the app ("app") or driver ("driver") type called `name`, as the code
+        editor's Save does: no updated() runs. Returns an error string, or None on success."""
+        types = self.fetch("/hub2/userAppTypes" if kind == "app" else "/hub2/userDeviceTypes") or []
+        hit = next((x for x in types if x.get("name") == name), None)
+        if hit is None:
+            return f"no {kind} type named {name!r}"
+        code = self.fetch(f"/{kind}/ajax/code?id={hit['id']}") or {}
+        req = urllib.request.Request(f"http://{self.hub_ip}/{kind}/ajax/update", data=urllib.parse.urlencode(
+            {"id": hit["id"], "version": code.get("version"), "source": source}).encode())
+        req.add_header("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+        try:
+            with self.opener.open(req, timeout=timeout) as r:
+                result = json.loads(r.read().decode())
+        except Exception as e:
+            return f"{name}: {e}"
+        return None if result.get("status") == "success" else f"{name}: {result.get('errors') or result}"
+
     def _post_form(self, fields, timeout=15):
         req = urllib.request.Request(f"http://{self.hub_ip}/installedapp/update/json",
                                      data=urllib.parse.urlencode(fields).encode())

@@ -87,13 +87,14 @@ metadata {
 
     preferences {
         input name: "apiKey", type: "password", title: state.apiKeyEnc ? "Ecobee API Key (stored ${state.apiKeyHint ?: ""}, enter only to change it)" : "Ecobee API Key",
-              required: !state.apiKeyEnc
+              required: !hasSecret("apiKey", "apiKey")
         if (state.thermostats && !state.thermostats.isEmpty()) {
             input name: "thermostatId", type: "enum", title: "Thermostat",
                   options: state.thermostats.collectEntries { id, info -> [(id): info.name] },
                   required: true
         }
         input name: "pollInterval", type: "number", title: "Polling interval (minutes)", description: "How often to refresh thermostat state (1-30 minutes)", range: "1..30", defaultValue: 5, required: true
+        input name: "encryptSecrets", type: "bool", title: "Store the API key and tokens encrypted", description: encryptSecretsHelp(), defaultValue: true
         input name: "txtEnable", type: "bool", title: "Enable info logging", defaultValue: true
         input name: "debugEnable", type: "bool", title: "Enable debug logging", defaultValue: false, submitOnChange: true
         if (debugEnable) {
@@ -102,11 +103,10 @@ metadata {
     }
 }
 
-@Field static final String CODE_VERSION = "0.1.9"
+@Field static final String CODE_VERSION = "0.2.0"
 
-// Decrypted tokens, kept in memory only: decrypt() costs ~350 ms on a C-8 Pro, ~830 ms on a C-7.
-// Keyed by device id + token name; the stored ciphertext rides along so a refreshed token misses.
-@Field static final ConcurrentHashMap<String, List<String>> TOKEN_CACHE = new ConcurrentHashMap<>()
+// Decrypted API key and tokens, kept in memory only (shared/secret-store-driver.groovy)
+@Field static final ConcurrentHashMap<String, List<String>> SECRET_CACHE = new ConcurrentHashMap<>()
 // The PIN flow's authorization code, by device id, from connect() to authorize(); memory only.
 // The PIN expires in minutes, and a reboot in between means running connect() again.
 @Field static final ConcurrentHashMap<String, String> PIN_CODES = new ConcurrentHashMap<>()
@@ -175,8 +175,7 @@ void updated() {
 }
 
 void uninstalled() {
-    dropCachedTokens()
-    TOKEN_CACHE.remove("${device.id}:apiKey".toString())
+    forgetSecrets()
     PIN_CODES.remove(device.id.toString())
     LAST_REPORT.remove(device.id.toString())
 }
@@ -185,7 +184,7 @@ void uninstalled() {
 // reboot, so hub start needs nothing here.
 void initialize() {
     checkVersion(false)
-    encryptApiKey()
+    storeApiKeyAndTokens()
     configure()
     if (debugEnable || traceEnable) runIn(DEBUG_LOG_TIMEOUT_SECONDS, "logsOff")
     // Without a thermostat every poll would only log an error.
@@ -229,33 +228,28 @@ private void checkVersion(boolean reinit = true) {
             runIn(1, "updated", [misfire: "ignore"])
         }
     }
-    // 0.1.1 and earlier stored the tokens in plain text.
-    if (state.accessToken || state.refreshToken) storeTokens(state.accessToken as String, state.refreshToken as String)
 }
 
-// The tokens are kept encrypted with the hub's key, so the device's state doesn't show them.
-// A hub migration loses the key: run connect() again after one.
+// The API key and tokens are kept encrypted with the hub's key unless encryptSecrets is off, so the
+// device's preferences and state don't show them. A hub migration loses the key: turn encryption
+// off before one, or enter the API key and run connect() again after it.
 private void storeTokens(String access, String refresh) {
-    dropCachedTokens()
-    state.accessTokenEnc = access ? encrypt(access) : null
-    state.refreshTokenEnc = refresh ? encrypt(refresh) : null
-    state.remove("accessToken")
-    state.remove("refreshToken")
+    writeSecret("accessToken", access)
+    writeSecret("refreshToken", refresh)
 }
 
-// The API key is typed into a preference, then kept only encrypted (0.1.5 and earlier left it
-// in the preference). Runs on every save, so a newly entered key replaces the stored one.
-// The page shows it masked with its last 4 characters (state.apiKeyHint), as WordPress shows
-// API keys, so you can tell which key is stored; 0.1.6 stored no hint, so one is added once.
-private void encryptApiKey() {
-    if (settings.apiKey) {
-        String key = settings.apiKey as String
-        state.apiKeyEnc = encrypt(key)
-        state.apiKeyHint = maskKey(key)
-        TOKEN_CACHE.remove("${device.id}:apiKey".toString())
-        device.removeSetting("apiKey")
-    } else if (state.apiKeyEnc && !state.apiKeyHint) {
-        String key = token("apiKey")
+// The API key is typed into a preference, then kept encrypted (0.1.5 and earlier left it in the
+// preference). Runs on every save, so a newly entered key replaces the stored one. The page shows
+// it masked with its last 4 characters (state.apiKeyHint), as WordPress shows API keys, so you can
+// tell which key is stored; 0.1.6 stored no hint, so one is added once. Also encrypts the plain
+// tokens 0.1.1 and earlier stored.
+private void storeApiKeyAndTokens() {
+    String typed = device.getSetting("apiKey") as String
+    storeSecrets([apiKey: "apiKey", accessToken: null, refreshToken: null])
+    if (typed) {
+        state.apiKeyHint = maskKey(typed)
+    } else if (!state.apiKeyHint && hasSecret("apiKey", "apiKey")) {
+        String key = readSecret("apiKey", "apiKey")
         if (key) state.apiKeyHint = maskKey(key)
     }
 }
@@ -266,7 +260,7 @@ private static String maskKey(String key) {
 }
 
 private String apiKeyValue() {
-    return (settings.apiKey as String) ?: token("apiKey")
+    return readSecret("apiKey", "apiKey")
 }
 
 // The error fields of an Ecobee reply, never the whole body: a token reply carries tokens.
@@ -275,32 +269,6 @@ private static String errorSummary(data) {
     if (data.error) return "${data.error}${data.error_description ? ': ' + data.error_description : ''}"
     if (data.status instanceof Map) return "${data.status.code}: ${data.status.message}"
     return "(no error field)"
-}
-
-private void dropCachedTokens() {
-    ['accessToken', 'refreshToken'].each { TOKEN_CACHE.remove("${device.id}:${it}".toString()) }
-}
-
-private String token(String name) {
-    if (state[name]) return state[name] as String
-    String enc = state["${name}Enc"] as String
-    String key = "${device.id}:${name}".toString()
-    if (!enc) {
-        TOKEN_CACHE.remove(key)
-        return null
-    }
-    List<String> hit = TOKEN_CACHE.get(key)
-    if (hit && hit[0] == enc) return hit[1]
-    try {
-        String plain = decrypt(enc)
-        TOKEN_CACHE.put(key, [enc, plain])
-        return plain
-    } catch (Exception e) {
-        logWarn "could not decrypt ${name} (${e.message}); ${name == 'apiKey' ? 'enter the API key again' : 'run connect() again'}"
-        TOKEN_CACHE.remove(key)
-        state.remove("${name}Enc")
-        return null
-    }
 }
 
 // ========================================
@@ -315,8 +283,8 @@ void connect() {
     }
 
     // Wipe any prior OAuth state so a fresh PIN flow doesn't collide with stale tokens/selection.
-    ['accessToken', 'refreshToken', 'accessTokenEnc', 'refreshTokenEnc', 'tokenExpiry'].each { state.remove(it) }
-    dropCachedTokens()
+    storeTokens(null, null)
+    state.remove('tokenExpiry')
     state.remove('thermostats')
 
     Map params = [
@@ -430,7 +398,7 @@ void authorize() {
 // quiet: the scheduled poll counts a transient failure itself, so it is not logged here.
 Boolean refreshToken(boolean quiet = false) {
     checkVersion()
-    String refresh = token("refreshToken")
+    String refresh = readSecret("refreshToken")
     if (!refresh) {
         state.lastTokenError = "not authorized"
         if (!quiet) logWarn "Not authorized — run connect() to start OAuth"
@@ -562,7 +530,7 @@ private Map callEcobeeApi(String method, String path, Map queryParams = null, Ma
         return null
     }
 
-    Map headers = [Authorization: "Bearer ${token("accessToken")}"]
+    Map headers = [Authorization: "Bearer ${readSecret("accessToken")}"]
     if (bodyData) headers["Content-Type"] = "application/json"
 
     Map params = [
@@ -934,7 +902,7 @@ private void sendPoll(Map selection, int attempt) {
     Map params = [
         uri: "${ECOBEE_API_BASE}/1/thermostat",
         query: [json: JsonOutput.toJson([selection: selection])],
-        headers: [Authorization: "Bearer ${token("accessToken")}"],
+        headers: [Authorization: "Bearer ${readSecret("accessToken")}"],
         contentType: "application/json",
         timeout: 15
     ]
@@ -1602,4 +1570,105 @@ void updateHealth(String status, String reason = null) {
     if (prev == null) return
     if (status == "offline") logWarn "offline${why}"
     else logInfo "back online"
+}
+
+// Unset counts as on: an install saved before the setting existed keeps encrypting
+boolean secretsEncrypted() {
+    return settings?.encryptSecrets != false
+}
+
+// The description for the driver's encryptSecrets input
+String encryptSecretsHelp() {
+    return "Encrypted secrets can be read only on this hub. Before moving to another hub, turn this off and save, " +
+        "back up, restore the backup on the new hub, then turn it back on. With it off, the secrets show in this " +
+        "device's preferences and state and in hub backups."
+}
+
+// Moves each secret to where the current mode keeps it. names maps a secret's name to the setting
+// the user types it in, or to null for a secret received from a service. Encrypting: a typed or a
+// plain stored value goes to state["<name>Enc"] and the plain copy is removed. Not encrypting: the
+// stored value is decrypted back into its setting, or into state[name], and the encrypted copy removed
+void storeSecrets(Map<String, String> names) {
+    boolean encrypting = secretsEncrypted()
+    names.each { String name, String setting ->
+        String encName = "${name}Enc".toString()
+        String typed = setting ? device?.getSetting(setting)?.toString() : null
+        if (encrypting) {
+            String plain = typed ?: (setting ? null : state[name] as String)
+            if (plain) writeSecret(name, plain)
+            if (typed) device.removeSetting(setting)
+            return
+        }
+        if (state[encName] == null) return
+        String plain = typed ?: readSecret(name)
+        if (setting) {
+            if (plain && !typed) device.updateSetting(setting, [value: plain, type: "password"])
+        } else if (plain) {
+            state[name] = plain
+        }
+        state.remove(encName)
+        SECRET_CACHE.remove("${device.id}:${name}".toString())
+    }
+}
+
+// The secret in clear: a value typed in its setting, else the stored one, else null. A ciphertext
+// this hub can't decrypt (made on another hub) is removed with a warning, so the caller sees null
+String readSecret(String name, String setting = null) {
+    String typed = setting ? device?.getSetting(setting)?.toString() : null
+    if (typed) return typed
+    if (!setting && state[name] != null) return state[name] as String
+    String encName = "${name}Enc".toString()
+    String enc = state[encName] as String
+    if (!enc) return null
+    String key = "${device.id}:${name}".toString()
+    List<String> hit = SECRET_CACHE.get(key)
+    if (hit != null && hit[0] == enc) return hit[1]
+    String plain = null
+    try {
+        plain = decrypt(enc)
+    } catch (Exception ignored) {
+        // The hub returns null for another hub's ciphertext; a JDK cipher throws instead
+    }
+    if (!plain) {
+        logWarn "the stored ${name} can't be decrypted on this hub (restored from another hub?); it is cleared"
+        state.remove(encName)
+        SECRET_CACHE.remove(key)
+        return null
+    }
+    SECRET_CACHE.put(key, [enc, plain])
+    return plain
+}
+
+// Whether a secret is typed or stored, without decrypting it. Safe in preferences, which the code
+// save evaluates with no device
+boolean hasSecret(String name, String setting = null) {
+    if (setting && device?.getSetting(setting)) return true
+    return (!setting && state[name] != null) || state["${name}Enc".toString()] != null
+}
+
+// Stores a secret received from a service the way the current mode keeps it; null or empty clears it
+void writeSecret(String name, String plain) {
+    String key = "${device.id}:${name}".toString()
+    String encName = "${name}Enc".toString()
+    if (!plain) {
+        state.remove(name)
+        state.remove(encName)
+        SECRET_CACHE.remove(key)
+        return
+    }
+    if (secretsEncrypted()) {
+        String enc = encrypt(plain)
+        state[encName] = enc
+        state.remove(name)
+        SECRET_CACHE.put(key, [enc, plain])
+    } else {
+        state[name] = plain
+        state.remove(encName)
+        SECRET_CACHE.remove(key)
+    }
+}
+
+// For uninstalled(): drops every cached plaintext of this device
+void forgetSecrets() {
+    SECRET_CACHE.keySet().removeIf { String k -> k.startsWith("${device.id}:".toString()) }
 }

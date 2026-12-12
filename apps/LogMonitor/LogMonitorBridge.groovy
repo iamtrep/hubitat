@@ -19,7 +19,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 
-@Field static final String CODE_VERSION = "1.0.11"
+@Field static final String CODE_VERSION = "1.1.0"
 @Field static final int STARTUP_DELAY_SECS = 60
 // Set by disconnect() so the socket-closed callback doesn't reconnect. Not atomicState: in a
 // driver, a state write-back at method exit overwrites atomicState keys written after the
@@ -76,9 +76,8 @@ import java.util.concurrent.atomic.AtomicInteger
 @Field static final long BACKLOG_LIMIT_MS = 30000L   // queue at the cap this long: reconnect
 @Field static final int CLOSE_CONFIRM_SECS = 5
 @Field static final int PEER_DELAY_SECS = 20       // refreshPeers after the socket opens
-// Decrypted hub password, kept in memory only: decrypt() costs 350–830 ms. Keyed by device id;
-// value [ciphertext, plaintext].
-@Field static final ConcurrentHashMap<String, List<String>> PASSWORD_CACHE = new ConcurrentHashMap<>()
+// Decrypted hub password, kept in memory only (shared/secret-store-driver.groovy)
+@Field static final ConcurrentHashMap<String, List<String>> SECRET_CACHE = new ConcurrentHashMap<>()
 // The login each purpose ("socket", "peers") waits for, keyed "deviceId|purpose": a token its callback
 // must match, so a callback that arrives after disconnect() or a newer login does nothing.
 @Field static final ConcurrentHashMap<String, String> LOGIN_PENDING = new ConcurrentHashMap<>()
@@ -114,6 +113,8 @@ metadata {
         input name: "hubPassword", type: "password",
             title: state.hubPasswordEnc ? "Hub password (stored, enter only to change it)" : "Hub password",
             required: false
+        input name: "encryptSecrets", type: "bool", title: "Store the hub password encrypted",
+            description: encryptSecretsHelp(), defaultValue: true
         input name: "autoReconnect", type: "bool",
             title: "Auto-reconnect on disconnect", defaultValue: true
         input name: "silenceTimeout", type: "number",
@@ -161,7 +162,7 @@ void uninstalled() {
     disconnect()
     RECONNECT_ATTEMPTS.remove(device.id as String)
     OWN_CLOSE_AT.remove(device.id as String)
-    PASSWORD_CACHE.remove(device.id as String)
+    forgetSecrets()
     LAST_MESSAGE.remove(device.id as String)
     [FRAMES, FRAMES_QUEUED, FRAME_COUNTS, FRAME_COUNTS_SINCE, WANTED, FULL_SINCE, DRAIN_LAST, CLOSING_SEEN, VERSION_CHECKED, PEER_READ].each { it.remove(device.id as String) }
     LOGIN_PENDING.keySet().removeIf { it.startsWith("${device.id}|") }
@@ -800,45 +801,21 @@ private Map gaps() {
 // Hub Login
 // ============================================================================
 
-// The password is typed into a preference, then kept only encrypted. Clearing the username
-// removes it.
+// The password is typed into a preference, then kept encrypted unless encryptSecrets is off.
+// Clearing the username removes it.
 private void storePassword() {
-    String key = device.id as String
     if (!hubUsername) {
-        state.remove("hubPasswordEnc")
-        PASSWORD_CACHE.remove(key)
+        writeSecret("hubPassword", null)
         device.removeSetting("hubPassword")
         return
     }
-    if (!settings.hubPassword) return
-    state.hubPasswordEnc = encrypt(settings.hubPassword as String)
-    PASSWORD_CACHE.remove(key)
-    device.removeSetting("hubPassword")
-}
-
-private String passwordValue() {
-    if (settings.hubPassword) return settings.hubPassword as String
-    String enc = state.hubPasswordEnc as String
-    if (!enc) return null
-    String key = device.id as String
-    List<String> hit = PASSWORD_CACHE.get(key)
-    if (hit && hit[0] == enc) return hit[1]
-    try {
-        String plain = decrypt(enc)
-        PASSWORD_CACHE.put(key, [enc, plain])
-        return plain
-    } catch (Exception e) {
-        logError "The stored hub password can't be read (${e.message}), as after a hub restore; enter it again"
-        state.remove("hubPasswordEnc")
-        PASSWORD_CACHE.remove(key)
-        return null
-    }
+    storeSecrets([hubPassword: "hubPassword"])
 }
 
 // Starts an async login; loginCallback() goes on with purpose ("socket" or "peers"). False when no
 // password is stored. The cookie and the password are never logged.
 private boolean startLogin(String host, String purpose) {
-    String pw = passwordValue()
+    String pw = readSecret("hubPassword", "hubPassword")
     if (!pw) {
         logWarn "A hub username is set but no password is stored; enter the hub password"
         return false
@@ -983,3 +960,104 @@ void logError(String m) { log.error logp('🛑') + m }
 void logTrace(String m) { if (traceEnable) log.trace logp('🔬') + m }
 void logInfo (String m) { if (txtEnable != false) log.info  "${device.displayName}: ${m}" }
 void logDebug(String m) { if (debugEnable) log.debug "${device.displayName}: ${m}" }
+
+// Unset counts as on: an install saved before the setting existed keeps encrypting
+boolean secretsEncrypted() {
+    return settings?.encryptSecrets != false
+}
+
+// The description for the driver's encryptSecrets input
+String encryptSecretsHelp() {
+    return "Encrypted secrets can be read only on this hub. Before moving to another hub, turn this off and save, " +
+        "back up, restore the backup on the new hub, then turn it back on. With it off, the secrets show in this " +
+        "device's preferences and state and in hub backups."
+}
+
+// Moves each secret to where the current mode keeps it. names maps a secret's name to the setting
+// the user types it in, or to null for a secret received from a service. Encrypting: a typed or a
+// plain stored value goes to state["<name>Enc"] and the plain copy is removed. Not encrypting: the
+// stored value is decrypted back into its setting, or into state[name], and the encrypted copy removed
+void storeSecrets(Map<String, String> names) {
+    boolean encrypting = secretsEncrypted()
+    names.each { String name, String setting ->
+        String encName = "${name}Enc".toString()
+        String typed = setting ? device?.getSetting(setting)?.toString() : null
+        if (encrypting) {
+            String plain = typed ?: (setting ? null : state[name] as String)
+            if (plain) writeSecret(name, plain)
+            if (typed) device.removeSetting(setting)
+            return
+        }
+        if (state[encName] == null) return
+        String plain = typed ?: readSecret(name)
+        if (setting) {
+            if (plain && !typed) device.updateSetting(setting, [value: plain, type: "password"])
+        } else if (plain) {
+            state[name] = plain
+        }
+        state.remove(encName)
+        SECRET_CACHE.remove("${device.id}:${name}".toString())
+    }
+}
+
+// The secret in clear: a value typed in its setting, else the stored one, else null. A ciphertext
+// this hub can't decrypt (made on another hub) is removed with a warning, so the caller sees null
+String readSecret(String name, String setting = null) {
+    String typed = setting ? device?.getSetting(setting)?.toString() : null
+    if (typed) return typed
+    if (!setting && state[name] != null) return state[name] as String
+    String encName = "${name}Enc".toString()
+    String enc = state[encName] as String
+    if (!enc) return null
+    String key = "${device.id}:${name}".toString()
+    List<String> hit = SECRET_CACHE.get(key)
+    if (hit != null && hit[0] == enc) return hit[1]
+    String plain = null
+    try {
+        plain = decrypt(enc)
+    } catch (Exception ignored) {
+        // The hub returns null for another hub's ciphertext; a JDK cipher throws instead
+    }
+    if (!plain) {
+        logWarn "the stored ${name} can't be decrypted on this hub (restored from another hub?); it is cleared"
+        state.remove(encName)
+        SECRET_CACHE.remove(key)
+        return null
+    }
+    SECRET_CACHE.put(key, [enc, plain])
+    return plain
+}
+
+// Whether a secret is typed or stored, without decrypting it. Safe in preferences, which the code
+// save evaluates with no device
+boolean hasSecret(String name, String setting = null) {
+    if (setting && device?.getSetting(setting)) return true
+    return (!setting && state[name] != null) || state["${name}Enc".toString()] != null
+}
+
+// Stores a secret received from a service the way the current mode keeps it; null or empty clears it
+void writeSecret(String name, String plain) {
+    String key = "${device.id}:${name}".toString()
+    String encName = "${name}Enc".toString()
+    if (!plain) {
+        state.remove(name)
+        state.remove(encName)
+        SECRET_CACHE.remove(key)
+        return
+    }
+    if (secretsEncrypted()) {
+        String enc = encrypt(plain)
+        state[encName] = enc
+        state.remove(name)
+        SECRET_CACHE.put(key, [enc, plain])
+    } else {
+        state[name] = plain
+        state.remove(encName)
+        SECRET_CACHE.remove(key)
+    }
+}
+
+// For uninstalled(): drops every cached plaintext of this device
+void forgetSecrets() {
+    SECRET_CACHE.keySet().removeIf { String k -> k.startsWith("${device.id}:".toString()) }
+}

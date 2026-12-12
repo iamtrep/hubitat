@@ -28,11 +28,10 @@ definition(
     iconX2Url: ""
 )
 
-@Field static final String CODE_VERSION = "2.1.10"
+@Field static final String CODE_VERSION = "2.2.0"
 @Field static final String VISIBLAIR_API = "https://api.visiblair.com/api/v1"
 @Field static final int HTTP_TIMEOUT = 15
-// Decrypted password, kept in memory only: decrypt() costs ~350 ms on a C-8 Pro, ~830 ms on a C-7.
-// Keyed by app id; the stored ciphertext rides along so a changed password misses.
+// Decrypted password, kept in memory only (shared/secret-store-app.groovy)
 @Field static final ConcurrentHashMap<String, List<String>> SECRET_CACHE = new ConcurrentHashMap<>()
 @Field static final String DNI_PREFIX = "visiblair-"
 // The last lastSampleTimeStamp sent to each child, keyed "appId:uuid". A poll between two samples
@@ -63,7 +62,8 @@ Map mainPage() {
         section("API Configuration") {
             input "apiEmail", "text", title: "VisiblAir Email", required: true
             input "apiPassword", "password", title: state.passwordEnc ? "VisiblAir Password (stored, enter only to change it)" : "VisiblAir Password",
-                  required: !state.passwordEnc
+                  required: !hasSecret("password", "apiPassword")
+            input "encryptSecrets", "bool", title: "Store the password encrypted", description: encryptSecretsHelp(), defaultValue: true
             input "pollRate", "number", title: "Poll rate (minutes)", defaultValue: 5, range: "1..60"
         }
         section("Discovered Sensors") {
@@ -126,9 +126,9 @@ void initialize() {
     API_TOKEN.remove(app.id.toString())
     state.remove("loginRejected")
     if (debugEnable || traceEnable) runIn(1800, turnOffDebugLogging)
-    encryptPassword()
+    storeSecrets([password: "apiPassword"])
 
-    if (!apiEmail || !hasApiPassword()) {
+    if (!apiEmail || !hasSecret("password", "apiPassword")) {
         logWarn "Email/password not configured"
         return
     }
@@ -156,7 +156,7 @@ void checkVersion(boolean reinit = true) {
 
 void uninstalled() {
     unschedule()
-    SECRET_CACHE.remove(app.id.toString())
+    forgetSecrets()
     SENSOR_SECRETS.keySet().removeIf { it.startsWith("${app.id}:") }
 }
 
@@ -185,39 +185,9 @@ void appButtonHandler(String buttonName) {
 }
 
 // --- Authentication ---
-// The password is kept encrypted with the hub's key, so the app's state and settings pages
-// don't show it. A hub migration loses the key: enter the password again after one.
-
-private void encryptPassword() {
-    if (!settings.apiPassword) return
-    state.passwordEnc = encrypt(settings.apiPassword as String)
-    SECRET_CACHE.remove(app.id.toString())
-    app.removeSetting("apiPassword")
-}
-
-// Presence check that mirrors apiPasswordValue() without decrypting.
-private boolean hasApiPassword() {
-    return settings.apiPassword || state.passwordEnc
-}
-
-private String apiPasswordValue() {
-    if (settings.apiPassword) return settings.apiPassword
-    String enc = state.passwordEnc as String
-    if (!enc) return null
-    String key = app.id.toString()
-    List<String> hit = SECRET_CACHE.get(key)
-    if (hit != null && hit[0] == enc) return hit[1]
-    try {
-        String plain = decrypt(enc)
-        SECRET_CACHE.put(key, [enc, plain])
-        return plain
-    } catch (Exception e) {
-        logWarn "could not decrypt the stored password (${e.message}); enter it again"
-        state.remove("passwordEnc")
-        SECRET_CACHE.remove(key)
-        return null
-    }
-}
+// The password is kept encrypted with the hub's key unless encryptSecrets is off, so the app's state
+// and settings pages don't show it. A hub migration loses the key: turn encryption off before one,
+// or enter the password again after it.
 
 // Runs the request named by next with the token in memory, or logs in first when there is none.
 private void loginThen(String next, String failMsg, Map ctx = [:]) {
@@ -231,7 +201,7 @@ private void loginThen(String next, String failMsg, Map ctx = [:]) {
         uri: "${VISIBLAIR_API}/auth/login",
         requestContentType: "application/json",
         contentType: "application/json",
-        body: JsonOutput.toJson([email: apiEmail, password: apiPasswordValue()]),
+        body: JsonOutput.toJson([email: apiEmail, password: readSecret("password", "apiPassword")]),
         timeout: HTTP_TIMEOUT
     ]
     asynchttpPost("handleLoginResponse", loginParams, req)
@@ -302,7 +272,7 @@ void handleLoginResponse(resp, data) {
 // sample is unchanged. The cron schedule calls it without arguments.
 void pollSensors(boolean force = false) {
     checkVersion()
-    if (!apiEmail || !hasApiPassword()) return
+    if (!apiEmail || !hasSecret("password", "apiPassword")) return
     if (state.loginRejected) {
         logDebug "poll skipped: the credentials were rejected, save them again"
         return
@@ -807,3 +777,103 @@ void logError(String m) { log.error logp('🛑') + m }
 void logTrace(String m) { if (traceEnable) log.trace logp('🔬') + m }
 void logInfo (String m) { if (txtEnable != false) log.info  "${app.getLabel()}: ${m}" }
 void logDebug(String m) { if (debugEnable) log.debug "${app.getLabel()}: ${m}" }
+
+// Unset counts as on: an install saved before the setting existed keeps encrypting
+boolean secretsEncrypted() {
+    return settings?.encryptSecrets != false
+}
+
+// The description for the app's encryptSecrets input
+String encryptSecretsHelp() {
+    return "Encrypted secrets can be read only on this hub. Before moving to another hub, turn this off and save, " +
+        "back up, restore the backup on the new hub, then turn it back on. With it off, the secrets show in this " +
+        "app's settings and state and in hub backups."
+}
+
+// Moves each secret to where the current mode keeps it. names maps a secret's name to the setting
+// the user types it in, or to null for a secret received from a service. Encrypting: a typed or a
+// plain stored value goes to state["<name>Enc"] and the plain copy is removed. Not encrypting: the
+// stored value is decrypted back into its setting, or into state[name], and the encrypted copy removed
+void storeSecrets(Map<String, String> names) {
+    boolean encrypting = secretsEncrypted()
+    names.each { String name, String setting ->
+        String encName = "${name}Enc".toString()
+        String typed = setting ? settings?."${setting}"?.toString() : null
+        if (encrypting) {
+            String plain = typed ?: (setting ? null : state[name] as String)
+            if (plain) writeSecret(name, plain)
+            if (typed) app.removeSetting(setting)
+            return
+        }
+        if (state[encName] == null) return
+        String plain = typed ?: readSecret(name)
+        if (setting) {
+            if (plain && !typed) app.updateSetting(setting, [value: plain, type: "password"])
+        } else if (plain) {
+            state[name] = plain
+        }
+        state.remove(encName)
+        SECRET_CACHE.remove("${app.id}:${name}".toString())
+    }
+}
+
+// The secret in clear: a value typed in its setting, else the stored one, else null. A ciphertext
+// this hub can't decrypt (made on another hub) is removed with a warning, so the caller sees null
+String readSecret(String name, String setting = null) {
+    String typed = setting ? settings?."${setting}"?.toString() : null
+    if (typed) return typed
+    if (!setting && state[name] != null) return state[name] as String
+    String encName = "${name}Enc".toString()
+    String enc = state[encName] as String
+    if (!enc) return null
+    String key = "${app.id}:${name}".toString()
+    List<String> hit = SECRET_CACHE.get(key)
+    if (hit != null && hit[0] == enc) return hit[1]
+    String plain = null
+    try {
+        plain = decrypt(enc)
+    } catch (Exception ignored) {
+        // The hub returns null for another hub's ciphertext; a JDK cipher throws instead
+    }
+    if (!plain) {
+        logWarn "the stored ${name} can't be decrypted on this hub (restored from another hub?); it is cleared"
+        state.remove(encName)
+        SECRET_CACHE.remove(key)
+        return null
+    }
+    SECRET_CACHE.put(key, [enc, plain])
+    return plain
+}
+
+// Whether a secret is typed or stored, without decrypting it
+boolean hasSecret(String name, String setting = null) {
+    if (setting && settings?."${setting}") return true
+    return (!setting && state[name] != null) || state["${name}Enc".toString()] != null
+}
+
+// Stores a secret received from a service the way the current mode keeps it; null or empty clears it
+void writeSecret(String name, String plain) {
+    String key = "${app.id}:${name}".toString()
+    String encName = "${name}Enc".toString()
+    if (!plain) {
+        state.remove(name)
+        state.remove(encName)
+        SECRET_CACHE.remove(key)
+        return
+    }
+    if (secretsEncrypted()) {
+        String enc = encrypt(plain)
+        state[encName] = enc
+        state.remove(name)
+        SECRET_CACHE.put(key, [enc, plain])
+    } else {
+        state[name] = plain
+        state.remove(encName)
+        SECRET_CACHE.remove(key)
+    }
+}
+
+// For uninstalled(): drops every cached plaintext of this app
+void forgetSecrets() {
+    SECRET_CACHE.keySet().removeIf { String k -> k.startsWith("${app.id}:".toString()) }
+}

@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.regex.Matcher
 import java.util.regex.Pattern
 
-@Field static final String CODE_VERSION = "1.3.2"
+@Field static final String CODE_VERSION = "1.4.0"
 @Field static final int MAX_BRIDGES = 5
 @Field static final int MAX_FILTERS = 10
 @Field static final int MAX_DEDUPE_HISTORY = 100
@@ -31,8 +31,9 @@ import java.util.regex.Pattern
 @Field static final ConcurrentHashMap<String, ConcurrentHashMap<String, Long>> RECENT_EVENTS = new ConcurrentHashMap<>()
 @Field static final ConcurrentHashMap<String, AtomicInteger> EVENTS_THIS_MINUTE = new ConcurrentHashMap<>()
 // Decrypted POST URLs, kept in memory only: a webhook URL usually embeds its key, and decrypt()
-// costs ~350 ms on a C-8 Pro, ~830 ms on a C-7. Keyed by app id + the stored ciphertext.
-@Field static final ConcurrentHashMap<String, String> URL_CACHE = new ConcurrentHashMap<>()
+// costs 350-830 ms. Keyed "<app id>:<ciphertext>", value [ciphertext, plaintext], the layout of
+// shared/secret-store-app.groovy, whose forgetSecrets() empties it.
+@Field static final ConcurrentHashMap<String, List<String>> SECRET_CACHE = new ConcurrentHashMap<>()
 // Registered names, longest first, for aliasNames(). Keyed by app id; rebuilt when the
 // number of names in state.nameAliases changes, and dropped when names are removed.
 @Field static final ConcurrentHashMap<String, List<String>> NAME_ORDER = new ConcurrentHashMap<>()
@@ -210,6 +211,8 @@ Map mainPage(Map params = null) {
                 defaultValue: DEFAULT_LOG_FILE_KB, range: "16..4096"
         }
         section("Logging") {
+            input name: "encryptSecrets", type: "bool", title: "Store the POST URLs encrypted",
+                description: encryptSecretsHelp(), defaultValue: true
             input name: "txtEnable", type: "bool",
                 title: "Enable info logging", defaultValue: true
             input name: "debugEnable", type: "bool",
@@ -413,7 +416,7 @@ Map filterPage(Map params) {
                 submitOnChange: true
             if (settings.fOutputHttp) {
                 List<Map> saved = state.filters ?: []
-                boolean stored = idx >= 0 && idx < saved.size() && saved[idx].httpUrlEnc
+                boolean stored = idx >= 0 && idx < saved.size() && (saved[idx].httpUrlEnc || saved[idx].httpUrl)
                 input name: "fHttpUrl", type: "text",
                     title: stored ? "URL (stored: ${saved[idx].httpUrlShown ?: 'encrypted'}; enter only to change it)" : "URL", required: !stored,
                     description: "e.g., https://example.com/webhook"
@@ -544,11 +547,13 @@ void checkVersion(boolean reinit = true) {
 
 // Filters get a stable id because their in-memory dedupe and rate data must not follow a
 // list index that shifts when a filter is deleted. processedEvents and eventsThisMinute
-// moved out of state.filters in 1.1.6. The POST URL is kept encrypted from 1.1.9.
+// moved out of state.filters in 1.1.6. The POST URL is kept encrypted from 1.1.9, in httpUrlEnc;
+// from 1.4.0 it goes back to httpUrl, plain, while encryptSecrets is off.
 private void migrateFilters() {
     List<Map> filters = state.filters ?: []
     state.remove("matchCounts")
-    boolean plainUrls = false
+    boolean encrypting = secretsEncrypted()
+    boolean rekeyed = false
     filters.each { Map f ->
         if (f.id == null) f.id = nextFilterId(filters)
         migrateNotifyKey(f)
@@ -556,20 +561,25 @@ private void migrateFilters() {
         f.remove("eventsMatched")
         f.remove("processedEvents")
         f.remove("eventsThisMinute")
-        if (f.httpUrl) {
+        if (encrypting && f.httpUrl) {
             f.httpUrlEnc = encrypt(f.httpUrl as String)
-            plainUrls = true
+            f.remove("httpUrl")
+            rekeyed = true
+        } else if (!encrypting && f.httpUrlEnc) {
+            String plain = filterHttpUrl(f)
+            if (plain) f.httpUrl = plain
+            f.remove("httpUrlEnc")
+            rekeyed = true
         }
-        f.remove("httpUrl")
         // 1.1.10 shows the URL masked; filters saved before have no masked copy yet.
-        if (f.httpUrlEnc && !f.httpUrlShown) {
+        if ((f.httpUrlEnc || f.httpUrl) && !f.httpUrlShown) {
             String plain = filterHttpUrl(f)
             if (plain) f.httpUrlShown = maskUrl(plain)
         }
     }
     state.filters = filters
-    // Its keys were the plain URLs.
-    if (plainUrls) state.remove("httpBackoff")
+    // Its keys are the URLs as stored (httpUrlKey), which just changed
+    if (rekeyed) state.remove("httpBackoff")
 }
 
 // A filter's notification devices are saved under its id from 1.3.2; before, under its place in the
@@ -610,8 +620,14 @@ private void clearFilterRuntime(Map filter) {
     counts().keySet().removeIf { it.startsWith(prefix) }
 }
 
+// The key of a filter's URL in the HTTP backoff: the ciphertext, or with encryptSecrets off the URL.
+// encrypt() is deterministic, so filters with equal URLs share a key either way.
+private static String httpUrlKey(Map f) {
+    return (f.httpUrlEnc ?: f.httpUrl) as String
+}
+
 private static Set<String> httpUrlKeys(List filters) {
-    return (filters ?: []).findAll { Map f -> f.outputHttp && f.httpUrlEnc }.collect { Map f -> f.httpUrlEnc as String } as Set
+    return (filters ?: []).findAll { Map f -> f.outputHttp && httpUrlKey(f) }.collect { Map f -> httpUrlKey(f) } as Set
 }
 
 // IDs of every device used as a notification target, for the loop guard in
@@ -641,7 +657,7 @@ void uninstalled() {
     (state.bridges ?: []).each { Map br ->
         try { deleteChildDevice(br.dni) } catch (Exception e) {}
     }
-    URL_CACHE.keySet().removeIf { it.startsWith("${app.id}:") }
+    forgetSecrets()
     NAME_ORDER.keySet().removeIf { it.startsWith("${app.id}:") }
     SLOW_PATTERNS.keySet().removeIf { it.startsWith("${app.id}:") }
     String k = app.id.toString()
@@ -778,11 +794,11 @@ private void savePendingFilter() {
     }
     if (refused) state.filterError = "Filter \"${filter.label}\": ${refused.join('; ')}; the previous pattern was kept".toString()
     if (settings.fHttpUrl) {
-        filter.httpUrlEnc = encrypt(settings.fHttpUrl as String)
+        if (secretsEncrypted()) filter.httpUrlEnc = encrypt(settings.fHttpUrl as String)
+        else filter.httpUrl = settings.fHttpUrl as String
         filter.httpUrlShown = maskUrl(settings.fHttpUrl as String)
-    } else if (idx >= 0 && idx < filters.size() && filters[idx].httpUrlEnc) {
-        filter.httpUrlEnc = filters[idx].httpUrlEnc
-        filter.httpUrlShown = filters[idx].httpUrlShown
+    } else if (idx >= 0 && idx < filters.size() && httpUrlKey(filters[idx])) {
+        ["httpUrlEnc", "httpUrl", "httpUrlShown"].each { String k -> if (filters[idx][k]) filter[k] = filters[idx][k] }
     }
 
     filter.id = fid
@@ -794,9 +810,8 @@ private void savePendingFilter() {
     state.filters = filters
     pushWanted()
     // Saving a filter retries its URL now; drop backoff for URLs no filter uses any more.
-    // Backoff is keyed by the ciphertext: encrypt() is deterministic, so equal URLs share a key.
     Set<String> urls = httpUrlKeys(filters)
-    if (filter.httpUrlEnc) urls.remove(filter.httpUrlEnc as String)
+    if (httpUrlKey(filter)) urls.remove(httpUrlKey(filter))
     queueWork([kind: "prune", keep: urls])
     endFilterEdit()
 }
@@ -2084,7 +2099,7 @@ private void executeOutputs(Map item, Map filter, Map views, Map rt, Map<String,
 
     // HTTP POST
     String httpUrl = filter.outputHttp ? filterHttpUrl(filter) : null
-    if (httpUrl && httpPaused(rt, filter.httpUrlEnc as String)) {
+    if (httpUrl && httpPaused(rt, httpUrlKey(filter))) {
         count(f + "postPaused")
         logNet "HTTP POST for ${filter.label} skipped: URL paused after failures"
     } else if (httpUrl) {
@@ -2104,7 +2119,7 @@ private void executeOutputs(Map item, Map filter, Map views, Map rt, Map<String,
                 ],
                 timeout: 5
             ]
-            asynchttpPost("httpPostCallback", postParams, [url: filter.httpUrlEnc, shown: filter.httpUrlShown ?: maskUrl(httpUrl), filterId: filter.id?.toString()])
+            asynchttpPost("httpPostCallback", postParams, [url: httpUrlKey(filter), shown: filter.httpUrlShown ?: maskUrl(httpUrl), filterId: filter.id?.toString()])
             count(f + "postIssued")
         } catch (Exception e) {
             count(f + "postThrew")
@@ -2735,21 +2750,26 @@ private void collectAppNames(List nodes, Map<String, String> typeNames, List nam
     }
 }
 
-// The filter's POST URL, decrypted once per stored ciphertext.
+// The filter's POST URL: plain with encryptSecrets off, else decrypted once per stored ciphertext.
 private String filterHttpUrl(Map filter) {
+    if (filter.httpUrl) return filter.httpUrl as String
     String enc = filter.httpUrlEnc as String
     if (!enc) return null
-    String key = "${app.id}:${enc}"
-    String hit = URL_CACHE.get(key)
-    if (hit != null) return hit
+    String key = "${app.id}:${enc}".toString()
+    List<String> hit = SECRET_CACHE.get(key)
+    if (hit != null) return hit[1]
+    String plain = null
     try {
-        String plain = decrypt(enc)
-        URL_CACHE.put(key, plain)
-        return plain
-    } catch (Exception e) {
-        logWarn "${filter.label}: the stored POST URL can't be read (${e.message}), as after a hub restore; enter it again"
+        plain = decrypt(enc)
+    } catch (Exception ignored) {
+        // The hub returns null for another hub's ciphertext; a JDK cipher throws instead
+    }
+    if (!plain) {
+        logWarn "${filter.label}: the stored POST URL can't be read, as after a hub restore; enter it again"
         return null
     }
+    SECRET_CACHE.put(key, [enc, plain])
+    return plain
 }
 
 // File Manager has no append: the file is read, the rows added, the oldest rows cut past the size
@@ -2893,4 +2913,104 @@ void logDebug(String m) { if (debugEnable) log.debug "${app.getLabel()}: ${m}" }
 static String classifyFileRead(String errorClass, byte[] bytes) {
     if (errorClass == null) return (bytes == null || bytes.length == 0) ? "absent" : "content"
     return errorClass.startsWith("java.nio.file.NoSuchFileException") ? "absent" : "failed"
+}
+
+// Unset counts as on: an install saved before the setting existed keeps encrypting
+boolean secretsEncrypted() {
+    return settings?.encryptSecrets != false
+}
+
+// The description for the app's encryptSecrets input
+String encryptSecretsHelp() {
+    return "Encrypted secrets can be read only on this hub. Before moving to another hub, turn this off and save, " +
+        "back up, restore the backup on the new hub, then turn it back on. With it off, the secrets show in this " +
+        "app's settings and state and in hub backups."
+}
+
+// Moves each secret to where the current mode keeps it. names maps a secret's name to the setting
+// the user types it in, or to null for a secret received from a service. Encrypting: a typed or a
+// plain stored value goes to state["<name>Enc"] and the plain copy is removed. Not encrypting: the
+// stored value is decrypted back into its setting, or into state[name], and the encrypted copy removed
+void storeSecrets(Map<String, String> names) {
+    boolean encrypting = secretsEncrypted()
+    names.each { String name, String setting ->
+        String encName = "${name}Enc".toString()
+        String typed = setting ? settings?."${setting}"?.toString() : null
+        if (encrypting) {
+            String plain = typed ?: (setting ? null : state[name] as String)
+            if (plain) writeSecret(name, plain)
+            if (typed) app.removeSetting(setting)
+            return
+        }
+        if (state[encName] == null) return
+        String plain = typed ?: readSecret(name)
+        if (setting) {
+            if (plain && !typed) app.updateSetting(setting, [value: plain, type: "password"])
+        } else if (plain) {
+            state[name] = plain
+        }
+        state.remove(encName)
+        SECRET_CACHE.remove("${app.id}:${name}".toString())
+    }
+}
+
+// The secret in clear: a value typed in its setting, else the stored one, else null. A ciphertext
+// this hub can't decrypt (made on another hub) is removed with a warning, so the caller sees null
+String readSecret(String name, String setting = null) {
+    String typed = setting ? settings?."${setting}"?.toString() : null
+    if (typed) return typed
+    if (!setting && state[name] != null) return state[name] as String
+    String encName = "${name}Enc".toString()
+    String enc = state[encName] as String
+    if (!enc) return null
+    String key = "${app.id}:${name}".toString()
+    List<String> hit = SECRET_CACHE.get(key)
+    if (hit != null && hit[0] == enc) return hit[1]
+    String plain = null
+    try {
+        plain = decrypt(enc)
+    } catch (Exception ignored) {
+        // The hub returns null for another hub's ciphertext; a JDK cipher throws instead
+    }
+    if (!plain) {
+        logWarn "the stored ${name} can't be decrypted on this hub (restored from another hub?); it is cleared"
+        state.remove(encName)
+        SECRET_CACHE.remove(key)
+        return null
+    }
+    SECRET_CACHE.put(key, [enc, plain])
+    return plain
+}
+
+// Whether a secret is typed or stored, without decrypting it
+boolean hasSecret(String name, String setting = null) {
+    if (setting && settings?."${setting}") return true
+    return (!setting && state[name] != null) || state["${name}Enc".toString()] != null
+}
+
+// Stores a secret received from a service the way the current mode keeps it; null or empty clears it
+void writeSecret(String name, String plain) {
+    String key = "${app.id}:${name}".toString()
+    String encName = "${name}Enc".toString()
+    if (!plain) {
+        state.remove(name)
+        state.remove(encName)
+        SECRET_CACHE.remove(key)
+        return
+    }
+    if (secretsEncrypted()) {
+        String enc = encrypt(plain)
+        state[encName] = enc
+        state.remove(name)
+        SECRET_CACHE.put(key, [enc, plain])
+    } else {
+        state[name] = plain
+        state.remove(encName)
+        SECRET_CACHE.remove(key)
+    }
+}
+
+// For uninstalled(): drops every cached plaintext of this app
+void forgetSecrets() {
+    SECRET_CACHE.keySet().removeIf { String k -> k.startsWith("${app.id}:".toString()) }
 }

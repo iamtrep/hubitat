@@ -11,6 +11,7 @@
 #   bash apps/LogMonitor/tests/test-log-monitor-e2e.sh             # default hub
 #   bash apps/LogMonitor/tests/test-log-monitor-e2e.sh @hubname
 #   bash apps/LogMonitor/tests/test-log-monitor-e2e.sh @hubname --post-url URL --post-read 'CMD'
+#   bash apps/LogMonitor/tests/test-log-monitor-e2e.sh --upgrade-from REF   # filters saved by REF's code, the rest on this checkout's
 #
 # A sim run POSTs to a server of its own. A hub run checks the POST output only with both
 # options: URL is an address the hub can reach that answers 200, and CMD prints, as JSON, a

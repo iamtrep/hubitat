@@ -147,6 +147,7 @@ Set on the bridge device's page:
 |---|---|---|
 | Hub username | _(blank)_ | Only for a hub with hub security. Clearing it also removes the stored password |
 | Hub password | _(blank)_ | Stored encrypted and never shown again; enter it only to change it |
+| Store the hub password encrypted | on | An encrypted password can be read only on this hub. Before moving to another hub, turn it off and save, back up, restore on the new hub, then turn it back on. Off, the password stays in its field |
 | Auto-reconnect on disconnect | on | Reconnect after a drop, with the waits above |
 | Reconnect after minutes without a log line | 30 | 0 turns it off. A quiet hub may reconnect once per period, which is harmless |
 | WebSocket ping interval | 30 s | Keepalive ping, 10–300 s |
@@ -176,7 +177,7 @@ The bridge device has **Connect**, **Disconnect** and **Reconnect** commands. It
 | First reminder after | 60 min | For a repeating line; doubles after each reminder, up to 24 h. 0 sends every repeat |
 | Incident ends after | 30 min | Without a repeat; then the last notice is sent |
 | Append to hub log file | off | A File Manager file name, such as `logmonitor.csv` |
-| POST to URL | off | The webhook URL. It is stored encrypted and shown masked; leave the field empty to keep the stored URL |
+| POST to URL | off | The webhook URL. It is stored encrypted (see Store the POST URLs encrypted) and shown masked; leave the field empty to keep the stored URL |
 | Hide private details | off | Aliases and masks as described under [Privacy](#privacy) |
 
 ### Notifications
@@ -195,6 +196,7 @@ The bridge device has **Connect**, **Disconnect** and **Reconnect** commands. It
 
 | Setting | Default | Description |
 |---|---|---|
+| Store the POST URLs encrypted | on | Encrypted URLs can be read only on this hub. Before moving to another hub, turn it off and save, back up, restore on the new hub, then turn it back on. Off, the URLs are kept in plain text in the app's state |
 | Enable info logging | on | One line per line sent |
 | Enable debug logging | off | Rate-limit and output errors; turns itself off after 30 minutes |
 | Enable trace logging | off | Shown when debug logging is on; turns itself off after 30 minutes |

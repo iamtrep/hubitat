@@ -6,7 +6,7 @@ import groovy.transform.Field
 import java.util.concurrent.ConcurrentHashMap
 import java.nio.file.NoSuchFileException
 
-@Field static final String CODE_VERSION = "0.9.2"
+@Field static final String CODE_VERSION = "0.10.0"
 @Field static final String UI_FILE = "multi_hub_inventory_ui.html"
 @Field static final String IMPORT_URL_APP = "https://raw.githubusercontent.com/iamtrep/hubitat/refs/heads/main/apps/MultiHubInventory/MultiHubInventory.groovy"
 @Field static final String IMPORT_URL_WEB = "https://raw.githubusercontent.com/iamtrep/hubitat/refs/heads/main/apps/MultiHubInventory/multi_hub_inventory_ui.html"
@@ -17,9 +17,8 @@ import java.nio.file.NoSuchFileException
 // probe callbacks never rewrite the list initialize() owns. In memory only: the result is transient
 // and re-probed by initialize(); after a reboot the config page triggers a fresh probe.
 @Field static final ConcurrentHashMap<String, Map> peerReachability = new ConcurrentHashMap<>()
-// Decrypted peer tokens, kept in memory only: decrypt() costs ~350 ms on a C-8 Pro, ~830 ms on a C-7.
-// Keyed "${app.id}:${pid}"; the stored ciphertext rides along so a changed token misses.
-@Field static final ConcurrentHashMap<String, List<String>> TOKEN_CACHE = new ConcurrentHashMap<>()
+// Decrypted peer tokens, kept in memory only (shared/secret-store-app.groovy)
+@Field static final ConcurrentHashMap<String, List<String>> SECRET_CACHE = new ConcurrentHashMap<>()
 // Green badge appended to the app label (visible in the Apps list) when a newer release is
 // published on GitHub. UPDATE_BADGE_RE strips any prior badge so re-applying is idempotent and
 // survives the label being saved verbatim through the "Assign a name" input on Done.
@@ -104,6 +103,7 @@ Map mainPage() {
             }
         }
         section("Logging") {
+            input name: "encryptSecrets", type: "bool", title: "Store the peer tokens encrypted", description: encryptSecretsHelp(), defaultValue: true
             input name: "txtEnable", type: "bool", title: "Enable info logging", defaultValue: true
             input name: "debugEnable", type: "bool", title: "Enable debug logging", defaultValue: false, submitOnChange: true
             if (debugEnable) {
@@ -119,50 +119,45 @@ Map mainPage() {
 // Capture everything up to the LAST "/api" segment before the query as the base (the proxy
 // appends /audit/... to it), then the token. Greedy [^?\s]+/api lands on the app's /api base
 // in either shape (the cloud URL also has an earlier /api/<cloudHubId> which is correctly skipped).
-// The token is null for a URL whose token was already moved into state.peerTokens.
+// The token is null for a URL whose token was already moved into state (tokenName).
 private Map parsePeerUrl(String raw) {
     java.util.regex.Matcher m = (raw =~ /(https?:\/\/[^?\s]+\/api)\/?(?:\?.*?access_token=([a-fA-F0-9\-]+))?/)
     if (m.find()) return [baseUrl: m.group(1).replaceAll(/\/+$/, ''), token: m.group(2)]
     return null
 }
 
-// The URL field submits on change, so a pasted token is moved into encrypted storage on the
-// next page render instead of waiting in the setting until Done.
+// The URL field submits on change, so a pasted token is moved into state on the next page render
+// instead of waiting in the setting until Done.
 private void capturePeerTokens() {
-    Map tokens = (state.peerTokens ?: [:]) as Map
-    boolean changed = false
     (state.peerIds ?: []).each { Integer p ->
         String raw = settings["peer_${p}_url"] as String
         Map parsed = raw ? parsePeerUrl(raw) : null
         if (parsed?.token) {
-            tokens["${p}".toString()] = encrypt(parsed.token as String)
+            writeSecret(tokenName(p), parsed.token as String)
             app.updateSetting("peer_${p}_url", [type: "text", value: "${parsed.baseUrl}/".toString()])
-            changed = true
         }
     }
-    if (!changed) return
-    state.peerTokens = tokens
-    String keyPrefix = "${app.id}:"
-    TOKEN_CACHE.keySet().removeIf { String k -> k.startsWith(keyPrefix) }
 }
 
-// Peer tokens are kept encrypted with the hub's key, so the app's settings and state pages
-// don't show them. A hub migration loses the key: paste each peer's full URL again after one.
+// A peer's token in state: peerToken<pid>Enc, or peerToken<pid> with encryptSecrets off
+private static String tokenName(Object pid) {
+    return "peerToken${pid}".toString()
+}
+
+// 0.9.2 and earlier kept the ciphertexts in one map, state.peerTokens, by pid
+private void migratePeerTokens() {
+    Map old = (state.peerTokens ?: [:]) as Map
+    old.each { k, enc -> if (enc) state["${tokenName(k)}Enc".toString()] = enc }
+    state.remove("peerTokens")
+}
+
+// Peer tokens are kept encrypted with the hub's key unless encryptSecrets is off, so the app's
+// settings and state pages don't show them. A hub migration loses the key: turn encryption off
+// before one, or paste each peer's full URL again after it.
 private String peerToken(Map peer) {
-    String enc = ((state.peerTokens ?: [:]) as Map)["${peer.pid}".toString()] as String
-    String key = "${app.id}:${peer.pid}".toString()
-    if (!enc) { TOKEN_CACHE.remove(key); return null }
-    List<String> hit = TOKEN_CACHE.get(key)
-    if (hit != null && hit[0] == enc) return hit[1]
-    try {
-        String plain = decrypt(enc)
-        TOKEN_CACHE.put(key, [enc, plain])
-        return plain
-    } catch (Exception e) {
-        TOKEN_CACHE.remove(key)
-        logWarn "peer ${peer.pid}: could not decrypt its token (${e.message}); paste its full URL again"
-        return null
-    }
+    // An API call can come between a code update and the updated() it schedules
+    if (state.peerTokens != null) migratePeerTokens()
+    return readSecret(tokenName(peer.pid))
 }
 
 void appButtonHandler(String btn) {
@@ -180,17 +175,14 @@ void appButtonHandler(String btn) {
         Integer p = btn.replace('btnRemoveHub_', '') as Integer
         ids.remove((Object) p); state.peerIds = ids
         app.removeSetting("peer_${p}_label"); app.removeSetting("peer_${p}_url")
-        Map tokens = (state.peerTokens ?: [:]) as Map
-        tokens.remove("${p}".toString()); state.peerTokens = tokens
-        TOKEN_CACHE.remove("${app.id}:${p}".toString())
+        writeSecret(tokenName(p), null)
     }
 }
 
 // ===== LIFECYCLE =====
 void installed() { state.peerIds = [1]; checkOAuth(); runIn(1, 'syncUIForced'); initialize() }
 void uninstalled() {
-    String keyPrefix = "${app.id}:"
-    TOKEN_CACHE.keySet().removeIf { String k -> k.startsWith(keyPrefix) }
+    forgetSecrets()
 }
 void updated()   { uiVersionCache = null; runIn(1, 'syncUIForced'); initialize() }
 // True when webBase (scheme://host[:port]) names hubIp exactly. A substring test would take
@@ -205,7 +197,8 @@ void initialize() {
     if (!state.accessToken) checkOAuth()
     String hubIp = location?.hubs ? location.hubs[0]?.localIP : null
     List peerList = []
-    Map tokens = (state.peerTokens ?: [:]) as Map
+    migratePeerTokens()
+    storeSecrets((state.peerIds ?: []).collectEntries { [(tokenName(it)): null] } as Map<String, String>)
     (state.peerIds ?: []).each { Integer p ->
         String raw = settings["peer_${p}_url"] as String
         if (!raw) return
@@ -218,9 +211,9 @@ void initialize() {
             return
         }
         if (parsed.token) {
-            tokens["${p}".toString()] = encrypt(parsed.token as String)
+            writeSecret(tokenName(p), parsed.token as String)
             app.updateSetting("peer_${p}_url", [type: "text", value: "${parsed.baseUrl}/".toString()])
-        } else if (!tokens["${p}".toString()]) {
+        } else if (!hasSecret(tokenName(p))) {
             logWarn "peer ${p}: no access token; paste its full URL"
             return
         }
@@ -237,11 +230,12 @@ void initialize() {
         if (isSelf) logCfg "peer ${p} is this hub — routing API calls via loopback"
         peerList << [pid: p, label: label, baseUrl: callBase, webBase: webBase, self: isSelf]
     }
-    state.peerTokens = tokens.findAll { k, v -> (state.peerIds ?: []).any { "${it}" == k } }
+    // Tokens of removed peers
+    List<String> kept = (state.peerIds ?: []).collect { tokenName(it) }
+    state.keySet().findAll { String k -> k ==~ /peerToken\d+(Enc)?/ && !kept.contains(k - ~/Enc$/) }.each { writeSecret((it as String) - ~/Enc$/, null) }
     state.peerList = peerList
     String keyPrefix = "${app.id}:"
     peerReachability.keySet().removeIf { String k -> k.startsWith(keyPrefix) }
-    TOKEN_CACHE.keySet().removeIf { String k -> k.startsWith(keyPrefix) }
     logCfg "Multi-Hub Inventory initialized with ${peerList.size()} peer(s)"
     // Keep the Apps-list "update available" badge current even when the config page is never opened:
     // poll GitHub daily for a newer release, and reconcile the label now so the badge clears
@@ -685,3 +679,103 @@ void logError(String m) { log.error logp('🛑') + m }
 void logTrace(String m) { if (traceEnable) log.trace logp('🔬') + m }
 void logInfo (String m) { if (txtEnable != false) log.info  "${stripUpdateBadge(app.getLabel())}: ${m}" }
 void logDebug(String m) { if (debugEnable) log.debug "${stripUpdateBadge(app.getLabel())}: ${m}" }
+
+// Unset counts as on: an install saved before the setting existed keeps encrypting
+boolean secretsEncrypted() {
+    return settings?.encryptSecrets != false
+}
+
+// The description for the app's encryptSecrets input
+String encryptSecretsHelp() {
+    return "Encrypted secrets can be read only on this hub. Before moving to another hub, turn this off and save, " +
+        "back up, restore the backup on the new hub, then turn it back on. With it off, the secrets show in this " +
+        "app's settings and state and in hub backups."
+}
+
+// Moves each secret to where the current mode keeps it. names maps a secret's name to the setting
+// the user types it in, or to null for a secret received from a service. Encrypting: a typed or a
+// plain stored value goes to state["<name>Enc"] and the plain copy is removed. Not encrypting: the
+// stored value is decrypted back into its setting, or into state[name], and the encrypted copy removed
+void storeSecrets(Map<String, String> names) {
+    boolean encrypting = secretsEncrypted()
+    names.each { String name, String setting ->
+        String encName = "${name}Enc".toString()
+        String typed = setting ? settings?."${setting}"?.toString() : null
+        if (encrypting) {
+            String plain = typed ?: (setting ? null : state[name] as String)
+            if (plain) writeSecret(name, plain)
+            if (typed) app.removeSetting(setting)
+            return
+        }
+        if (state[encName] == null) return
+        String plain = typed ?: readSecret(name)
+        if (setting) {
+            if (plain && !typed) app.updateSetting(setting, [value: plain, type: "password"])
+        } else if (plain) {
+            state[name] = plain
+        }
+        state.remove(encName)
+        SECRET_CACHE.remove("${app.id}:${name}".toString())
+    }
+}
+
+// The secret in clear: a value typed in its setting, else the stored one, else null. A ciphertext
+// this hub can't decrypt (made on another hub) is removed with a warning, so the caller sees null
+String readSecret(String name, String setting = null) {
+    String typed = setting ? settings?."${setting}"?.toString() : null
+    if (typed) return typed
+    if (!setting && state[name] != null) return state[name] as String
+    String encName = "${name}Enc".toString()
+    String enc = state[encName] as String
+    if (!enc) return null
+    String key = "${app.id}:${name}".toString()
+    List<String> hit = SECRET_CACHE.get(key)
+    if (hit != null && hit[0] == enc) return hit[1]
+    String plain = null
+    try {
+        plain = decrypt(enc)
+    } catch (Exception ignored) {
+        // The hub returns null for another hub's ciphertext; a JDK cipher throws instead
+    }
+    if (!plain) {
+        logWarn "the stored ${name} can't be decrypted on this hub (restored from another hub?); it is cleared"
+        state.remove(encName)
+        SECRET_CACHE.remove(key)
+        return null
+    }
+    SECRET_CACHE.put(key, [enc, plain])
+    return plain
+}
+
+// Whether a secret is typed or stored, without decrypting it
+boolean hasSecret(String name, String setting = null) {
+    if (setting && settings?."${setting}") return true
+    return (!setting && state[name] != null) || state["${name}Enc".toString()] != null
+}
+
+// Stores a secret received from a service the way the current mode keeps it; null or empty clears it
+void writeSecret(String name, String plain) {
+    String key = "${app.id}:${name}".toString()
+    String encName = "${name}Enc".toString()
+    if (!plain) {
+        state.remove(name)
+        state.remove(encName)
+        SECRET_CACHE.remove(key)
+        return
+    }
+    if (secretsEncrypted()) {
+        String enc = encrypt(plain)
+        state[encName] = enc
+        state.remove(name)
+        SECRET_CACHE.put(key, [enc, plain])
+    } else {
+        state[name] = plain
+        state.remove(encName)
+        SECRET_CACHE.remove(key)
+    }
+}
+
+// For uninstalled(): drops every cached plaintext of this app
+void forgetSecrets() {
+    SECRET_CACHE.keySet().removeIf { String k -> k.startsWith("${app.id}:".toString()) }
+}

@@ -43,7 +43,7 @@ definition(
     iconX2Url: ""
 )
 
-@Field static final String CODE_VERSION = "0.2.1"
+@Field static final String CODE_VERSION = "0.3.0"
 
 @Field static final String AUTH_URL = "https://connexion.hiloenergie.com/HiloDirectoryB2C.onmicrosoft.com/B2C_1A_SIGN_IN/oauth2/v2.0/"
 @Field static final String CLIENT_ID = "1ca9f585-4a55-4085-8e30-9746a65fa561"
@@ -89,8 +89,7 @@ definition(
 // Access tokens, in memory only: [token, expiresAt]. Keyed by app id, since every
 // instance of the app shares this map. Lost on reboot or code push, which costs one refresh.
 @Field static final ConcurrentHashMap<String, List> ACCESS = new ConcurrentHashMap<>()
-// Decrypted secrets: decrypt() costs ~350 ms on a C-8 Pro, ~830 ms on a C-7.
-// Keyed by app id + state key; the stored ciphertext rides along so a rotated value misses.
+// Decrypted refresh token, kept in memory only (shared/secret-store-app.groovy)
 @Field static final ConcurrentHashMap<String, List<String>> SECRET_CACHE = new ConcurrentHashMap<>()
 
 // ── Interface text ────────────────────────────────────────────────────
@@ -122,6 +121,8 @@ definition(
         "sec.name"          : "Name and logging",
         "name.label"        : "Name of this instance",
         "log.info"          : "Enable info logging",
+        "log.encrypt"       : "Store the Hilo login encrypted",
+        "log.encryptHelp"   : "An encrypted login can be read only on this hub. Before moving to another hub, turn this off and save, back up, restore the backup on the new hub, then turn it back on. With it off, the login shows in this app's state and in hub backups.",
         "log.debug"         : "Enable debug logging",
         "log.trace"         : "Enable trace logging",
         "sec.account"       : "Account",
@@ -246,6 +247,8 @@ definition(
         "sec.name"          : "Nom et journaux",
         "name.label"        : "Nom de cette instance",
         "log.info"          : "Activer les journaux d'information",
+        "log.encrypt"       : "Conserver la connexion Hilo chiffrée",
+        "log.encryptHelp"   : "Une connexion chiffrée ne peut être lue que sur ce hub. Avant de passer à un autre hub, désactivez cette option et enregistrez, faites une sauvegarde, restaurez-la sur le nouveau hub, puis réactivez l'option. Désactivée, la connexion apparaît dans l'état de cette app et dans les sauvegardes du hub.",
         "log.debug"         : "Activer les journaux de débogage",
         "log.trace"         : "Activer les journaux de trace",
         "sec.account"       : "Compte",
@@ -435,6 +438,7 @@ Map mainPage() {
         }
         section(tr("sec.name"), hideable: true, hidden: true) {
             label title: tr("name.label"), required: false
+            input "encryptSecrets", "bool", title: tr("log.encrypt"), description: tr("log.encryptHelp"), defaultValue: true
             input "txtEnable", "bool", title: tr("log.info"), defaultValue: true
             input "debugEnable", "bool", title: tr("log.debug"), defaultValue: false, submitOnChange: true
             if (settings.debugEnable) input "traceEnable", "bool", title: tr("log.trace"), defaultValue: false
@@ -813,12 +817,13 @@ void updated() {
 void uninstalled() {
     logDebug "uninstalled"
     ACCESS.remove(app.id.toString())
-    dropSecret("refreshTokenEnc")
+    forgetSecrets()
 }
 
 void initialize() {
     logDebug "initialize"
     checkVersion(false)
+    storeSecrets([refreshToken: null])
     if (!isLoggedIn() || !state.locationId) return
     // Without its device the instance doesn't poll: another instance may own the location.
     if (!ensureChild()) return
@@ -863,7 +868,7 @@ void appButtonHandler(String btn) {
 
 // ── Login ─────────────────────────────────────────────────────────────
 
-private boolean isLoggedIn() { return state.refreshTokenEnc != null }
+private boolean isLoggedIn() { return hasSecret("refreshToken") }
 
 private void newPkce() {
     String seed = UUID.randomUUID().toString().replace("-", "") + UUID.randomUUID().toString().replace("-", "")
@@ -938,8 +943,8 @@ void logout() {
     logCfg "logged out of Hilo"
     unschedule()
     ACCESS.remove(app.id.toString())
-    dropSecret("refreshTokenEnc")
-    ["refreshTokenEnc", "locations", "locationId", "locationHiloId", "locationName", "pollStreak", "childError", "childRequestedAt",
+    writeSecret("refreshToken", null)
+    ["locations", "locationId", "locationHiloId", "locationName", "pollStreak", "childError", "childRequestedAt",
      "historyStart", "lastCompleteDay", "historyBusy", "backfilling", "finalDay", "lastHourMs",
      "historyFinding", "historyOffer", "fillStart", "fillNext", "fillTo",
      "todayHours", "yesterdayHours", "peakEvents", "peakLast", "anchorLive", "anchorStopFor", "uiLangSynced"].each { state.remove(it) }
@@ -956,7 +961,7 @@ void logout() {
 String hiloAccessToken(boolean fresh = false) {
     List cached = ACCESS.get(app.id.toString())
     if (!fresh && cached && (cached[1] as long) - now() > TOKEN_REFRESH_BUFFER_MS) return cached[0] as String
-    String refresh = decryptState("refreshTokenEnc")
+    String refresh = readSecret("refreshToken")
     if (!refresh) return null
     Map tokens = tokenRequest([grant_type: "refresh_token", client_id: CLIENT_ID, refresh_token: refresh, scope: SCOPE])
     if (tokens.error) {
@@ -1002,10 +1007,7 @@ private Map tokenRequest(Map body) {
 private void storeTokens(Map t) {
     long expiresIn = ((t.expires_in ?: 3600) as long) * 1000L
     ACCESS.put(app.id.toString(), [t.access_token as String, now() + expiresIn])
-    if (t.refresh_token) {
-        state.refreshTokenEnc = encrypt(t.refresh_token as String)
-        SECRET_CACHE.put("${app.id}:refreshTokenEnc".toString(), [state.refreshTokenEnc as String, t.refresh_token as String])
-    }
+    if (t.refresh_token) writeSecret("refreshToken", t.refresh_token as String)
     state.remove("loginError")
 }
 
@@ -1013,30 +1015,10 @@ private void loginLost(String why) {
     logError "Hilo refused the saved login (${why}); log in again from the app page"
     unschedule("poll")
     ACCESS.remove(app.id.toString())
-    dropSecret("refreshTokenEnc")
-    state.remove("refreshTokenEnc")
+    writeSecret("refreshToken", null)
     state.loginError = [key: "err.loginLost"]
     meterChild()?.updateHealth("offline", tr("health.loginAgain", [:], "en"), tr("health.loginAgain"))
 }
-
-private String decryptState(String key) {
-    String enc = state[key] as String
-    if (!enc) return null
-    List<String> hit = SECRET_CACHE.get("${app.id}:${key}".toString())
-    if (hit != null && hit[0] == enc) return hit[1]
-    try {
-        String plain = decrypt(enc)
-        SECRET_CACHE.put("${app.id}:${key}".toString(), [enc, plain])
-        return plain
-    } catch (Exception e) {
-        logWarn "could not decrypt ${key} (${e.message}); log in again"
-        state.remove(key)
-        dropSecret(key)
-        return null
-    }
-}
-
-private void dropSecret(String key) { SECRET_CACHE.remove("${app.id}:${key}".toString()) }
 
 private Map<String, String> apiHeaders(String token) {
     return ["Authorization": "Bearer ${token}", "Ocp-Apim-Subscription-Key": SUBSCRIPTION_KEY,
@@ -2065,3 +2047,103 @@ void logDebug(String m) { if (debugEnable) log.debug "${app.getLabel()}: ${m}" }
 void logEvt  (String m) { if (debugEnable) log.debug logp('⬇️') + m }
 void logCmd  (String m) { if (txtEnable != false) log.info  logp('⬆️') + m }
 void logSched(String m) { if (debugEnable) log.debug logp('⏰') + m }
+
+// Unset counts as on: an install saved before the setting existed keeps encrypting
+boolean secretsEncrypted() {
+    return settings?.encryptSecrets != false
+}
+
+// The description for the app's encryptSecrets input
+String encryptSecretsHelp() {
+    return "Encrypted secrets can be read only on this hub. Before moving to another hub, turn this off and save, " +
+        "back up, restore the backup on the new hub, then turn it back on. With it off, the secrets show in this " +
+        "app's settings and state and in hub backups."
+}
+
+// Moves each secret to where the current mode keeps it. names maps a secret's name to the setting
+// the user types it in, or to null for a secret received from a service. Encrypting: a typed or a
+// plain stored value goes to state["<name>Enc"] and the plain copy is removed. Not encrypting: the
+// stored value is decrypted back into its setting, or into state[name], and the encrypted copy removed
+void storeSecrets(Map<String, String> names) {
+    boolean encrypting = secretsEncrypted()
+    names.each { String name, String setting ->
+        String encName = "${name}Enc".toString()
+        String typed = setting ? settings?."${setting}"?.toString() : null
+        if (encrypting) {
+            String plain = typed ?: (setting ? null : state[name] as String)
+            if (plain) writeSecret(name, plain)
+            if (typed) app.removeSetting(setting)
+            return
+        }
+        if (state[encName] == null) return
+        String plain = typed ?: readSecret(name)
+        if (setting) {
+            if (plain && !typed) app.updateSetting(setting, [value: plain, type: "password"])
+        } else if (plain) {
+            state[name] = plain
+        }
+        state.remove(encName)
+        SECRET_CACHE.remove("${app.id}:${name}".toString())
+    }
+}
+
+// The secret in clear: a value typed in its setting, else the stored one, else null. A ciphertext
+// this hub can't decrypt (made on another hub) is removed with a warning, so the caller sees null
+String readSecret(String name, String setting = null) {
+    String typed = setting ? settings?."${setting}"?.toString() : null
+    if (typed) return typed
+    if (!setting && state[name] != null) return state[name] as String
+    String encName = "${name}Enc".toString()
+    String enc = state[encName] as String
+    if (!enc) return null
+    String key = "${app.id}:${name}".toString()
+    List<String> hit = SECRET_CACHE.get(key)
+    if (hit != null && hit[0] == enc) return hit[1]
+    String plain = null
+    try {
+        plain = decrypt(enc)
+    } catch (Exception ignored) {
+        // The hub returns null for another hub's ciphertext; a JDK cipher throws instead
+    }
+    if (!plain) {
+        logWarn "the stored ${name} can't be decrypted on this hub (restored from another hub?); it is cleared"
+        state.remove(encName)
+        SECRET_CACHE.remove(key)
+        return null
+    }
+    SECRET_CACHE.put(key, [enc, plain])
+    return plain
+}
+
+// Whether a secret is typed or stored, without decrypting it
+boolean hasSecret(String name, String setting = null) {
+    if (setting && settings?."${setting}") return true
+    return (!setting && state[name] != null) || state["${name}Enc".toString()] != null
+}
+
+// Stores a secret received from a service the way the current mode keeps it; null or empty clears it
+void writeSecret(String name, String plain) {
+    String key = "${app.id}:${name}".toString()
+    String encName = "${name}Enc".toString()
+    if (!plain) {
+        state.remove(name)
+        state.remove(encName)
+        SECRET_CACHE.remove(key)
+        return
+    }
+    if (secretsEncrypted()) {
+        String enc = encrypt(plain)
+        state[encName] = enc
+        state.remove(name)
+        SECRET_CACHE.put(key, [enc, plain])
+    } else {
+        state[name] = plain
+        state.remove(encName)
+        SECRET_CACHE.remove(key)
+    }
+}
+
+// For uninstalled(): drops every cached plaintext of this app
+void forgetSecrets() {
+    SECRET_CACHE.keySet().removeIf { String k -> k.startsWith("${app.id}:".toString()) }
+}

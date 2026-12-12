@@ -241,9 +241,32 @@ def take_opt(args, name):
     return value
 
 
+CODE = [("app", APP_TYPE, "apps/LogMonitor/LogMonitor.groovy"), ("driver", "Log Monitor Bridge", "apps/LogMonitor/LogMonitorBridge.groovy")]
+
+
+def swap_code(t, rig, project_root, ref):
+    """Puts the app's and the bridge's code as committed at ref (None: this checkout's) on the hub."""
+    for kind, name, rel in CODE:
+        if ref:
+            r = subprocess.run(["git", "-C", project_root, "show", f"{ref}:{rel}"], capture_output=True, text=True)
+            if r.returncode:
+                bh.die(f"{rel} at {ref}: {r.stderr.strip()}")
+            src = r.stdout
+        else:
+            with open(f"{project_root}/{rel}") as f:
+                src = f.read()
+        err = rig.update_code(kind, name, src)
+        if err:
+            bh.die(f"could not update {name}: {err}")
+    t.ok(f"app and bridge code replaced with {ref or 'this checkout'}'s")
+
+
 def main(argv):
     project_root, args = argv[1], list(argv[2:])
     post_url, post_read = take_opt(args, "--post-url"), take_opt(args, "--post-read")
+    # --upgrade-from REF: the filters are saved by the code committed at REF, and the cases after them run
+    # on this checkout's code, as after an update
+    upgrade_from = take_opt(args, "--upgrade-from")
     if bool(post_url) != bool(post_read):
         bh.die("--post-url and --post-read go together")
     start = time.time()
@@ -251,6 +274,9 @@ def main(argv):
                             maker_api_label=MAKER, device_labels=[EMIT, EMIT2, NOTIFY], runtime_budget_seconds=240)
     e = E2E(t, rig, post_read)
     em, em2, cap = rig.label_to_id[EMIT], rig.label_to_id[EMIT2], rig.label_to_id[NOTIFY]
+    if upgrade_from:
+        t.section(f"Code as committed at {upgrade_from}")
+        swap_code(t, rig, project_root, upgrade_from)
 
     t.section("Filters")
     e.clear_filters()
@@ -281,6 +307,8 @@ def main(argv):
         fp = e.add_filter("e2e post", {"fLevels": ["warn"], "fDeviceIds": em, "fIncludePattern": f"LMT{RUN}",
                                        "fOutputHttp": True, "fHttpUrl": post_url})
     t.ok(f"filters made: notify {fn}, file {ff}" + (f", post {fp}" if fp else ""))
+    if upgrade_from:
+        swap_code(t, rig, project_root, None)
     every = [x for x in (fn, ff, fd, fo, fi, fs, fp) if x]
     own0 = e.count("e.ownLine")
 
@@ -498,6 +526,24 @@ def main(argv):
                 t.ok("the close shows on the main page as one more gap")
             else:
                 t.fail(f"the main page shows {e.gaps()} gaps, not {gaps0 + 1}")
+
+    if fp:
+        t.section("POST URL with encryption off, then back on")
+        for on, n in ((False, 30), (True, 31)):
+            mode = "back on" if on else "off"
+            err = e.rig.app_settings({"encryptSecrets": on})
+            f = next((x for x in e.filters() if str(x.get("id")) == fp), {})
+            if err:
+                t.fail(f"{mode}: the setting was not saved: {err}")
+            elif on and f.get("httpUrlEnc") and not f.get("httpUrl"):
+                t.ok("back on: the URL is encrypted again, the plain copy removed")
+            elif not on and f.get("httpUrl") == post_url and not f.get("httpUrlEnc"):
+                t.ok("off: the URL is in the filter in plain text, the encrypted copy removed")
+            else:
+                t.fail(f"{mode}: the filter holds {sorted(k for k in f if k.startswith('httpUrl'))}")
+            e.emit(EMIT, "warn", f"{tag(n)} posted with encryption {mode}")
+            if e.posted(tag(n)):
+                t.ok(f"{mode}: the line is POSTed")
 
     t.section("Accounting")
     if e.settled(every):

@@ -47,6 +47,7 @@ metadata {
         }
         input name: "imeEnable", type: "bool", title: "Use the TV keyboard link (current app and Send Text)",
             description: "Turn off if the TV shows \"use your mobile device's keyboard\" instead of its on-screen keyboard", defaultValue: true
+        input name: "encryptSecrets", type: "bool", title: "Store the pairing key encrypted", description: encryptSecretsHelp(), defaultValue: true
         input name: "txtEnable", type: "bool", title: "Enable info logging", defaultValue: true
         input name: "debugEnable", type: "bool", title: "Enable debug logging", defaultValue: false
         if (debugEnable) {
@@ -64,7 +65,7 @@ import java.security.Signature
 import java.security.cert.CertificateFactory
 import java.util.concurrent.ConcurrentHashMap
 
-@Field static final String CODE_VERSION = "0.6.1"
+@Field static final String CODE_VERSION = "0.7.0"
 @Field static final int DEBUG_LOG_TIMEOUT = 1800
 @Field static final int PAIRING_PORT = 6467
 @Field static final String MDNS_SERVICE = "_androidtvremote2._tcp"
@@ -153,9 +154,9 @@ import java.util.concurrent.ConcurrentHashMap
 @Field static final Map<Long, Map> RUNTIME = new ConcurrentHashMap<Long, Map>()
 // supported: false once rawSocket.getPeerCertificate() is found missing (firmware before 2.5.3).
 @Field static final Map<String, Boolean> PEER_CERT = new ConcurrentHashMap<String, Boolean>()
-// Decrypted client key by device id, value [ciphertext, plaintext]: decrypt() costs ~350 ms on a
-// C-8 Pro and ~830 ms on a C-7, and every connect and reconnect needs the key.
-@Field static final Map<Long, List<String>> KEY_CACHE = new ConcurrentHashMap<Long, List<String>>()
+// Decrypted client key, kept in memory only (shared/secret-store-driver.groovy): every connect and
+// reconnect needs it
+@Field static final ConcurrentHashMap<String, List<String>> SECRET_CACHE = new ConcurrentHashMap<>()
 
 Map rt() {
     Map r = RUNTIME.get(device.idAsLong)
@@ -172,7 +173,7 @@ Map rt() {
 // ── Lifecycle ─────────────────────────────────────────────────────────
 
 void uninstalled() {
-    KEY_CACHE.remove(device.idAsLong)
+    forgetSecrets()
 }
 
 void installed() {
@@ -184,6 +185,7 @@ void installed() {
 void updated() {
     logCfg "Preferences saved (version ${CODE_VERSION})"
     if (debugEnable || traceEnable) runIn(DEBUG_LOG_TIMEOUT, "logsOff")
+    storeSecrets([key: null])
     // Before the TV settings: a pick schedules its own connect, which disconnect() would cancel
     disconnect()
     applyTvSettings()
@@ -385,7 +387,7 @@ void runSetupSearch(Map data) {
 void startPairing() {
     if (!tvIP) { runIn(1, "runSetupSearch", [data: [pair: true]]); return }
     disconnect()
-    if (!state.cert || !(state.keyEnc || state.key)) generateIdentity()
+    if (!state.cert || !hasSecret("key")) generateIdentity()
     sendEvent(name: "pairing", value: "pairing")
     rt().fresh = false
     rt().certRead = false
@@ -1009,28 +1011,19 @@ private Map tlsOptions() {
             certificate: state.cert, privateKey: key, caCertificate: state.cert]
 }
 
-// The private key is kept encrypted with the hub's key, so the device page's state doesn't show it.
-// A plain key from an earlier version is converted on first use.
+// The private key is kept encrypted with the hub's key unless encryptSecrets is off, so the device
+// page's state doesn't show it. A plain key from an earlier version is encrypted on first use.
 private String clientKey() {
-    if (state.key) {
-        state.keyEnc = encrypt(state.key as String)
-        state.remove("key")
-    }
-    String enc = state.keyEnc as String
-    if (!enc) return null
-    List<String> hit = KEY_CACHE.get(device.idAsLong)
-    if (hit && hit[0] == enc) return hit[1]
-    try {
-        String plain = decrypt(enc)
-        KEY_CACHE.put(device.idAsLong, [enc, plain])
-        return plain
-    } catch (e) {
-        KEY_CACHE.remove(device.idAsLong)
-        logError "The client key can't be read (${e.message}), as after a hub restore or migration; pair again with Start Pairing"
-        ["keyEnc", "cert", "tvCert", "paired"].each { state.remove(it) }
+    if (state.key && secretsEncrypted()) storeSecrets([key: null])
+    boolean stored = hasSecret("key")
+    String plain = readSecret("key")
+    if (plain == null && stored) {
+        // Encrypted on another hub: readSecret() dropped it
+        logError "The client key can't be read, as after a hub restore or migration; pair again with Start Pairing"
+        ["cert", "tvCert", "paired"].each { state.remove(it) }
         sendEvent(name: "pairing", value: "unpaired")
-        return null
     }
+    return plain
 }
 
 
@@ -1091,7 +1084,7 @@ private void generateIdentity() {
     signer.update(toBytes(tbs))
     byte[] certDer = toBytes(derSeq(tbs, sigAlg, derTlv(0x03, [0] + bytesOf(signer.sign()))))
     state.cert = pem("CERTIFICATE", certDer)
-    state.keyEnc = encrypt(pem("PRIVATE KEY", kp.private.encoded))
+    writeSecret("key", pem("PRIVATE KEY", kp.private.encoded))
     logCfg "Generated the client certificate in ${now() - t0} ms"
 }
 
@@ -1295,3 +1288,104 @@ void logInfo (String m) { if (txtEnable != false) log.info  "${device.displayNam
 void logDebug(String m) { if (debugEnable) log.debug "${device.displayName}: ${m}" }
 void logOta  (String m) { if (txtEnable != false) log.info  logp('📦') + m }
 void logVer  (String m) { log.warn  logp('🏷️') + m }
+
+// Unset counts as on: an install saved before the setting existed keeps encrypting
+boolean secretsEncrypted() {
+    return settings?.encryptSecrets != false
+}
+
+// The description for the driver's encryptSecrets input
+String encryptSecretsHelp() {
+    return "Encrypted secrets can be read only on this hub. Before moving to another hub, turn this off and save, " +
+        "back up, restore the backup on the new hub, then turn it back on. With it off, the secrets show in this " +
+        "device's preferences and state and in hub backups."
+}
+
+// Moves each secret to where the current mode keeps it. names maps a secret's name to the setting
+// the user types it in, or to null for a secret received from a service. Encrypting: a typed or a
+// plain stored value goes to state["<name>Enc"] and the plain copy is removed. Not encrypting: the
+// stored value is decrypted back into its setting, or into state[name], and the encrypted copy removed
+void storeSecrets(Map<String, String> names) {
+    boolean encrypting = secretsEncrypted()
+    names.each { String name, String setting ->
+        String encName = "${name}Enc".toString()
+        String typed = setting ? device?.getSetting(setting)?.toString() : null
+        if (encrypting) {
+            String plain = typed ?: (setting ? null : state[name] as String)
+            if (plain) writeSecret(name, plain)
+            if (typed) device.removeSetting(setting)
+            return
+        }
+        if (state[encName] == null) return
+        String plain = typed ?: readSecret(name)
+        if (setting) {
+            if (plain && !typed) device.updateSetting(setting, [value: plain, type: "password"])
+        } else if (plain) {
+            state[name] = plain
+        }
+        state.remove(encName)
+        SECRET_CACHE.remove("${device.id}:${name}".toString())
+    }
+}
+
+// The secret in clear: a value typed in its setting, else the stored one, else null. A ciphertext
+// this hub can't decrypt (made on another hub) is removed with a warning, so the caller sees null
+String readSecret(String name, String setting = null) {
+    String typed = setting ? device?.getSetting(setting)?.toString() : null
+    if (typed) return typed
+    if (!setting && state[name] != null) return state[name] as String
+    String encName = "${name}Enc".toString()
+    String enc = state[encName] as String
+    if (!enc) return null
+    String key = "${device.id}:${name}".toString()
+    List<String> hit = SECRET_CACHE.get(key)
+    if (hit != null && hit[0] == enc) return hit[1]
+    String plain = null
+    try {
+        plain = decrypt(enc)
+    } catch (Exception ignored) {
+        // The hub returns null for another hub's ciphertext; a JDK cipher throws instead
+    }
+    if (!plain) {
+        logWarn "the stored ${name} can't be decrypted on this hub (restored from another hub?); it is cleared"
+        state.remove(encName)
+        SECRET_CACHE.remove(key)
+        return null
+    }
+    SECRET_CACHE.put(key, [enc, plain])
+    return plain
+}
+
+// Whether a secret is typed or stored, without decrypting it. Safe in preferences, which the code
+// save evaluates with no device
+boolean hasSecret(String name, String setting = null) {
+    if (setting && device?.getSetting(setting)) return true
+    return (!setting && state[name] != null) || state["${name}Enc".toString()] != null
+}
+
+// Stores a secret received from a service the way the current mode keeps it; null or empty clears it
+void writeSecret(String name, String plain) {
+    String key = "${device.id}:${name}".toString()
+    String encName = "${name}Enc".toString()
+    if (!plain) {
+        state.remove(name)
+        state.remove(encName)
+        SECRET_CACHE.remove(key)
+        return
+    }
+    if (secretsEncrypted()) {
+        String enc = encrypt(plain)
+        state[encName] = enc
+        state.remove(name)
+        SECRET_CACHE.put(key, [enc, plain])
+    } else {
+        state[name] = plain
+        state.remove(encName)
+        SECRET_CACHE.remove(key)
+    }
+}
+
+// For uninstalled(): drops every cached plaintext of this device
+void forgetSecrets() {
+    SECRET_CACHE.keySet().removeIf { String k -> k.startsWith("${device.id}:".toString()) }
+}

@@ -39,7 +39,8 @@ The search needs firmware 2.5.2 or later, as far as tested; on older firmware, e
 
 The hub makes its own client certificate on the first pairing, which takes a few seconds. Its
 private key is stored encrypted with the hub's key. After a hub restore or migration the key can't
-be read back, and the driver asks you to pair again.
+be read back, and the driver asks you to pair again. To keep the pairing across a move to another hub,
+turn off "Store the pairing key encrypted" and save before the backup, then turn it back on after the restore.
 
 On hub firmware before 2.5.3, right after pairing, the log shows an error `java.lang.InterruptedException (method socketStatus)`. The hub
 logs it when the pairing connection closes; it is harmless, and the remote session connects right after.
