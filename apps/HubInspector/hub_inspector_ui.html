@@ -3799,7 +3799,6 @@ async function rPerf(){if(_perfInFlight)return;_perfInFlight=true;const P='p-per
   if(hasZw||hasZb){
     o+='<div class="card"><div class="card-h">Radio Message Counts'+(isComp?' (Delta)':'')+'</div><div class="card-b">';
     if(uptimeMin>0)o+='<div style="margin-bottom:8px;color:var(--muted)">'+(isComp?'Interval':'Uptime')+': '+fmsDuration(uptimeMin*60000)+'</div>';
-    if(typeof rs.zigbeeHubSent==='number')o+='<div style="margin-bottom:8px">Zigbee messages sent by the hub: <b>'+rs.zigbeeHubSent.toLocaleString()+'</b>'+(uptimeMin>0?' ('+(rs.zigbeeHubSent/uptimeMin).toFixed(2)+'/min)':'')+helpBtn('zb.hubSent')+'</div>';
     // Spammy alerts
     if(uptimeMin>0){
       const alerts=[];const warns=[];
@@ -3812,6 +3811,8 @@ async function rPerf(){if(_perfInFlight)return;_perfInFlight=true;const P='p-per
       if(warns.length){o+='<div class="alert a-warn" style="margin-bottom:8px">\u26A0 Elevated message rate (\u2265'+chattyW.toFixed(0)+'/min): ';
         o+=warns.map(d=>h(Obf.nm(d.name))+' <b>'+d.rate.toFixed(1)+'/min</b> ('+d.proto+')').join(', ');o+='</div>'}}
     if(hasZw)o+='<div id="perfZwMsgTbl"></div>';
+    // The hub's own Zigbee count belongs with the Zigbee table, not above the alerts and Z-Wave.
+    if(typeof rs.zigbeeHubSent==='number')o+='<div style="margin-top:'+(hasZw?'12':'0')+'px">Zigbee messages sent by the hub: <b>'+rs.zigbeeHubSent.toLocaleString()+'</b>'+(uptimeMin>0?' ('+(rs.zigbeeHubSent/uptimeMin).toFixed(2)+'/min)':'')+helpBtn('zb.hubSent')+'</div>';
     if(hasZb)o+='<div id="perfZbMsgTbl" style="margin-top:8px"></div>';
     o+='</div></div>'}
   const cloud=cloudCallsByHour(d);
