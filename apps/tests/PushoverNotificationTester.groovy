@@ -746,7 +746,9 @@ private Map getDeviceAttributes() {
 // "attachment" is true when a JPEG is attached. Other mock-mode keys: mockCtl (a control call
 // before the case), mockOnly, mockRequests (messages.json requests the case makes), expectAttr
 // (device attributes afterwards), maxLen (field lengths), noWarnings (the mock's parser had no
-// complaint), expectSent: false (no notificationText event), knownDefect (XFAIL until fixed).
+// complaint), expectSent: false (no notificationText event), knownDefect (XFAIL until fixed),
+// needsAttr (runs only when the driver declares that attribute). An expectAttr the driver does
+// not declare is not checked: a build with the quota hold alone has no quotaStatus.
 private List getTestCases() {
     String img = imageUrl()
     String mock = mockBase()
@@ -881,9 +883,9 @@ private List getTestCases() {
         [name: "Mock: after a 429 without limit headers the next send is held back", mockOnly: true, expectSent: false, mockRequests: 1,
          messages: ["Test: refused, 429 without limit headers", "Test: must not be sent until the reset"],
          mockCtl: [faults: [[path: "messages", kind: "quota", count: 1, headers: false]]], expectAttr: [quotaStatus: "blocked"]],
-        [name: "Mock: below the warning level quotaStatus is low", mockOnly: true, message: "Test: quota below the warning level",
+        [name: "Mock: below the warning level quotaStatus is low", mockOnly: true, needsAttr: "quotaStatus", message: "Test: quota below the warning level",
          prefs: [quotaWarnAt: [1000, "number"]], mockCtl: [quota: [remaining: 501]], expectAttr: [messagesRemaining: "500", quotaStatus: "low"]],
-        [name: "Mock: within the reserve High goes out and Normal is held back", mockOnly: true, mockRequests: 1, expectSent: false,
+        [name: "Mock: within the reserve High goes out and Normal is held back", mockOnly: true, needsAttr: "quotaStatus", mockRequests: 1, expectSent: false,
          messages: ["[H]Test: high priority, brings the count to the reserve", "Test: normal priority, held back within the reserve"],
          prefs: [quotaReserve: [50, "number"]], mockCtl: [quota: [remaining: 51]],
          expect: [priority: "1"], expectAttr: [messagesRemaining: "50", quotaStatus: "reserve"]],
@@ -952,7 +954,7 @@ private void stopTests() {
 // In mock mode the mock acknowledges the manual case itself, so the emergency run includes it.
 private List getActiveTestCases() {
     boolean mock = mockMode()
-    List testCases = getTestCases().findAll { mock || !it.mockOnly }
+    List testCases = getTestCases().findAll { (mock || !it.mockOnly) && (!it.needsAttr || pushoverDevice.hasAttribute(it.needsAttr)) }
     switch (state.runMode) {
         case "ack":
             return testCases.findAll { it.manual }
@@ -1201,11 +1203,14 @@ private String mockPrepare(Map testCase) {
     try {
         Map st = mockCall("POST", "/_mock", ctl) as Map
         // A quota hold left by an earlier case would hold this one's sends too: the driver lifts
-        // it when getMsgLimits reads the mock's quota (drivers with quota awareness only)
-        if (pushoverDevice.currentValue("quotaStatus") == "blocked") {
+        // it when getMsgLimits reads the mock's quota. A build without quotaStatus can't show the
+        // hold, so after any case with a quota fault the call is made anyway
+        boolean held = pushoverDevice.currentValue("quotaStatus") == "blocked"
+        if (held || state.remove("quotaFaultCase")) {
             pushoverDevice.getMsgLimits()
             st = mockCall("GET", "/_mock", null) as Map
         }
+        if (testCase.mockCtl?.faults?.any { it.kind == "quota" }) state.quotaFaultCase = true
         state.mockSeq = st.requests
     } catch (e) {
         return "mock control call failed: ${e.message}"
@@ -1249,6 +1254,7 @@ private String mockChecks(Map testCase) {
         if (testCase.noWarnings && last.warnings) return "the mock's parser: ${last.warnings[0]}"
     }
     return (testCase.expectAttr ?: [:]).findResult { String name, want ->
+        if (!pushoverDevice.hasAttribute(name)) return null
         String got = pushoverDevice.currentValue(name)?.toString()
         return got == want.toString() ? null : "attribute ${name} is ${got}, expected ${want}"
     }
