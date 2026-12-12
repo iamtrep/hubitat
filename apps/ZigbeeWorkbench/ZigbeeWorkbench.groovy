@@ -13,7 +13,7 @@ import groovy.transform.Field
 import java.util.concurrent.ConcurrentHashMap
 
 @Field static final String APP_NAME = "Zigbee Workbench"
-@Field static final String CODE_VERSION = "0.1.1"
+@Field static final String CODE_VERSION = "0.1.2"
 
 @Field static final String HUB_BASE = "http://127.0.0.1:8080"
 @Field static final String RADIO_DNI = "zbworkbench-radio"
