@@ -224,6 +224,59 @@
             ]
         }
     },
+    "apps/FridgeMonitor/FridgeMonitor.groovy": {
+        "power-levels": {
+            "version": 1,
+            "items": [
+                "numOrNull",
+                "takeReading",
+                "classify",
+                "stepState"
+            ]
+        },
+        "logging-app": {
+            "version": 1,
+            "items": [
+                "logp",
+                "logEvt",
+                "logCmd",
+                "logCfg",
+                "logNet",
+                "logSched",
+                "logVer",
+                "logWarn",
+                "logError",
+                "logTrace",
+                "logInfo",
+                "logDebug"
+            ]
+        },
+        "logs-off-app": {
+            "version": 1,
+            "items": [
+                "logsOff"
+            ]
+        },
+        "version-check-app": {
+            "version": 2,
+            "items": [
+                "checkVersion"
+            ]
+        },
+        "file-read": {
+            "version": 1,
+            "items": [
+                "classifyFileRead"
+            ]
+        },
+        "csv-append": {
+            "version": 1,
+            "items": [
+                "appendCsvRow",
+                "safeUploadHubFile"
+            ]
+        }
+    },
     "apps/HubEventArchive/HubEventArchive.groovy": {
         "logging-app": {
             "version": 1,
@@ -952,6 +1005,15 @@
             "version": 1,
             "items": [
                 "logsOff"
+            ]
+        },
+        "power-levels": {
+            "version": 1,
+            "items": [
+                "numOrNull",
+                "takeReading",
+                "classify",
+                "stepState"
             ]
         },
         "version-check-app": {
@@ -2839,6 +2901,32 @@
                 "logTrace",
                 "logInfo",
                 "logDebug"
+            ]
+        }
+    },
+    "apps/FridgeMonitor/FridgeMonitorState.groovy": {
+        "logging-driver": {
+            "version": 1,
+            "items": [
+                "logp",
+                "logRx",
+                "logCmd",
+                "logCfg",
+                "logNet",
+                "logSched",
+                "logOta",
+                "logVer",
+                "logWarn",
+                "logError",
+                "logTrace",
+                "logInfo",
+                "logDebug"
+            ]
+        },
+        "logs-off-driver": {
+            "version": 1,
+            "items": [
+                "logsOff"
             ]
         }
     }

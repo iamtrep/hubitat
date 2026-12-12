@@ -31,6 +31,7 @@ More on some of these: [Humidity-Based Fan Controller](HumidityFanController.md)
 | Folder | Description |
 |---|---|
 | [EnergyFromPower/](./EnergyFromPower/) | Builds an energy total (kWh) from a power meter's readings and publishes it on an energy meter device |
+| [FridgeMonitor/](./FridgeMonitor/) | A fridge's compressor starts, runs, defrosts and door from its plug's power and door contacts, with alerts |
 | [HubEventArchive/](./HubEventArchive/) | Keeps hub and location events past the hub's own limits, in capped File Manager files |
 | [HubInspector/](./HubInspector/) | Comprehensive hub diagnostics: inventory, performance tracking, network analysis, and snapshot comparison |
 | [HvacInterlock/](./HvacInterlock/) | Gates heating and cooling equipment by season and open windows |
