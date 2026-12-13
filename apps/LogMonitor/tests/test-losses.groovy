@@ -224,6 +224,21 @@ t('the bridge note shows an open gap and the closed ones') {
     assert H.gapNote([gaps: 2, downMs: 150000L], 0L, utc) == '<b>2 gaps (3 min without logs)</b>'
     assert H.gapNote([gaps: 1, downMs: 60000L, downSince: 0L], 60000L, utc) == '<b>no logs since 00:00, 1 gap (1 min without logs)</b>'
 }
+t('loginNote: a bridge whose login is rejected shows since when; none shows nothing') {
+    assert H.loginNote(null, 0L, utc) == ''
+    assert H.loginNote(3600000L, 7200000L, utc) == '<b>login rejected since 01:00</b>'
+}
+t('bridgeLoginText: the first notice says what to fix, the daily one since when, the last one the gap') {
+    String first = H.bridgeLoginText('cottage', [kind: 'first', host: '10.0.0.2', since: 3600000L], 3600000L, utc)
+    assert first.contains('cottage') && first.contains('10.0.0.2') && first.contains('rejected the username or password')
+    assert first.contains('retries every hour')
+    assert H.bridgeLoginText('b', [kind: 'remind', host: 'h', since: 3600000L], 7200000L, utc) ==
+        "Log Monitor: bridge b still can't log in to h (since 01:00); its logs are not watched."
+    assert H.bridgeLoginText('b', [kind: 'recovered', host: 'h', since: 3600000L], 7200000L, utc) ==
+        'Log Monitor: bridge b logs in to h again; its logs were not watched from 01:00 to 02:00.'
+    assert H.bridgeLoginText('b', [kind: 'other', host: 'h', since: 0L], 0L, utc) == null
+    assert first.length() < 1000
+}
 
 println "\n${pass} passed, ${fail} failed"
 System.exit(fail ? 1 : 0)

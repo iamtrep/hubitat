@@ -214,6 +214,40 @@ t('loginCookie: the login page again, a redirect to /login, or a failed call is 
     assert B.loginCookie(408, null, []) == null
     assert B.loginCookie(500, null, []) == null
 }
+t('loginCookie: a wrong password on a secured hub answers 200 with no cookie (2.5.3.149, C-7): a failed login') {
+    assert B.loginCookie(200, null, []) == null
+}
+t('hubSecurity: GET /logout with no session redirects to /login on a secured hub, to / on one without') {
+    assert B.hubSecurity(302, 'http://10.0.0.2/login') == 'on'
+    assert B.hubSecurity(302, 'http://10.0.0.2/login?loginRedirect=%2F') == 'on'
+    assert B.hubSecurity(302, 'http://10.0.0.2/') == 'off'
+    assert B.hubSecurity(301, '/') == 'off'
+}
+t('hubSecurity: an error, a timeout or an answer with no redirect is unknown, and the bridge logs in as before') {
+    assert B.hubSecurity(408, null) == 'unknown'
+    assert B.hubSecurity(500, null) == 'unknown'
+    assert B.hubSecurity(0, null) == 'unknown'
+    assert B.hubSecurity(200, null) == 'unknown'
+    assert B.hubSecurity(302, null) == 'unknown'
+    assert B.hubSecurity(302, '') == 'unknown'
+}
+t('loginRejected: an answered login with no session is rejected; a timeout or a failed call is not') {
+    assert B.loginRejected(200, false, null)
+    assert B.loginRejected(302, true, null)          // a redirect back to /login
+    assert !B.loginRejected(302, true, 'HUBSESSION=x')
+    assert !B.loginRejected(302, true, '')            // success with no cookie set
+    assert !B.loginRejected(408, true, null)
+    assert !B.loginRejected(500, true, null)
+    assert !B.loginRejected(0, true, null)
+}
+t('rejectReport: reported when it starts, then once a day, quiet between') {
+    long day = 86400000L
+    assert B.rejectReport(null, null, 0L, day) == 'first'
+    assert B.rejectReport(1000L, 1000L, 1000L + 3600000L, day) == 'quiet'
+    assert B.rejectReport(1000L, 1000L, 1000L + day - 1, day) == 'quiet'
+    assert B.rejectReport(1000L, 1000L, 1000L + day, day) == 'remind'
+    assert B.rejectReport(1000L, null, 5000L, day) == 'remind'
+}
 t('formBody: fields URL-encoded, so a password with & = + and spaces arrives whole') {
     assert B.formBody([username: 'me', password: 'a&b=c+d e']) == 'username=me&password=a%26b%3Dc%2Bd+e'
     assert B.formBody([username: 'me', password: null]) == 'username=me&password='

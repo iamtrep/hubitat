@@ -19,7 +19,8 @@ The parent app (`Log Monitor`) does the filtering, deduplication, rate limiting,
 - The local hub is reached on `127.0.0.1:8080`; a remote hub on `ws://{ip}/logsocket`, port 80
 - Reconnects after a drop, waiting 5 s and doubling up to 5 minutes between attempts; the wait starts over once a connection has stayed up for 30 s. Configurable ping interval; a manual disconnect stays disconnected
 - Reconnects after 30 minutes without a log line (configurable), since a socket can stay open and deliver nothing
-- Logs in to a hub that has hub security, with a username and password stored encrypted on the bridge device. Leave the username blank for a hub without hub security: such a hub turns the login down
+- Logs in to a hub that has hub security, with a username and password stored encrypted on the bridge device. Before each connect it asks the hub whether hub security is on; a hub without it is read with no login, so a username left from before (a reset, a restore, security turned off) does no harm, and a hub whose security comes back is logged into again
+- A rejected login (a wrong password, or the account changed on that hub) is retried every hour instead of every 5 minutes, so a fix on either hub is picked up. The bridge logs a warning when it starts and once a day while it lasts, the main page shows "login rejected since", and the app can send a notification (*Notify when a bridge's hub login is rejected*) when it starts, once a day, and when the login works again
 - Deleting a bridge leaves the filters that read only from it matching nothing; the delete page and the main page name them, and the filter's page keeps the deleted bridge as a choice until another source is picked. A new bridge never reuses a deleted bridge's device network ID
 - Waits 60 s before connecting when the hub has been up for less than 60 s, so it doesn't connect before the hub's websocket service is ready
 - Decodes HTML entities in log text and names, including the double encoding remote hubs often send
@@ -141,6 +142,12 @@ Set on the app's bridge page:
 | Bridge name | _(required)_ | Shown in output lines |
 | Hub IP address | _(blank)_ | Blank for the local hub. For another hub, its IP address, without `http://` or a port; the bridge connects on port 80 |
 
+Set on the app's main page, under Bridges:
+
+| Setting | Default | Description |
+|---|---|---|
+| Notify when a bridge's hub login is rejected | _(none)_ | Notification devices told when a bridge's hub turns its login down, once a day while it lasts, and when it works again. Separate from the filters' notifications and their hourly budget |
+
 Set on the bridge device's page:
 
 | Setting | Default | Description |
@@ -155,7 +162,7 @@ Set on the bridge device's page:
 | Enable debug logging | off | Connection details; turns itself off after 30 minutes |
 | Enable trace logging | off | One line per log line received (very verbose); turns itself off after 30 minutes |
 
-The bridge device has **Connect**, **Disconnect** and **Reconnect** commands. Its `connectionStatus` attribute is `initializing`, `connecting`, `connected`, `reconnecting`, `disconnected`, `login failed` or `error`. `login failed` means the hub rejected the username or password, or the hub has no hub security and the username should be cleared.
+The bridge device has **Connect**, **Disconnect** and **Reconnect** commands. Its `connectionStatus` attribute is `initializing`, `connecting`, `connected`, `reconnecting`, `disconnected`, `login failed` or `error`. `login failed` means the hub rejected the username or password (retried every hour), or did not answer the login (retried with the waits above).
 
 ### Filter
 

@@ -19,7 +19,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 
-@Field static final String CODE_VERSION = "1.1.0"
+@Field static final String CODE_VERSION = "1.1.2"
 @Field static final int STARTUP_DELAY_SECS = 60
 // Set by disconnect() so the socket-closed callback doesn't reconnect. Not atomicState: in a
 // driver, a state write-back at method exit overwrites atomicState keys written after the
@@ -48,6 +48,10 @@ import java.util.concurrent.atomic.AtomicInteger
 // nothing (seen for 36 h on a remote bridge), so a long silence triggers a reconnect.
 @Field static final ConcurrentHashMap<String, Long> LAST_MESSAGE = new ConcurrentHashMap<>()
 @Field static final int DEFAULT_SILENCE_MINS = 30
+// A rejected login won't heal on its own, but can be fixed on either hub: retried hourly, not every 5 min,
+// and reported (log warning, parent notification) when it starts, once a day while it lasts, and when it ends.
+@Field static final int REJECT_RETRY_SECS = 3600
+@Field static final long REJECT_REMIND_MS = 86400000L
 // Frames waiting for drain(), keyed by device id, and their count (ConcurrentLinkedQueue.size()
 // walks the list, so parse() keeps its own counter).
 @Field static final ConcurrentHashMap<String, ConcurrentLinkedQueue<String>> FRAMES = new ConcurrentHashMap<>()
@@ -221,7 +225,7 @@ void refreshPeers() {
         return
     }
     if (hubUsername) {
-        if (!startLogin(host, "peers")) logDebug "Remote hub's Log Monitor instances not read: no hub password stored"
+        checkSecurity(host, "peers")
         return
     }
     readPeerApps(host, "")
@@ -323,11 +327,12 @@ void connect() {
         String host = hubAddress ? "${hubAddress}" : "127.0.0.1:8080"
         // A hub with hub security may close an unauthenticated logsocket right after the
         // handshake, loopback included. Log in on every connect so an expired session heals on
-        // the next reconnect; loginCallback() opens the socket.
+        // the next reconnect; securityCallback() or loginCallback() opens the socket.
         if (hubUsername) {
-            if (!startLogin(host, "socket")) loginFailed()
+            checkSecurity(host, "socket")
             return
         }
+        loginAccepted(host)
         openSocket(host, "")
     } catch (Exception e) {
         connectFailed(e)
@@ -352,6 +357,48 @@ private void loginFailed() {
     state.wsConnected = false
     sendEvent(name: "connectionStatus", value: "login failed")
     if (autoReconnect) scheduleReconnect()
+}
+
+// The hub turned the login down: retried hourly, reported when it starts and daily (rejectReport).
+private void loginRefused(String host, int status) {
+    long t = now()
+    Long since = state.loginRejectedSince as Long
+    String report = rejectReport(since, state.loginRejectReportedAt as Long, t, REJECT_REMIND_MS)
+    if (since == null) {
+        since = t
+        state.loginRejectedSince = t
+    }
+    if (report != "quiet") {
+        state.loginRejectReportedAt = t
+        logWarn "Hub login to ${host} was rejected (HTTP ${status})${report == 'first' ? '' : ' since ' + new Date(since).format('yyyy-MM-dd HH:mm', location.timeZone)}; " +
+            "check the hub username and password here, or the account on that hub${autoReconnect ? '. Retrying every hour' : ''}"
+        loginNotice([kind: report, host: host, since: since])
+    }
+    state.wsConnected = false
+    sendEvent(name: "connectionStatus", value: "login failed")
+    if (autoReconnect) {
+        logInfo "Retrying the hub login in ${(REJECT_RETRY_SECS / 60) as int} min"
+        runIn(REJECT_RETRY_SECS, "connect", [misfire: "ignore"])
+    }
+}
+
+// The hub let this bridge in (a session, no hub security, or no login wanted): ends a rejection.
+private void loginAccepted(String host) {
+    Long since = state.loginRejectedSince as Long
+    if (since == null) return
+    state.remove("loginRejectedSince")
+    state.remove("loginRejectReportedAt")
+    logInfo "Hub login to ${host} works again"
+    loginNotice([kind: "recovered", host: host, since: since])
+}
+
+// An app older than this bridge has no bridgeLoginNotice(); the warning above still stands.
+private void loginNotice(Map n) {
+    try {
+        parent?.bridgeLoginNotice(device.deviceNetworkId, n)
+    } catch (Exception e) {
+        logDebug "Login notice not passed to the app: ${e.message}"
+    }
 }
 
 void disconnect() {
@@ -735,6 +782,30 @@ static String loginCookie(int status, String location, List<String> setCookies) 
     return c ? c.tokenize(";")[0] : ""
 }
 
+// Whether a hub has hub security, from its answer to GET /logout with no session and no redirect
+// followed: "on" for a redirect to /login, "off" for one elsewhere (/), "unknown" for anything else (an
+// error, a timeout). Works from another hub; the login answer can't tell: a wrong password on a secured
+// hub and any login on a hub without security both answer 200, with no cookie.
+static String hubSecurity(int status, String location) {
+    if (status < 300 || status >= 400 || !location) return "unknown"
+    return location.contains("/login") ? "on" : "off"
+}
+
+// A login with no session cookie that the hub did answer (a timeout or a failed call is not an answer):
+// the hub turned the username or password down.
+static boolean loginRejected(int status, boolean hasError, String cookie) {
+    if (cookie != null) return false
+    return !(status == 408 || (hasError && status != 200 && (status < 300 || status >= 400)))
+}
+
+// What a rejected login reports: "first" when none was rejected before (since null), "remind" once
+// remindMs has passed since the last report, else "quiet".
+static String rejectReport(Long since, Long reportedAt, long nowMs, long remindMs) {
+    if (since == null) return "first"
+    if (reportedAt == null || nowMs - reportedAt >= remindMs) return "remind"
+    return "quiet"
+}
+
 // A form body, URL-encoded.
 static String formBody(Map<String, String> fields) {
     return fields.collect { k, v -> URLEncoder.encode(k, "UTF-8") + "=" + URLEncoder.encode(v ?: "", "UTF-8") }.join("&")
@@ -786,6 +857,11 @@ void resetFrameCounts() {
     FRAME_COUNTS_SINCE.put(device.id as String, now())
 }
 
+// When the hub last started turning the login down, or null; for the parent's main page.
+Long loginRejectedSince() {
+    return state.loginRejectedSince as Long
+}
+
 // The gaps in the log stream, a copy, for the parent's main page.
 Map gapStats() {
     return new HashMap(gaps())
@@ -810,6 +886,46 @@ private void storePassword() {
         return
     }
     storeSecrets([hubPassword: "hubPassword"])
+}
+
+// With a username set, asks the hub first whether it has hub security, on every connect and peer read:
+// one without it is read with no login (a login there is refused, and retrying it never ends), and one
+// whose security comes back is logged into again. securityCallback() goes on with purpose.
+private void checkSecurity(String host, String purpose) {
+    String token = UUID.randomUUID().toString()
+    LOGIN_PENDING.put("${device.id}|${purpose}".toString(), token)
+    asynchttpGet("securityCallback", [uri: "http://${host}", path: "/logout", followRedirects: false,
+                                      textParser: true, timeout: 10], [purpose: purpose, token: token, host: host])
+}
+
+void securityCallback(resp, data) {
+    String purpose = data?.purpose as String
+    if (!LOGIN_PENDING.remove("${device.id}|${purpose}".toString(), data?.token as String)) return
+    String host = data.host as String
+    int status = resp.getStatus()
+    // A redirect not followed comes back as an error with its headers.
+    String location = headerValues(resp.getHeaders(), "Location").find()
+    String security = hubSecurity(status, location)
+    logNet "Hub security check: HTTP ${status}, redirect ${location}: ${security}"
+    if (security == "off") {
+        if (purpose == "peers") {
+            readPeerApps(host, "")
+            return
+        }
+        if (INTENTIONAL_DISCONNECT.get(device.id.toString()) || state.wsConnected) return
+        logInfo "${host} has no hub security; connecting without the stored hub username"
+        loginAccepted(host)
+        try {
+            openSocket(host, "")
+        } catch (Exception e) {
+            connectFailed(e)
+        }
+        return
+    }
+    // "on", or "unknown" (the check failed): log in as before.
+    if (startLogin(host, purpose)) return
+    if (purpose == "peers") logDebug "Remote hub's Log Monitor instances not read: no hub password stored"
+    else if (!INTENTIONAL_DISCONNECT.get(device.id.toString()) && !state.wsConnected) loginFailed()
 }
 
 // Starts an async login; loginCallback() goes on with purpose ("socket" or "peers"). False when no
@@ -844,22 +960,23 @@ void loginCallback(resp, data) {
     String location = headerValues(resp.getHeaders(), "Location").find()
     String cookie = loginCookie(status, location, cookies)
     logNet "Hub login: HTTP ${status}, redirect ${location}, session cookie ${cookie ? 'received' : 'not set'}"
-    if (cookie == null) {
-        if (status == 408 || (resp.hasError() && status != 200 && (status < 300 || status >= 400))) {
-            logWarn "Hub login to ${host} failed: ${resp.hasError() ? resp.getErrorMessage() : 'HTTP ' + status}"
-        } else {
-            logWarn "Hub login to ${host} was rejected (HTTP ${status}); check the hub username and password, or clear the username if that hub has no hub security"
-        }
-    }
+    boolean rejected = loginRejected(status, resp.hasError(), cookie)
+    if (cookie == null && !rejected) logWarn "Hub login to ${host} failed: ${resp.hasError() ? resp.getErrorMessage() : 'HTTP ' + status}"
     if (purpose == "peers") {
+        if (rejected) logWarn "Hub login to ${host} was rejected (HTTP ${status}); its Log Monitor instances were not read"
         readPeerApps(host, cookie)
         return
     }
     if (INTENTIONAL_DISCONNECT.get(device.id.toString()) || state.wsConnected) return
+    if (rejected) {
+        loginRefused(host, status)
+        return
+    }
     if (cookie == null) {
         loginFailed()
         return
     }
+    loginAccepted(host)
     try {
         openSocket(host, cookie)
     } catch (Exception e) {

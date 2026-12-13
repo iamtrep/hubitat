@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.regex.Matcher
 import java.util.regex.Pattern
 
-@Field static final String CODE_VERSION = "1.4.0"
+@Field static final String CODE_VERSION = "1.4.1"
 @Field static final int MAX_BRIDGES = 5
 @Field static final int MAX_FILTERS = 10
 @Field static final int MAX_DEDUPE_HISTORY = 100
@@ -146,13 +146,16 @@ Map mainPage(Map params = null) {
                     long received = dev?.getLogsReceivedCount() ?: 0
                     long dropped = dev?.getLogsDroppedCount() ?: 0
                     String droppedNote = dropped > 0 ? ", <b>bridge dropped ${dropped} lines</b>" : ""
-                    String gaps = bridgeGapNote(dev)
+                    String gaps = [bridgeLoginNote(dev), bridgeGapNote(dev)].findAll().join(", ")
                     href(name: "editBridge${i}", page: "bridgePage",
                         title: "<b>${br.label}</b>",
                         description: "${ip} — <b>${status}</b> (${received} logs${droppedNote})${gaps ? '\n' + gaps : ''}",
                         params: [bridgeIndex: i])
                 }
             }
+            input name: "bridgeNotifyDevices", type: "capability.notification", multiple: true, required: false,
+                title: "Notify when a bridge's hub login is rejected",
+                description: "Sent when it starts, once a day while it lasts, and when the login works again"
             if (bridges.size() < MAX_BRIDGES) {
                 href(name: "addBridge", page: "bridgePage",
                     title: "Add Bridge",
@@ -642,6 +645,9 @@ private List refreshNotifyDeviceIds() {
             }
         }
     }
+    (settings.bridgeNotifyDevices ?: []).each { dev ->
+        if (dev?.id != null) notifyIds << dev.id.toString()
+    }
     List result = notifyIds as List
     state.notifyDeviceIds = result
     return result
@@ -901,6 +907,13 @@ private void pushWanted() {
 
 // Called by a bridge (not a command) with the Log Monitor instances on the hub it reads and the devices
 // they notify through: [apps: ids, notifiers: ids], both empty for the local hub. See notifyLoopLine.
+// Called by a bridge when its hub login is rejected (first, then daily) and when it works again. The
+// notice goes out on the drain thread, as every output does.
+void bridgeLoginNotice(String bridgeDni, Map n) {
+    queueWork([kind: "bridgeNotice", dni: bridgeDni, notice: [kind: n?.kind, host: n?.host, since: n?.since]])
+    drain()
+}
+
 void setBridgePeers(String bridgeDni, Map peers) {
     Map v = [apps: ((peers?.apps ?: []) as List).collect { it.toString() }.sort(),
              notifiers: ((peers?.notifiers ?: []) as List).collect { it.toString() }.sort()]
@@ -1097,6 +1110,9 @@ private boolean queueWork(Map item) {
             break
         case "peers":
             c.put("peers|${item.dni}".toString(), [peers: item.peers])
+            break
+        case "bridgeNotice":
+            c.put("bridgeNotice|${item.dni}".toString(), item.notice)   // a newer notice replaces one not yet sent
             break
         case "prune":
             c.put("prune", new HashSet((item.keep ?: []) as Collection))
@@ -1391,6 +1407,16 @@ private String bridgeGapNote(ChildDeviceWrapper dev) {
     }
 }
 
+// A bridge from before loginRejectedSince() has none to show.
+private String bridgeLoginNote(ChildDeviceWrapper dev) {
+    if (dev == null) return ""
+    try {
+        return loginNote(dev.loginRejectedSince() as Long, now(), location.timeZone)
+    } catch (Exception e) {
+        return ""
+    }
+}
+
 private String matchedText(Map filter) {
     if (filter == null) return ""
     String f = "f:${filter.id}:".toString()
@@ -1502,6 +1528,11 @@ private void runControl(Map rt, List<Map> filters, Set<String> dirty) {
                 PEERS.remove(k)
             }
         }
+    }
+    keys.findAll { it.startsWith("bridgeNotice|") }.each { String key ->
+        Map n = c.remove(key) as Map
+        if (n == null) return
+        control("bridgeNotice") { sendBridgeNotice(key.substring(13), n) }
     }
     keys.findAll { it.startsWith("post|") }.each { String key ->
         Map r = c.remove(key) as Map
@@ -2019,6 +2050,26 @@ static String gapNote(Map g, long nowMs, TimeZone tz) {
     return parts ? "<b>${parts.join(', ')}</b>".toString() : ""
 }
 
+// A bridge whose hub turns its login down, from its loginRejectedSince().
+static String loginNote(Long since, long nowMs, TimeZone tz) {
+    return since == null ? "" : "<b>login rejected since ${clock(since, nowMs, tz)}</b>".toString()
+}
+
+// The notification for a bridge's rejected login: n is [kind: first|remind|recovered, host:, since:].
+static String bridgeLoginText(String label, Map n, long nowMs, TimeZone tz) {
+    String since = clock(n.since as long, nowMs, tz)
+    switch (n.kind) {
+        case "first":
+            return "Log Monitor: bridge ${label} can't log in to ${n.host}; that hub rejected the username or password, " +
+                "so its logs are not watched. Fix the password on the bridge device or the account on that hub; the bridge retries every hour."
+        case "remind":
+            return "Log Monitor: bridge ${label} still can't log in to ${n.host} (since ${since}); its logs are not watched."
+        case "recovered":
+            return "Log Monitor: bridge ${label} logs in to ${n.host} again; its logs were not watched from ${since} to ${clock(nowMs, nowMs, tz)}."
+    }
+    return null
+}
+
 // End of losses
 
 // ============================================================================
@@ -2195,6 +2246,20 @@ private boolean sendNotice(Map rt, Map filter, String text, boolean summary = fa
     }
     if (summary) count("f:${filter.id}:summaries".toString())
     return true
+}
+
+// Outside the filters' budget: a bridge sends at most one a day while its login is rejected.
+private void sendBridgeNotice(String dni, Map n) {
+    String text = bridgeLoginText(bridgeLabelForDni(dni), n, now(), location.timeZone)
+    List devices = settings.bridgeNotifyDevices ?: []
+    if (text == null || !devices) return
+    devices.each { dev ->
+        try {
+            dev.deviceNotification(text)
+        } catch (Exception e) {
+            logWarn "A bridge login notification to ${dev} failed: ${maskSecrets(e.message)}"
+        }
+    }
 }
 
 // Once a minute on the drain thread: ends idle incidents with a last notice, and sends the
