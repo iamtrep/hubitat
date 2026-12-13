@@ -28,6 +28,7 @@ Every fact carries an evidence mark ([EVIDENCE.md](EVIDENCE.md)).
 - [ThirdReality vibration sensor](#thirdreality-vibration-sensor)
 - [Linptech / Moes ES1 (Tuya TS0225 presence sensor)](#linptech--moes-es1-tuya-ts0225-presence-sensor)
 - [Universal Electronics / Visonic URC4460BC0 (Xfinity contact sensor)](#universal-electronics--visonic-urc4460bc0-xfinity-contact-sensor)
+- [Ring Alarm contact sensors (Z-Wave)](#ring-alarm-contact-sensors-z-wave)
 - [Matter](#matter)
 - [Android TV / Google TV (Remote protocol v2)](#android-tv--google-tv-remote-protocol-v2)
 - [Samsung Tizen TVs](#samsung-tizen-tvs)
@@ -572,6 +573,25 @@ Zigbee IAS contact sensor, model `URC4460BC0-X-R`, firmware `10EF-0001-20160921`
 - **Not every sensor checks in.** Of 7 sensors on two other hubs, 6 sent a check-in within an hour of a driver update; the seventh sent hourly temperature reports and no check-in, so a driver that configures only at check-ins never reaches it. One of the 6 took the configuration at its check-in and still read a long poll of 8 *(probed 2.5.3.133, C-7, 7 sensors)*.
 - **Reads sent right after a report are answered at a 5 min long poll.** With the long poll set to 1200 quarter-seconds, a driver sent four attribute reads as soon as a zone status change notification reached `parse()`; the temperature, battery voltage and zone status answers arrived 0.6 to 1.1 s later (the fourth, the long poll, logs nothing), so the sensor polls its parent right after it transmits *(probed 2.5.3.133, C-7, one sensor, one trial)*. A burst the size of a full configuration was not tried this way.
 - Zigbee2MQTT sends this model a long poll interval of 24 quarter-seconds (6 s) and a check-in interval of 13200, noting it ships at 8 and that ZHA also sets 24 *(community: [zigbee-herdsman-converters universal_electronics_inc.ts](https://github.com/Koenkk/zigbee-herdsman-converters/blob/master/src/devices/universal_electronics_inc.ts))*.
+
+## Ring Alarm contact sensors (Z-Wave)
+
+**The outdoor and indoor sensors are different products on the same built-in driver.** Hubitat picked "Ring Alarm Contact Sensor G2" for both *(probed 2.5.3.151, C-7, Z-Wave JS, three sensors)*:
+
+| Sensor | Manufacturer / product type / product id | Firmware | SDK |
+|---|---|---|---|
+| Outdoor Contact Sensor | `0x0346` / `0x0C01` / `0x0301` | 1.24 | 7.15.4 |
+| Contact Sensor (2nd Gen) | `0x0346` / `0x0201` / `0x0301` | 1.15 | 7.12.4, hardware 4 |
+
+*(probed 2.5.3.151, C-7, zwave-js Manufacturer Specific and Version values)*. zwave-js has a device file for the outdoor sensor under product type `0x0C01` *(community: [zwave-js `outdoor_contact_sensor.json`](https://github.com/zwave-js/zwave-js/blob/master/packages/config/config/devices/0x0346/outdoor_contact_sensor.json))*.
+
+- Both sleep, with a 43,200 s (12 h) wake-up interval, and pair S2 Authenticated *(probed 2.5.3.151, C-7, three sensors)*.
+- **Under Z-Wave JS, both report open and closed through the G2 driver** once interviewed: open is a Home Security Notification Report with state Intrusion, closed is state idle with event parameter `0x02`, each S2-encapsulated inside a Supervision Get *(probed 2.5.3.151, C-7, zwave-js 15.32.4, two outdoor and one indoor sensor)*.
+  - The first frame after a sleep was sometimes rejected (`Security2CC_NoSPAN`) and resent with a SPAN extension a moment later; the event still arrived once.
+  - One report sometimes reached the driver more than once: one closed report logged "contact became" three times within 17 ms (closed, open, closed) and stored one event; another stored two identical closed events *(probed 2.5.3.151, C-7, indoor sensor)*.
+- **Pulling and refitting a battery made each outdoor sensor send a Wake Up Notification**, which let zwave-js finish an interview stuck after the switch to Z-Wave JS. On one sensor a Power Management "power applied" report preceded it *(probed 2.5.3.151, C-7, two outdoor sensors)*.
+  - Opening and closing the door sent reports but no Wake Up Notification, on both outdoor sensors, and neither did one press of the setup button on one sensor.
+- The zwave-js device file's only wake-related setting is parameter 5, "One-Time Wakeup Delay" (5–65,535 s, default 1,500), and its metadata gives no manual wake-up procedure *(community: [zwave-js `outdoor_contact_sensor.json`](https://github.com/zwave-js/zwave-js/blob/master/packages/config/config/devices/0x0346/outdoor_contact_sensor.json))*.
 
 ## Matter
 
