@@ -14,7 +14,7 @@ import groovy.transform.CompileStatic
 import groovy.transform.Field
 import java.nio.file.AccessDeniedException
 
-@Field static final String CODE_VERSION = "0.1.0"
+@Field static final String CODE_VERSION = "0.2.1"
 
 definition(
     name: "Fridge Monitor",
@@ -42,7 +42,7 @@ definition(
     defrostLong: [title: 'Defrost too long', on: true],
     noDefrost  : [title: 'No defrost', on: false],
     plugSilent : [title: 'Plug silent', on: true]]
-@Field static final String CSV_HEADER = "date,good,failed,quick,quick_failed,relay_trips,defrosts,duty_pct,run_median_min,run_p90_min,run_p99_min,recovery_max_min,defrost_max_min\n"
+@Field static final String CSV_HEADER = "date,good,failed,quick,quick_failed,relay_trips,defrosts,duty_pct,run_median_min,run_p90_min,run_p99_min,recovery_max_min,defrost_max_min,door_opens,door_open_min,door_light_only\n"
 @Field static final long DAY_MS = 86400000L
 
 preferences {
@@ -74,6 +74,8 @@ Map mainPage() {
             input "defrostLo", "decimal", title: "Defrost heater: from", defaultValue: 450, required: true, width: 4
             input "lightLo", "decimal", title: "Light (compressor off): from", defaultValue: 25, required: true, width: 4
             input "lightHi", "decimal", title: "Light: up to", defaultValue: 90, required: true, width: 4
+            input "stepLo", "decimal", title: "The light during a run: a rise from", defaultValue: 30, required: true, width: 4
+            input "stepHi", "decimal", title: "The light during a run: up to", defaultValue: 50, required: true, width: 4
             input "tripOn", "bool", title: "Idle after an overload trip reads its own level", defaultValue: true, submitOnChange: true, width: 4
             if (tripOn != false) {
                 input "tripLo", "decimal", title: "Trip level: from", defaultValue: 5, required: true, width: 4
@@ -107,7 +109,9 @@ String statusHtml() {
     List active = (st.alerts as Map).keySet().findAll { alertOn(it as String) }.toList()
     if (active) h << " · <b>alert: ${esc(active.collect { ALERTS[it]?.title ?: it }.join(', '))}</b>"
     h << "</p>"
-    if (day) h << "<p>Today: ${day.good} good starts, ${day.failed} failed, ${day.quick} quick restarts, ${day.defrosts} defrosts</p>"
+    if (day) h << "<p>Today: ${day.good} good starts, ${day.failed} failed, ${day.quick} quick restarts, ${day.defrosts} defrosts, ${day.doorOpens ?: 0} door openings (${day.doorLight ?: 0} by the light alone)</p>"
+    BigDecimal lvl = runLevel(st)
+    h << "<p>Run level (95th percentile, 75 s into a run): ${lvl == null ? "learning, ${((st.runLevels ?: []) as List).size()} of 10 runs" : "${lvl} W"}</p>"
     Map w = core28()
     if (w.attempts) h << "<p>Last ${w.days} days: failed share ${w.failedShare} % (95 %: ${w.failedCi?.join('–')} %), quick restarts ${w.quickShare} % of ${w.attempts} attempts, ${w.relayTrips} relay trips</p>"
     return h.toString()
@@ -120,6 +124,7 @@ List<String> validate() {
     List<BigDecimal> edges = [c.tripLo, c.tripHi, c.lightLo, c.lightHi, c.runLo, c.defrostLo, c.surgeFloor].findAll { it != null } as List<BigDecimal>
     if (edges.any { it == null }) errs << 'Every level needs a value'
     else for (int i = 1; i < edges.size(); i++) if (edges[i] <= edges[i - 1]) { errs << 'The levels must rise: trip, light, running, defrost, surge'; break }
+    if (c.stepLo == null || c.stepHi == null || c.stepLo <= 10G || c.stepHi <= c.stepLo) errs << 'The light during a run: the rise must be over 10 W, and the upper limit above it'
     return errs
 }
 
@@ -143,14 +148,21 @@ void initialize() {
     (state.fridge as Map).doors = doors
     if (state.day == null) state.day = newDay(now())
     if (state.ring == null) state.ring = []
+    Map fold = foldEarlyRow(state.ring as List, state.day as Map, location.timeZone)
+    if (fold.folded) {
+        state.ring = fold.ring
+        state.day = fold.day
+        logWarn "a day closed twice in one night: its last row is back in the open day"
+    }
     if (fresh) seedFromPlug()
     subscribe(plug, "power", "powerHandler", [filterEvents: false])
     if (plug.hasCapability("Switch")) subscribe(plug, "switch", "switchHandler")
     if (contacts) subscribe(contacts, "contact", "contactHandler")
     subscribe(location, "systemStart", "systemStartHandler")
-    Random r = new Random()
-    schedule("${r.nextInt(60)} ${5 + r.nextInt(50)} 0 ? * *", "rollDay")
-    schedule("${r.nextInt(60)} */5 * ? * *", "wakeHandler")   // watchdog: a lost runInMillis is re-run
+    // Fixed per instance, so saving the app keeps the time; spread between 00:05 and 00:54.
+    long n = app.id as long
+    schedule("${n % 60} ${5 + (n * 7) % 50} 0 ? * *", "rollDay")
+    schedule("${(n * 13) % 60} */5 * ? * *", "wakeHandler")   // watchdog: a lost runInMillis is re-run
     run([type: 'tick'], "settings saved")
 }
 
@@ -203,7 +215,9 @@ Map currentCfg() {
             stallMs: mins(settings.stallMinutes, 20), burstCount: (settings.burstCount ?: 3) as int,
             notCoolingMs: mins(settings.notCoolingMinutes, 180), defrostLongMs: mins(settings.defrostLongMinutes, 15),
             noDefrostMs: alertOn('noDefrost') ? mins(settings.noDefrostHours, 36) * 60L : null,
-            hasContacts: contacts as boolean, quickMs: 120000L]
+            hasContacts: contacts as boolean, quickMs: 120000L,
+            stepLo: dec(settings.stepLo, 30), stepHi: dec(settings.stepHi, 50), rampMs: 30000L, startCheckMs: 75000L,
+            lightMarginW: 15G, pendMs: 120000L]
 }
 
 BigDecimal dec(Object v, Number d) { numOrNull(v) ?: new BigDecimal(d.toString()) }
@@ -238,6 +252,10 @@ void contactHandler(evt) {
 void wakeHandler() {
     checkVersion()
     run([type: 'tick'], "timer")
+    // A close missed (the hub was off, or saving the app moved it past the night's time) runs
+    // once the night's window has passed.
+    long t = now()
+    if (dayDue(state.day as Map, t, location.timeZone) && t - localMidnight(t, location.timeZone) >= 60L * 60000L) rollDay()
 }
 
 // ── Evaluation ────────────────────────────────────────────────────────
@@ -278,6 +296,9 @@ void apply(List<Map> fx, String why) {
                 break
             case 'relay':
                 logInfo "plug switch ${e.value}"
+                break
+            case 'opening':
+                logDebug "door opening ${new Date(e.start as long).format('HH:mm:ss', location.timeZone)}, ${(((e.end as long) - (e.start as long)) / 1000).intValue()} s${e.light ? ', by the light' : ''}"
                 break
             case 'refresh':
                 logInfo "the light has shown for the door-ajar limit with every door closed: asking ${plug.displayName} for a reading"
@@ -338,13 +359,16 @@ Map windowAttrs() {
 
 void rollDay() {
     checkVersion()
-    Map row = dayRow(state.day as Map, now())
+    long t = now()
+    if (!dayDue(state.day as Map, t, location.timeZone)) return   // already closed tonight
+    Map row = dayRow(state.day as Map, t)
     List ring = ((state.ring ?: []) as List) + [row]
     state.ring = ring.size() > 35 ? ring[-35..-1] : ring
-    state.day = newDay(now())
-    String date = new Date(row.start as long).format("yyyy-MM-dd", location.timeZone)
+    state.day = newDay(t)
+    String date = dayLabel(t, location.timeZone)
     String line = [date, row.good, row.failed, row.quick, row.quickFailed, row.relayTrips, row.defrosts, row.duty,
-                   row.runMedian, row.runP90, row.runP99, row.recoveryMax, row.defrostMin].collect { it == null ? '' : it }.join(',') + "\n"
+                   row.runMedian, row.runP90, row.runP99, row.recoveryMax, row.defrostMin, row.doorOpens, row.doorOpenMin,
+                   row.doorLight].collect { it == null ? '' : it }.join(',') + "\n"
     appendCsvRow("fridge-${app.id}.csv", CSV_HEADER, line)
     logInfo "day closed: ${row.good} good starts, ${row.failed} failed, duty ${row.duty} %"
     stateDevice().updateStatus(windowAttrs())
@@ -460,7 +484,10 @@ Map newFridge(List doorIds = []) {
             trippedAt: null, lastStop: null, attemptAt: null, recoveryNext: false,
             fs: null, sw: 'on', doors: doors, contactOpenAt: null, contactOpenOk: null,
             lightOn: false, door: 'closed', refreshAt: null, ajar: false, ajarNext: null,
-            ajarWhy: null, alerts: [:], lightOk: true, contactOk: true]
+            ajarWhy: null, alerts: [:], lightOk: true, contactOk: true,
+            lastV: null, lightAt: null, lightStep: false, lightHeld: false, lightLevel: null, lightBase: null, lightCheckAt: null, lightCheckFrom: null,
+            lightOffAt: null, runLevels: [], levelSpan: null, runSpanEnd: null, openAt: null, openContact: false,
+            openStep: false, openRamp: false, pend: []]
 }
 
 // One input into the fridge model. input.type is 'power' [v, t], 'contact' [door, value, t],
@@ -474,6 +501,7 @@ Map newFridge(List doorIds = []) {
 //   relay    [value, t]
 //   alert    [name, on, t, repeat, text]       raised, repeated or cleared
 //   refresh  [t]                              ask the plug for a reading
+//   opening  [start, end, light]              a door opening ended; light: seen by the light alone
 Map stepFridge(Map st, Map input, Map cfg, long now) {
     List<Map> fx = []
     String type = input.type
@@ -481,29 +509,44 @@ Map stepFridge(Map st, Map input, Map cfg, long now) {
     else if (type == 'contact') onContact(st, input.door.toString(), input.value as String, input.t as long, cfg, fx)
     else if (type == 'switch') onSwitch(st, input.value as String, input.t as long, input.commanded == true, fx)
     evalTime(st, cfg, now, fx)
-    publish(st, cfg, fx)
+    publish(st, cfg, now, fx)
     return [st: st, fx: fx, wakeAt: nextWake(st, cfg, now)]
 }
 
 void onPower(Map st, BigDecimal v, long t, Map cfg, List<Map> fx) {
     if (v == null) return
+    BigDecimal prev = numOrNull(st.lastV)
+    st.lastV = v
     st.reportAt = t
     if (st.firstReportAt == null) st.firstReportAt = t
     clearAlert(st, 'plugSilent', t, fx)
     String band = bandOf(v, cfg)
-    // A refresh the app asked for is answered by the first report after it.
-    if (st.refreshAt != null && t >= (st.refreshAt as long)) {
-        st.refreshAt = null
-        if (band == 'light') {
-            raiseAjar(st, cfg, t, 'light', fx)
-            if (cfg.hasContacts && !anyContactOpen(st) && st.contactOk) { st.contactOk = false }
-        }
-    }
     Map sp = st.span as Map
     if (sp == null || sp.band != band) {
         if (sp != null) closeSpan(st, sp, t, cfg, fx)
         st.span = [band: band, t: t]
         if ((band == 'run' || band == 'surge') && st.attemptAt == null) st.attemptAt = t
+        // A light that came on from idle less than the settle time before a start was the start's
+        // own ramp reading: it ends at the start and its opening is not counted.
+        if (st.lightOn && (band == 'run' || band == 'surge') && st.lightLevel == null && st.lightCheckFrom == null
+                && !st.lightStep && st.lightAt != null && t - (st.lightAt as long) < (cfg.settleMs as long)) {
+            st.openRamp = true
+            lightOff(st, t, fx)
+        }
+        if (st.lightOn && (band == 'run' || band == 'surge') && st.lightLevel == null && st.lightCheckFrom == null) st.lightCheckFrom = t
+        if (st.lightOn && band == 'run' && st.lightLevel == null) st.lightCheckAt = t + (cfg.startCheckMs as long)
+        if (band == 'light') { st.lightCheckAt = null; st.lightCheckFrom = null; st.lightLevel = null; st.lightBase = null }
+    }
+    followLight(st, v, prev, band, t, cfg, fx)
+    // A refresh the app asked for is answered by the first report after it: the light read again
+    // (alone, or as the run level it set) raises door ajar. A start ramp can't show the light;
+    // the start check decides then.
+    if (st.refreshAt != null && t >= (st.refreshAt as long)) {
+        st.refreshAt = null
+        if (st.lightOn && (band == 'light' || (band == 'run' && st.lightLevel != null))) {
+            raiseAjar(st, cfg, t, 'light', fx)
+            if (cfg.hasContacts && !anyContactOpen(st) && st.contactOk) { st.contactOk = false }
+        }
     }
     if (band == 'surge') {
         if (st.att == null) st.att = [start: t, lastSurge: t, relayOff: false]
@@ -535,11 +578,78 @@ void closeSpan(Map st, Map sp, long t, Map cfg, List<Map> fx) {
         st.lastDefrostEnd = t
         clearAlert(st, 'defrostLong', t, fx)
     }
-    if (band == 'light' && st.lightOn) {
-        st.lightOn = false
-        if (st.ajar && !anyContactOpen(st)) clearAjar(st, t, fx)
+    if (band == 'run') {
+        st.runSpanEnd = t
+        // A light seen only as a step that ended shortly before the run did: the compressor's own
+        // reading before it stops, not a door. It is not counted.
+        st.pend = ((st.pend ?: []) as List<Map>).findAll { t - (it.end as long) >= (cfg.pendMs as long) }
     }
-    if (band == 'light') st.refreshAt = null
+}
+
+// The light, from a reading. It goes off below the light band, and in a run on a drop from the
+// level it set. During a settled run (past its start ramp), a rise of a light's size is the light
+// coming on over the compressor. Through a start ramp and a defrost the light stays as it was:
+// those readings can't show it, and the start check decides.
+void followLight(Map st, BigDecimal v, BigDecimal prev, String band, long t, Map cfg, List<Map> fx) {
+    boolean below = band == 'idle' || band == 'trip' || band == 'gap1'
+    if (st.lightHeld) {
+        BigDecimal off = (cfg.stepLo as BigDecimal) - 10G
+        if (band != 'run' || (st.lightLevel as BigDecimal) - v >= off || v - (st.lightBase as BigDecimal) < off) {
+            st.lightHeld = false; st.lightLevel = null; st.lightBase = null; st.lightAt = null
+        } else st.lightLevel = v
+        return
+    }
+    if (st.lightOn) {
+        if (below) { lightOff(st, t, fx); return }
+        if (band == 'run' && st.lightLevel != null) {
+            // Off on a single drop of the light's size, or once the reading is back near the level
+            // under the light (some rises fade out in steps of the plug's reporting delta).
+            BigDecimal off = (cfg.stepLo as BigDecimal) - 10G
+            if ((st.lightLevel as BigDecimal) - v >= off || (st.lightBase != null && v - (st.lightBase as BigDecimal) < off)) { lightOff(st, t, fx); return }
+            st.lightLevel = v
+        }
+        return
+    }
+    // A light reading straight from idle is the light at once: a compressor stopping passes
+    // through the light band from above, and needs the settle time (evalTime).
+    String pb = prev == null ? null : bandOf(prev, cfg)
+    if (band == 'light' && (pb == 'idle' || pb == 'trip' || pb == 'gap1') && !anyContactOpen(st)
+            && (st.contactClosedAt == null || t > (st.contactClosedAt as long))) {
+        st.lightOn = true
+        st.lightAt = t
+        st.lightStep = false
+        return
+    }
+    Map sp = st.span as Map
+    if (band != 'run' || pb != 'run' || t - (sp.t as long) < (cfg.rampMs as long)) return
+    BigDecimal d = v - prev
+    if (d >= (cfg.stepLo as BigDecimal) && d <= (cfg.stepHi as BigDecimal)) {
+        st.lightOn = true
+        st.lightAt = t
+        st.lightStep = true
+        st.lightLevel = v
+        st.lightBase = prev
+    }
+}
+
+void lightOff(Map st, long t, List<Map> fx) {
+    st.lightOn = false
+    st.lightAt = null
+    st.lightStep = false
+    st.lightLevel = null
+    st.lightBase = null
+    st.lightCheckAt = null
+    st.lightCheckFrom = null
+    st.lightOffAt = t
+    st.refreshAt = null
+    if (st.ajar && !anyContactOpen(st)) clearAjar(st, t, fx)
+}
+
+// The run level the light shows against: the 95th percentile of the readings standing 75 s into
+// recent runs with no light, once 10 runs are known.
+BigDecimal runLevel(Map st) {
+    List l = (st.runLevels ?: []) as List
+    return l.size() >= 10 ? percentile(l, 0.95) : null
 }
 
 boolean undecided(Map st) {
@@ -570,6 +680,14 @@ void onContact(Map st, String door, String value, long t, Map cfg, List<Map> fx)
     boolean open = anyContactOpen(st)
     if (open && !wasOpen) { st.contactOpenAt = t; st.contactOpenOk = null }
     if (!open && wasOpen) {
+        // A light that came on with the door (the plug can report it a moment before the contact)
+        // is that door's: from the close it counts only once it has held the settle time, in the
+        // light band (evalTime) or in a run with no drop (lightHeld).
+        if (st.lightOn && st.lightAt != null && (st.lightAt as long) >= (st.contactOpenAt as long) - 3000L) {
+            st.lightOn = false
+            if (st.lightLevel != null) st.lightHeld = true
+            else { st.lightAt = null; st.lightStep = false }
+        }
         st.contactOpenAt = null
         st.contactClosedAt = t
         st.contactOpenOk = null
@@ -577,11 +695,12 @@ void onContact(Map st, String door, String value, long t, Map cfg, List<Map> fx)
     }
 }
 
-// Where the light's evidence starts: its first reading, or the last contact closing after it. A
-// light reading taken while a door contact was open is that door's light; once the contacts
-// close, it stands only until the plug's next report, so it counts from the close.
+// Where the light's evidence starts: when it came on (before that, its first reading), or the
+// last contact closing after it. A light reading taken while a door contact was open is that
+// door's light; once the contacts close, it stands only until the plug's next report, so it
+// counts from the close.
 long lightFrom(Map st) {
-    long s = ((st.span as Map).t as long)
+    long s = st.lightOn && st.lightAt != null ? (st.lightAt as long) : ((st.span as Map).t as long)
     return st.contactClosedAt != null && (st.contactClosedAt as long) > s ? (st.contactClosedAt as long) : s
 }
 
@@ -630,12 +749,52 @@ void evalTime(Map st, Map cfg, long now, List<Map> fx) {
         fx << [e: 'defrost', start: sp.t]
         clearAlert(st, 'noDefrost', now, fx)
     }
-    if (sp != null && sp.band == 'light' && !st.lightOn && !anyContactOpen(st) && now - lightFrom(st) >= (cfg.settleMs as long)) st.lightOn = true
+    if (sp != null && sp.band == 'light' && !st.lightOn && !anyContactOpen(st) && now - lightFrom(st) >= (cfg.settleMs as long)) {
+        st.lightAt = lightFrom(st)
+        st.lightOn = true
+        st.lightStep = false
+    }
+    if (st.lightHeld && !anyContactOpen(st) && now - (st.contactClosedAt as long) >= (cfg.settleMs as long)) {
+        st.lightHeld = false
+        st.lightOn = true
+        st.lightAt = st.contactClosedAt
+        st.lightStep = true
+    }
+    long ajarMs = cfg.ajarMs as long
+
+    // The level a run settles at, learned from runs with no light.
+    if (sp != null && sp.band == 'run' && st.runGood && st.levelSpan != sp.t && now - (sp.t as long) >= (cfg.startCheckMs as long)) {
+        st.levelSpan = sp.t
+        if (!st.lightOn && st.lastV != null) {
+            List l = ((st.runLevels ?: []) as List) + [st.lastV]
+            st.runLevels = l.size() > 30 ? l[-30..-1] : l
+        }
+    }
+    // A run that began with the light on: past its ramp, a level well above the fridge's own run
+    // level is the light still on; otherwise the door closed when the compressor started.
+    if (st.lightCheckAt != null && now >= (st.lightCheckAt as long)) {
+        st.lightCheckAt = null
+        BigDecimal lvl = runLevel(st)
+        BigDecimal v = numOrNull(st.lastV)
+        if (sp != null && sp.band == 'run' && lvl != null && v != null && v >= lvl + (cfg.lightMarginW as BigDecimal)) {
+            st.lightLevel = v
+            st.lightBase = lvl
+            st.lightCheckFrom = null
+            if (!st.ajar && !anyContactOpen(st) && now - lightFrom(st) >= ajarMs) raiseAjar(st, cfg, now, 'light', fx)
+        } else if (sp != null && sp.band == 'run') {
+            lightOff(st, (st.lightCheckFrom ?: sp.t) as long, fx)
+        }
+    }
+    List<Map> pend = (st.pend ?: []) as List<Map>
+    if (pend) {
+        List<Map> due = pend.findAll { now - (it.end as long) >= (cfg.pendMs as long) }
+        fx.addAll(due)
+        st.pend = pend - due
+    }
 
     // Door ajar: a contact open, or the light, for the limit. On the light alone, a refresh first.
-    long ajarMs = cfg.ajarMs as long
     if (anyContactOpen(st) && !st.ajar && now - (st.contactOpenAt as long) >= ajarMs) raiseAjar(st, cfg, now, 'contact', fx)
-    if (st.lightOn && !st.ajar && !anyContactOpen(st) && st.refreshAt == null && now - lightFrom(st) >= ajarMs && st.lightRefreshed != lightFrom(st)) {
+    if (st.lightOn && st.lightCheckFrom == null && !st.ajar && !anyContactOpen(st) && st.refreshAt == null && now - lightFrom(st) >= ajarMs && st.lightRefreshed != lightFrom(st)) {
         st.refreshAt = now
         st.lightRefreshed = lightFrom(st)
         fx << [e: 'refresh', t: now]
@@ -649,10 +808,12 @@ void evalTime(Map st, Map cfg, long now, List<Map> fx) {
         fx << [e: 'alert', name: 'doorAjar', on: true, t: now, repeat: true, text: ajarText(st)]
     }
 
-    // The bulb check: a contact open 10 s while the compressor is off and no light shows.
+    // The bulb check: a contact open 10 s while the compressor is off and no light shows. A run
+    // shows the bulb working when its step is seen, and can't show it failed: a short opening
+    // can fall between the plug's reports.
     if (cfg.hasContacts && anyContactOpen(st) && st.contactOpenOk == null && now - (st.contactOpenAt as long) >= (cfg.lightCheckMs as long)) {
         if (sp != null && (sp.band == 'idle' || sp.band == 'trip')) { st.contactOpenOk = false; st.lightOk = false }
-        else if (sp != null && sp.band == 'light') { st.contactOpenOk = true; st.lightOk = true }
+        else if (sp != null && (sp.band == 'light' || (sp.band == 'run' && st.lightOn && st.lightLevel != null))) { st.contactOpenOk = true; st.lightOk = true }
     }
 
     if (st.runGood && now - (st.runStart as long) >= (cfg.longRunMs as long)) {
@@ -711,7 +872,7 @@ void clearAlert(Map st, String name, long t, List<Map> fx) {
 }
 
 // The fridge state and door, from the episode state; an attr effect for each change.
-void publish(Map st, Map cfg, List<Map> fx) {
+void publish(Map st, Map cfg, long now, List<Map> fx) {
     Map sp = st.span as Map
     String fs
     if (st.sw == 'off') fs = 'off'
@@ -724,12 +885,43 @@ void publish(Map st, Map cfg, List<Map> fx) {
     else fs = 'idle'
     if (fs != null && fs != st.fs) { st.fs = fs; fx << [e: 'attr', name: 'fridgeState', value: fs] }
     String door = (anyContactOpen(st) || st.lightOn) ? 'open' : 'closed'
-    if (door != st.door) { st.door = door; fx << [e: 'attr', name: 'door', value: door] }
+    if (door != st.door) {
+        st.door = door
+        fx << [e: 'attr', name: 'door', value: door]
+        if (door == 'open') {
+            st.openAt = anyContactOpen(st) ? st.contactOpenAt : (st.lightAt ?: now)
+            st.openContact = anyContactOpen(st)
+            st.openStep = !anyContactOpen(st) && st.lightStep == true
+        } else if (st.openAt != null) {
+            closeOpening(st, cfg, fx)
+        }
+    } else if (door == 'open' && anyContactOpen(st)) {
+        st.openContact = true
+        st.openStep = false
+    }
     if (!cfg.hasContacts) return
     String lo = st.lightOk ? 'true' : 'false'
     if (lo != st.lightOkPub) { st.lightOkPub = lo; fx << [e: 'attr', name: 'lightOk', value: lo] }
     String co = st.contactOk ? 'true' : 'false'
     if (co != st.contactOkPub) { st.contactOkPub = co; fx << [e: 'attr', name: 'contactOk', value: co] }
+}
+
+// An opening ends when the last of its contacts closed or its light went off. One seen only as a
+// step in a run is counted once the run has gone on pendMs past it, and not when the light ended
+// with the run: the compressor's reading before it stops can rise by a light's size.
+void closeOpening(Map st, Map cfg, List<Map> fx) {
+    long end = Math.max((st.contactClosedAt ?: 0L) as long, (st.lightOffAt ?: 0L) as long)
+    long start = st.openAt as long
+    if (end < start) end = start
+    Map o = [e: 'opening', start: start, end: end, light: st.openContact != true]
+    boolean step = st.openStep == true
+    boolean ramp = st.openRamp == true && st.openContact != true
+    st.openAt = null; st.openContact = false; st.openStep = false; st.openRamp = false
+    if (ramp) return
+    if (!step) { fx << o; return }
+    Map sp = st.span as Map
+    if (sp != null && sp.band == 'run') st.pend = ((st.pend ?: []) as List<Map>) + [o]
+    else if (st.runSpanEnd == null || end - (st.runSpanEnd as long) >= (cfg.settleMs as long)) fx << o
 }
 
 // Since when the compressor has not run: the last run's end, or the first reading seen. 0 if unknown.
@@ -743,6 +935,8 @@ long idleSince(Map st) {
 Map resetAfterGap(Map st) {
     st.span = null; st.att = null; st.attemptAt = null; st.runGood = false; st.runStart = null
     st.defrostOn = false; st.lightOn = false; st.refreshAt = null
+    st.lightAt = null; st.lightStep = false; st.lightLevel = null; st.lightBase = null; st.lightCheckAt = null; st.lightCheckFrom = null
+    st.lastV = null; st.pend = []; st.lightHeld = false
     return st
 }
 
@@ -755,8 +949,12 @@ Long nextWake(Map st, Map cfg, long now) {
         if (sp.band == 'run' && !st.runGood) w << s + (cfg.settleMs as long)
         if (sp.band == 'defrost' && !st.defrostOn) w << s + (cfg.defrostSettleMs as long)
         if (sp.band == 'light' && !st.lightOn && !anyContactOpen(st)) w << lightFrom(st) + (cfg.settleMs as long)
-        if (sp.band == 'light' && st.lightOn && !st.ajar && st.refreshAt == null && st.lightRefreshed != lightFrom(st)) w << lightFrom(st) + (cfg.ajarMs as long)
+        if (sp.band == 'run' && st.runGood && st.levelSpan != sp.t) w << s + (cfg.startCheckMs as long)
     }
+    if (st.lightOn && st.lightCheckFrom == null && !st.ajar && !anyContactOpen(st) && st.refreshAt == null && st.lightRefreshed != lightFrom(st)) w << lightFrom(st) + (cfg.ajarMs as long)
+    if (st.lightCheckAt != null) w << (st.lightCheckAt as long)
+    if (st.lightHeld && !anyContactOpen(st)) w << (st.contactClosedAt as long) + (cfg.settleMs as long)
+    ((st.pend ?: []) as List<Map>).each { w << (it.end as long) + (cfg.pendMs as long) }
     if (st.att != null && !undecided(st)) w << ((st.att as Map).lastSurge as long) + (cfg.tripWindowMs as long) + 1L
     if (anyContactOpen(st) && !st.ajar) w << (st.contactOpenAt as long) + (cfg.ajarMs as long)
     if (cfg.hasContacts && anyContactOpen(st) && st.contactOpenOk == null) w << (st.contactOpenAt as long) + (cfg.lightCheckMs as long)
@@ -777,7 +975,7 @@ Long nextWake(Map st, Map cfg, long now) {
 // a quick restart.
 Map newDay(long start) {
     return [start: start, good: 0, failed: 0, quick: 0, quickFailed: 0, relayTrips: 0, defrosts: 0,
-            runMs: 0L, runs: [], recoveryRuns: [], defrostMins: []]
+            runMs: 0L, runs: [], recoveryRuns: [], defrostMins: [], doorOpens: 0, doorOpenMs: 0L, doorLight: 0]
 }
 
 void tally(Map day, List<Map> fx, long quickMs) {
@@ -798,6 +996,10 @@ void tally(Map day, List<Map> fx, long quickMs) {
             (day.defrostMins as List) << (((e.end as long) - (e.start as long)) / 60000.0G).setScale(1, BigDecimal.ROUND_HALF_UP)
         } else if (e.e == 'relay' && e.value == 'off') {
             day.relayTrips = (day.relayTrips as int) + 1
+        } else if (e.e == 'opening') {
+            day.doorOpens = ((day.doorOpens ?: 0) as int) + 1
+            day.doorOpenMs = ((day.doorOpenMs ?: 0L) as long) + ((e.end as long) - (e.start as long))
+            if (e.light) day.doorLight = ((day.doorLight ?: 0) as int) + 1
         }
     }
 }
@@ -811,7 +1013,51 @@ Map dayRow(Map day, long end) {
             duty: span > 0 ? ((day.runMs as long) * 100.0G / span).setScale(1, BigDecimal.ROUND_HALF_UP) : null,
             runMedian: percentile(runs, 0.5), runP90: percentile(runs, 0.9), runP99: percentile(runs, 0.99),
             recoveryMax: (day.recoveryRuns as List) ? (day.recoveryRuns as List).max() : null,
-            defrostMin: (day.defrostMins as List) ? (day.defrostMins as List).max() : null]
+            defrostMin: (day.defrostMins as List) ? (day.defrostMins as List).max() : null,
+            doorOpens: day.doorOpens ?: 0, doorOpenMin: (((day.doorOpenMs ?: 0L) as long) / 60000.0G).setScale(1, BigDecimal.ROUND_HALF_UP),
+            doorLight: day.doorLight ?: 0]
+}
+
+// The local midnight that began the day holding t.
+long localMidnight(long t, TimeZone tz) {
+    Calendar c = Calendar.getInstance(tz)
+    c.setTimeInMillis(t)
+    c.set(Calendar.HOUR_OF_DAY, 0); c.set(Calendar.MINUTE, 0); c.set(Calendar.SECOND, 0); c.set(Calendar.MILLISECOND, 0)
+    return c.getTimeInMillis()
+}
+
+// A day closes once, after the midnight that ends it. A day that began today is not due, so a
+// second close the same night (saving the app picks the close time again) does nothing.
+boolean dayDue(Map day, long now, TimeZone tz) {
+    return day?.start != null && (day.start as long) < localMidnight(now, tz)
+}
+
+// The date a row is filed under: the day before the close's date, the day that ended at the
+// midnight before it. A day closes once per date (dayDue), so no two rows share a date; a close
+// that was missed puts both days in the row filed under the later one.
+String dayLabel(long close, TimeZone tz) {
+    return new Date(localMidnight(close, tz) - 1L).format('yyyy-MM-dd', tz)
+}
+
+// A ring row that began on the open day's date was closed too early (a second close the same
+// night). Folds it back: its counts, running and door time go to the open day, which then starts
+// at the row's start. Its run lengths are lost, as the row keeps only percentiles.
+// Returns [ring:, day:, folded: true|false].
+Map foldEarlyRow(List ring, Map day, TimeZone tz) {
+    if (!ring || day?.start == null) return [ring: ring, day: day, folded: false]
+    Map row = ring[-1] as Map
+    long rs = row.start as long, ds = day.start as long
+    if (rs > ds || localMidnight(rs, tz) != localMidnight(ds, tz)) return [ring: ring, day: day, folded: false]
+    Map d = new LinkedHashMap(day)
+    ['good', 'failed', 'quick', 'quickFailed', 'relayTrips', 'defrosts', 'doorOpens', 'doorLight'].each { String k ->
+        d[k] = ((d[k] ?: 0) as int) + ((row[k] ?: 0) as int)
+    }
+    if (row.duty != null) d.runMs = ((d.runMs ?: 0L) as long) + ((row.duty as BigDecimal) * (ds - rs) / 100G).longValue()
+    if (row.doorOpenMin != null) d.doorOpenMs = ((d.doorOpenMs ?: 0L) as long) + ((row.doorOpenMin as BigDecimal) * 60000G).longValue()
+    if (row.recoveryMax != null) d.recoveryRuns = ((d.recoveryRuns ?: []) as List) + [row.recoveryMax]
+    if (row.defrostMin != null) d.defrostMins = ((d.defrostMins ?: []) as List) + [row.defrostMin]
+    d.start = rs
+    return [ring: ring.size() > 1 ? ring[0..-2] : [], day: d, folded: true]
 }
 
 // The value at fraction p of the sorted list (nearest rank), or null for an empty list.

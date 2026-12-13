@@ -14,11 +14,17 @@ One instance watches one fridge. Each power reading falls in a band: idle, the l
 - **A good start** is a run of readings in the running band that holds for 20 s. Short runs of a minute or two count: an old fridge's thermostat often stops the compressor that soon.
 - **A failed start** is a surge (700 W and up by default) followed by the trip level within 30 s of the last surge reading. Readings in between do not end the attempt: a failed start can read 950 W, then 257 W, then 11 W. With no trip reading, the reading that stands when the 30 s pass decides: a surge still standing waits for the next report (the plug can report late), a run decides by whether it holds, and anything lower is a failed start. A start the plug's own relay cuts counts as failed too.
 - **A defrost** is the heater's level held for 2 minutes; the next run is its recovery run.
-- **The door** is open when a contact says open, or the light shows in power while the compressor is off. Either can fail alone (a contact with a dead battery, a burnt-out bulb), so either is enough, and each checks the other: `lightOk` goes false when a door is open 10 s with no light, `contactOk` when the light shows with every contact closed.
+- **The door** is open when a contact says open, or the interior light shows in power. Either can fail alone (a contact with a dead battery, a burnt-out bulb), so either is enough, and each checks the other: `lightOk` goes false when a door is open 10 s with no light, `contactOk` when the light shows with every contact closed.
 
-A light reading only stands until the plug's next report, and a plug that stops reporting leaves its last reading in place. So before raising *door ajar* on the light alone, the app asks the plug for a reading: the light seen again raises it, a lower reading drops it, and no answer raises *plug silent* instead. A light reading taken while a contact was open counts only from the moment the contacts close.
+The light shows in three ways:
 
-The state is published on a Fridge State device, which rules, dashboards and InfluxDB Logger can follow. Every night the day's figures go in a CSV in File Manager (`fridge-<app id>.csv`), and the last 35 days stay in the app for the 28-day figures.
+- **With the compressor off**, as a reading in the light band. A reading that comes straight from idle is the light at once. One that comes from a run needs to hold 20 s, because a compressor that stops passes through the light band for a few seconds.
+- **With the compressor running**, as a rise of 30–50 W over the run level, once the run is 30 s past its start ramp. The light goes off on a drop of the same size, or once the reading is back near the level under it.
+- **Across a start or a stop.** A compressor that stops with the light on leaves the light alone, so the door stays open. A start's ramp can't show the light, so a door open when the compressor starts stays open through the ramp. 75 s into the run, a reading 15 W or more above the fridge's own run level means the light is still on; otherwise the door closed at the start. The app learns the run level, as the 95th percentile of the reading standing 75 s into its last 30 runs with no light. Until it has 10 of them, a start ends the light. A light reading from idle less than 20 s before a start is the start's own ramp, not a door.
+
+A light reading only stands until the plug's next report, and a plug that stops reporting leaves its last reading in place. So before raising *door ajar* on the light alone, the app asks the plug for a reading: the light seen again raises it, a lower reading drops it, and no answer raises *plug silent* instead. A light that comes on with a door contact (up to 3 s before it) belongs to that door: once the contacts close, it counts again only after it has held 20 s.
+
+The state is published on a Fridge State device, which rules, dashboards and InfluxDB Logger can follow. Every night, at a time between 00:05 and 00:54 set by the app's id, the day's figures go in a CSV in File Manager (`fridge-<app id>.csv`), and the last 35 days stay in the app for the 28-day figures. Each row is filed under the day before the close. A close that was missed, with the hub off for example, runs after 01:00, and the next row is shorter, so a row can cover more or less than one day; its share of time running is over the time it covers.
 
 ## Install
 
@@ -38,7 +44,8 @@ Saving creates the Fridge State device. Its label follows the app's: an app name
 | Start surge from | 700 W | |
 | Compressor running from | 100 W | Up to the defrost level |
 | Defrost heater from | 450 W | Up to the surge level |
-| Light from, up to | 25, 90 W | Only while the compressor is off |
+| Light from, up to | 25, 90 W | The light alone, with the compressor off |
+| The light during a run: a rise from, up to | 30, 50 W | The light's own draw, seen as a rise over the run level |
 | Trip level from, up to | 5, 20 W | Turn off when the fridge idles in that range |
 | Door ajar after, repeat every | 3, 10 min | |
 | Long run at least | 120 min | Raised to 1.5 × the longest daily 99th-percentile run of the last 28 days |
@@ -63,7 +70,7 @@ The defaults are a 34-year-old fridge's: idle under 1.3 W, 11 W after an overloa
 | Attribute | Values |
 |---|---|
 | `fridgeState` | `off`, `idle`, `starting`, `running`, `defrost`, `tripped`, `stalled` |
-| `door` | `open`, `closed` |
+| `door` | `open`, `closed`: a contact or the light |
 | `lastRunMinutes`, `lastOffMinutes` | the last run's length; the time from the last stop to the last start attempt |
 | `startAttempts24h`, `failedStarts24h` | over the last 24 h |
 | `dutyCycle24h`, `dutyCycle7d` | % of the time running |
@@ -79,6 +86,10 @@ The device has no commands.
 
 The plug reports a change of 10 W or more, at most every 10 s, so the counts depend on what it reports. A failed start is seen by a surge reading or by the trip level; on a fridge with the trip level off, a failed start whose surge falls between reports is missed. The relay is seen only through the plug's switch reports.
 
+A door opening counts once it ends: from its first contact or light reading to the last contact closing or the light going off. Openings during a run need a filter, because some compressors read about 40 W higher for a few seconds just before they stop. An opening seen only by the light during a run counts once the run has gone on 2 minutes past it, and not when the light ended with the run. Openings shorter than the plug's reporting can be missed.
+
+Checked against a fridge's door contacts over three days (85 openings), the light alone found 39 of the 40 openings with the compressor off and 39 of the 45 during a run, missing only those of 8 s or less. None of the 68 openings it counted lacked a contact opening. On a fridge with no contacts, 7 of 213 counted openings over 10 weeks fell between midnight and 6:00.
+
 ## Aging
 
-The CSV row and the 28-day figures hold what changes as a fridge ages: the share of failed starts (with its 95 % interval), quick restarts (a compressor restarted less than 2 minutes after it stopped, before its pressures equalize, fails far more often), relay trips, duty cycle, run lengths, and defrost length and spacing.
+The CSV row also has the day's door openings, the minutes open, and how many were seen by the light alone. The CSV row and the 28-day figures hold what changes as a fridge ages: the share of failed starts (with its 95 % interval), quick restarts (a compressor restarted less than 2 minutes after it stopped, before its pressures equalize, fails far more often), relay trips, duty cycle, run lengths, and defrost length and spacing.

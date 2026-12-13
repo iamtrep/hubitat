@@ -28,8 +28,9 @@ Map cfg(String fridge, Map over = [:]) {
     Map c = [surgeFloor: 700G, tripLo: 5G, tripHi: 20G, lightLo: 25G, lightHi: 90G, runLo: 100G, defrostLo: 450G,
              settleMs: 20 * S, defrostSettleMs: 120 * S, tripWindowMs: 30 * S, ajarMs: 3 * MIN, ajarRepeatMs: 10 * MIN,
              refreshWaitMs: 30 * S, lightCheckMs: 10 * S, longRunMs: 120 * MIN, stallMs: 20 * MIN, silentMs: 75 * MIN,
-             burstCount: 3, notCoolingMs: 3 * 60 * MIN, noDefrostMs: null, defrostLongMs: 15 * MIN, hasContacts: false]
-    if (fridge == 'kitchen') c.putAll([tripLo: null, tripHi: null, hasContacts: true])
+             burstCount: 3, notCoolingMs: 3 * 60 * MIN, noDefrostMs: null, defrostLongMs: 15 * MIN, hasContacts: false,
+             stepLo: 30G, stepHi: 50G, rampMs: 30 * S, startCheckMs: 75 * S, lightMarginW: 15G, pendMs: 120 * S]
+    if (fridge == 'kitchen') c.putAll([tripLo: null, tripHi: null, lightLo: 33G, lightHi: 52G, hasContacts: true])   // its hub settings
     c.putAll(over)
     return c
 }
@@ -37,8 +38,9 @@ Map cfg(String fridge, Map over = [:]) {
 // Feeds inputs (each with t in ms) through stepFridge in time order, firing each wake time that
 // falls before the next input, then ticking to endMs. Returns every effect with the time it was
 // produced at.
-List<Map> replay(List<Map> inputs, Map c, long endMs, List doorIds = []) {
+List<Map> replay(List<Map> inputs, Map c, long endMs, List doorIds = [], Map seed = [:]) {
     Map st = core.newFridge(doorIds)
+    st.putAll(seed)
     Long wake = null
     List<Map> out = []
     Closure run = { Map input, long nowMs ->
@@ -138,6 +140,66 @@ check('the refresh answered below the light band raises nothing', eff(fx, 'alert
 fx = replay(pw([[0, 0.1], [10, 40]]), kc, 300 * S, [0])
 check('an unanswered refresh raises plugSilent, never doorAjar', eff(fx, 'alert').collect { [it.name, it.at] }, [['plugSilent', 220 * S]])
 
+// The light during a run: a rise of a light's size over the settled run level (design §4.2).
+List doorOf(List<Map> fx) { fx.findAll { it.e == 'attr' && it.name == 'door' }.collect { [it.value, it.at] } }
+List opensOf(List<Map> fx) { eff(fx, 'opening').collect { [it.start, it.end, it.light] } }
+Map learned = [runLevels: [140G] * 10]   // a run level of 140 W
+
+fx = replay(pw([[0, 0.5], [60, 140], [200, 180], [210, 140], [900, 0.5]]), bc, 1000 * S)
+check('a step during a run opens the door, its drop closes it', doorOf(fx), [['open', 200 * S], ['closed', 210 * S]])
+check('the opening is counted once the run goes on 2 min past it', [opensOf(fx), eff(fx, 'opening')[0]?.at], [[[200 * S, 210 * S, true]], 330 * S])
+
+fx = replay(pw([[0, 0.5], [60, 140], [200, 180], [205, 140], [260, 0.5]]), bc, 600 * S)
+check('a step that ends within 2 min of the run stopping is not counted', [doorOf(fx).size(), opensOf(fx)], [2, []])
+
+fx = replay(pw([[0, 0.5], [60, 140], [200, 180], [205, 30], [215, 0.5]]), bc, 600 * S)
+check('a step whose light ends with the run is not counted', opensOf(fx), [])
+
+fx = replay(pw([[0, 0.5], [60, 140], [70, 180], [80, 140]]), bc, 300 * S)
+check('no step during the start ramp', doorOf(fx), [])
+
+fx = replay(pw([[0, 0.5], [60, 140], [200, 180], [228, 169], [236, 157], [257, 147]]), bc, 400 * S)
+check('a rise that fades out in steps ends once back near the level under it', doorOf(fx), [['open', 200 * S], ['closed', 236 * S]])
+
+fx = replay(pw([[0, 0.5], [60, 140], [200, 180], [400, 40], [430, 0.5]]), bc, 600 * S)
+check('the compressor stops with the light on: the door stays open until the light goes',
+      [doorOf(fx), opensOf(fx)], [[['open', 200 * S], ['closed', 430 * S]], [[200 * S, 430 * S, true]]])
+check('… and the light past the limit is checked by a refresh, answered by the light alone',
+      [eff(fx, 'refresh').collect { it.t }, eff(fx, 'alert').collect { [it.name, it.on, it.at] }],
+      [[380 * S], [['doorAjar', true, 400 * S], ['doorAjar', false, 430 * S]]])
+
+fx = replay(pw([[0, 0.5], [60, 140], [200, 180], [400, 181]]), bc, 500 * S)
+check('a light seen in a run past the limit: refresh, then doorAjar on a reading that still shows it',
+      [eff(fx, 'refresh').collect { it.t }, eff(fx, 'alert').collect { [it.name, it.on, it.at] }], [[380 * S], [['doorAjar', true, 400 * S]]])
+
+// The compressor starts with the light on: the start ramp can't show it; 75 s into the run the
+// level decides against the learned run level.
+fx = replay(pw([[0, 0.5], [10, 40], [100, 950], [105, 190], [200, 185], [400, 140], [1200, 0.5]]), bc, 1300 * S, [], learned)
+check('a door left open that starts the compressor stays open through the start', doorOf(fx), [['open', 10 * S], ['closed', 400 * S]])
+check('… and doorAjar, once a refresh past the start check shows the light, stays raised until it drops',
+      [eff(fx, 'refresh').collect { it.t }, eff(fx, 'alert').collect { [it.name, it.on, it.at] }],
+      [[190 * S], [['doorAjar', true, 200 * S], ['doorAjar', false, 400 * S]]])
+
+fx = replay(pw([[0, 0.5], [10, 40], [100, 950], [105, 150], [180, 141], [900, 0.5]]), bc, 1000 * S, [], learned)
+check('a start with the light on and the run level normal at 75 s: the door closed at the start',
+      [doorOf(fx), opensOf(fx)], [[['open', 10 * S], ['closed', 180 * S]], [[10 * S, 100 * S, true]]])
+
+fx = replay(pw([[0, 0.5], [10, 40], [100, 950], [105, 190], [200, 185]]), bc, 300 * S)
+check('before the run level is learned, a start ends the light', doorOf(fx), [['open', 10 * S], ['closed', 180 * S]])
+
+Map lst = core.newFridge([])
+[[0, 0.5], [60, 140], [200, 141], [300, 0.5]].each { core.stepFridge(lst, [type: 'power', v: it[1], t: (it[0] * S) as long], bc, (it[0] * S) as long); core.stepFridge(lst, [type: 'tick'], bc, (it[0] * S + 80 * S) as long) }
+check('the level standing 75 s into the run is recorded', lst.runLevels, [140G])
+
+// Kitchen: a run's light that came with a door is that door's.
+fx = replay(pw([[0, 0.1], [60, 120], [200, 160], [215.5, 120]]) +
+            [[type: 'contact', door: 0, value: 'open', t: 199 * S], [type: 'contact', door: 0, value: 'closed', t: 215 * S]], kc, 400 * S, [0])
+check('with a contact, the door closes with the contact, not the light\'s drop a moment later', doorOf(fx), [['open', 199 * S], ['closed', 215 * S]])
+check('… and the opening counts as the contact\'s', opensOf(fx), [[199 * S, 215 * S, false]])
+fx = replay(pw([[0, 0.1], [60, 120], [200, 160]]) +
+            [[type: 'contact', door: 0, value: 'open', t: 199 * S], [type: 'contact', door: 0, value: 'closed', t: 215 * S]], kc, 300 * S, [0])
+check('a run light that stays after the contact closes counts alone from the close', doorOf(fx), [['open', 199 * S], ['closed', 215 * S], ['open', 235 * S]])
+
 fx = replay(pw([[0, 0.5], [60, 950], [70, 11], [400, 950], [410, 11], [700, 950], [710, 11], [1000, 150], [1600, 0.5]]), bc, 1700 * S)
 check('three failed starts in a row raise burst; a good start clears it',
       eff(fx, 'alert').collect { [it.name, it.on, it.at] }, [['burst', true, 710 * S], ['burst', false, 1020 * S]])
@@ -172,8 +234,41 @@ Map row = core.dayRow(day, 24 * 60 * MIN)
 check('a day row: counts', [row.good, row.failed, row.quick, row.quickFailed, row.relayTrips, row.defrosts], [2, 1, 2, 1, 1, 1])
 check('a day row: recovery runs kept apart from runs', [row.runMedian, row.recoveryMax], [6.0G, 50.0G])
 check('a day row: duty from run time', row.duty, 3.9G)
+Map dday = core.newDay(0L)
+core.tally(dday, [[e: 'opening', start: 0L, end: 30 * S, light: true], [e: 'opening', start: 0L, end: 60 * S, light: false]], 2 * MIN)
+Map drow = core.dayRow(dday, 24 * 60 * MIN)
+check('a day row: door openings, minutes open, by the light alone', [drow.doorOpens, drow.doorOpenMin, drow.doorLight], [2, 1.5G, 1])
 Map w28 = core.window28([row, row])
 check('28-day window: shares and interval', [w28.attempts, w28.failed, w28.failedShare, w28.quickFailedShare, w28.failedCi], [6, 2, 33.3G, 50.0G, core.wilson(2, 6)])
+
+// ── Closing a day ──
+TimeZone tz = TimeZone.getTimeZone('America/Toronto')
+long at(String s) { Date.parse('yyyy-MM-dd HH:mm:ss', s, TimeZone.getTimeZone('America/Toronto')).time }
+check('local midnight', core.localMidnight(at('2026-12-13 00:45:17'), tz), at('2026-12-13 00:00:00'))
+check('local midnight across the DST change', core.localMidnight(at('2026-03-08 12:00:00'), tz), at('2026-03-08 00:00:00'))
+// The night of the 0.2.0 update: the day closed at 00:07, the update moved the close to 00:45.
+check('a day that began yesterday is due', core.dayDue([start: at('2026-12-12 17:52:00')], at('2026-12-13 00:07:44'), tz), true)
+check('a day that began tonight is not due: a second close the same night does nothing',
+      core.dayDue([start: at('2026-12-13 00:07:44')], at('2026-12-13 00:45:17'), tz), false)
+check('the update moved the close before the night\'s time: the next close still finds the day due',
+      core.dayDue([start: at('2026-12-12 17:52:00')], at('2026-12-13 01:00:00'), tz), true)
+check('no day yet is not due', core.dayDue(null, at('2026-12-13 01:00:00'), tz), false)
+check('a row is filed under the day before the close: the nightly close', core.dayLabel(at('2026-12-13 00:30:00'), tz), '2026-12-12')
+check('a row is filed under the day before the close: a late close the next afternoon', core.dayLabel(at('2026-12-13 13:40:31'), tz), '2026-12-12')
+check('a row is filed under the day before the close: a close missed two nights', core.dayLabel(at('2026-12-14 01:00:00'), tz), '2026-12-13')
+check('a row is filed under the day before the close: the first of the month', core.dayLabel(at('2027-01-01 00:30:00'), tz), '2026-12-31')
+Map early = [start: at('2026-12-13 00:07:44'), good: 1, failed: 0, quick: 0, quickFailed: 0, relayTrips: 0, defrosts: 0, duty: 99.6G,
+             runMedian: 37.4G, runP90: 37.4G, runP99: 37.4G, recoveryMax: null, defrostMin: 6.5G, doorOpens: 2, doorOpenMin: 0.5G, doorLight: 1]
+Map before = [start: at('2026-12-12 00:10:00'), good: 30]
+Map openDay = core.newDay(at('2026-12-13 00:45:17'))
+openDay.good = 3
+Map fd = core.foldEarlyRow([before, early], openDay, tz)
+check('an early row is folded back into the open day', [fd.folded, fd.ring, fd.day.start, fd.day.good, fd.day.doorOpens, fd.day.doorLight, fd.day.defrostMins],
+      [true, [before], at('2026-12-13 00:07:44'), 4, 2, 1, [6.5G]])
+check('folded: running and door time', [fd.day.runMs, fd.day.doorOpenMs], [2253000L * 996L / 1000L, 30000L])
+check('folding twice does nothing', core.foldEarlyRow(fd.ring, fd.day, tz).folded, false)
+check('a row from yesterday stays', core.foldEarlyRow([before], core.newDay(at('2026-12-13 00:10:00')), tz).folded, false)
+check('an empty ring stays', core.foldEarlyRow([], openDay, tz).folded, false)
 
 // ── Labelled windows of real history ──
 // Expected alerts follow from the labels by the design's rules (§6.1): doorAjar for a door open
@@ -226,7 +321,15 @@ new File(here, 'fixtures').listFiles().findAll { it.name.endsWith('.json') }.sor
           fxt.expect.findAll { it.type == 'defrost' }.collect { [ms(it.start), ms(it.end)] })
     if (fxt.fridge == 'kitchen') {
         List doorFx = out.findAll { it.e == 'attr' && it.name == 'door' }.collect { [it.value, it.at] }
-        List wantDoor = fxt.expect.findAll { it.type == 'door' }.collectMany { [['open', ms(it.open)], ['closed', ms(it.closed)]] }
+        // The door opens at its first evidence: a light read straight from idle can come up to 3 s
+        // before the contact reports.
+        List pws = inputs.findAll { it.type == 'power' }.sort { it.t }
+        Closure firstLight = { long open ->
+            int i = pws.findIndexOf { (it.t as long) >= open - 3000L && (it.t as long) <= open && core.bandOf(core.numOrNull(it.v), c) == 'light' }
+            boolean fromIdle = i > 0 && core.bandOf(core.numOrNull(pws[i - 1].v), c) == 'idle'
+            fromIdle ? (pws[i].t as long) : open
+        }
+        List wantDoor = fxt.expect.findAll { it.type == 'door' }.collectMany { [['open', firstLight(ms(it.open))], ['closed', ms(it.closed)]] }
         if (name == 'kitchen-doors-b') wantDoor << ['open', lightAloneFrom(fxt) + (c.settleMs as long)]   // the light alone, OR rule
         check("${name}: door from the contacts", doorFx, wantDoor)
     }
