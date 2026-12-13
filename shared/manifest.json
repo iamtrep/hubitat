@@ -412,11 +412,12 @@
             ]
         },
         "quiet-sensors": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "recordActivity",
                 "quietLimitMs",
-                "isQuiet"
+                "isQuiet",
+                "healthOf"
             ]
         },
         "version-check-app": {
@@ -1113,11 +1114,12 @@
             ]
         },
         "quiet-sensors": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "recordActivity",
                 "quietLimitMs",
-                "isQuiet"
+                "isQuiet",
+                "healthOf"
             ]
         },
         "version-check-app": {
@@ -1391,11 +1393,12 @@
             ]
         },
         "quiet-sensors": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "recordActivity",
                 "quietLimitMs",
-                "isQuiet"
+                "isQuiet",
+                "healthOf"
             ]
         }
     },
@@ -1424,11 +1427,12 @@
             ]
         },
         "quiet-sensors": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "recordActivity",
                 "quietLimitMs",
-                "isQuiet"
+                "isQuiet",
+                "healthOf"
             ]
         }
     },

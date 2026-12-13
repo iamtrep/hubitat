@@ -29,7 +29,7 @@ import com.hubitat.app.ChildDeviceWrapper
 //import com.hubitat.hub.domain.Capability // only available from 2.4.3.148 onward
 import com.hubitat.hub.domain.Event
 
-@Field static final String CODE_VERSION = "0.4.2"
+@Field static final String CODE_VERSION = "0.4.3"
 @Field static final Integer QUIET_FLOOR_MIN = 30
 @Field static final Integer MIN_GAPS = 5
 @Field static final Integer KEEP_GAPS = 48
@@ -204,12 +204,16 @@ void initialize() {
         }
     }
 
+    if (inputSensors) subscribe(inputSensors, "healthStatus", "healthHandler")
     // Silence sends no event: only a timer notices a sensor that stopped reporting.
     schedule("${new Random().nextInt(60)} */15 * ? * *", "checkSensors")
 
     // Perform initial calculation
     sensorEventHandler()
 }
+
+// A driver's healthStatus decides whether its sensor counts, so a change re-evaluates at once.
+void healthHandler(evt) { logEvt "${evt.device.displayName} health ${evt.value}"; checkSensors() }
 
 // Reads cached activity and values only; never commands the sensors.
 void checkSensors() {
@@ -403,7 +407,7 @@ private List<DeviceWrapper> refreshIncludedSensors() {
     inputSensors.each {
         String id = it.id.toString()
         Long limit = limitFor(id)
-        if (!isQuiet(all[id] as Map, t, limit)) {
+        if (!isQuiet(all[id] as Map, t, limit, healthOf(it))) {
             if (stuckValueFor(it, attributeName) != null) {
                 includedSensors << it
                 logTrace("Including sensor ${it.getLabel()} (${stuckValueFor(it, attributeName)}) - last activity ${it.getLastActivity()}")
@@ -620,9 +624,20 @@ String noSensorChange(boolean was, boolean none) {
     return none ? 'entered' : 'left'
 }
 
-boolean isQuiet(Map s, Long now, Long limitMs) {
+// A driver's healthStatus decides when it reads online or offline. Its last activity can't:
+// every sendEvent() moves it, so a driver's own health check keeps a dead sensor active.
+boolean isQuiet(Map s, Long now, Long limitMs, String health = null) {
+    if (health == 'offline') return true
+    if (health == 'online') return false
     if (s?.last == null) return true
     return now - (s.last as Long) > limitMs
+}
+
+// The device's healthStatus, or null when its driver has none.
+String healthOf(Object dev) {
+    if (dev == null || !dev.hasAttribute('healthStatus')) return null
+    Object v = dev.currentValue('healthStatus')
+    return v == null ? null : v.toString()
 }
 
 // ── End core ──────────────────────────────────────────────────────────

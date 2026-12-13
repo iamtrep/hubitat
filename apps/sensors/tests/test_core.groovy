@@ -101,6 +101,8 @@ check('quiet is excluded, value or not', cc.inclusionOf([last: 39 * MIN], 100 * 
 check('never seen is excluded', cc.inclusionOf(null, 100 * MIN, 60 * MIN, 21.0), 'excluded')
 check('recent without a value is neither', cc.inclusionOf([last: 50 * MIN], 100 * MIN, 60 * MIN, null), null)
 check('a zero reading is included', cc.inclusionOf([last: 50 * MIN], 100 * MIN, 60 * MIN, 0), 'included')
+check('offline health is excluded while active', cc.inclusionOf([last: 99 * MIN], 100 * MIN, 60 * MIN, 21.0, 'offline'), 'excluded')
+check('online health is included while silent', cc.inclusionOf([last: 1 * MIN], 100 * MIN, 60 * MIN, 21.0, 'online'), 'included')
 // Three sensors, the quiet one stuck at 100: only the two reporting ones reach the statistics.
 List<Map> readings = [[a: [last: 99 * MIN], v: 20.0], [a: [last: 98 * MIN], v: 22.0], [a: [last: 10 * MIN], v: 100.0]]
 List kept = readings.findAll { cc.inclusionOf(it.a, 100 * MIN, 60 * MIN, it.v) == 'included' }*.v

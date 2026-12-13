@@ -35,7 +35,7 @@ import com.hubitat.app.ChildDeviceWrapper
 //import com.hubitat.hub.domain.Capability // only available from 2.4.3.148 onward
 import com.hubitat.hub.domain.Event
 
-@Field static final String CODE_VERSION = "0.4.1"
+@Field static final String CODE_VERSION = "0.4.2"
 @Field static final Integer QUIET_FLOOR_MIN = 30
 @Field static final Integer MIN_GAPS = 5
 @Field static final Integer KEEP_GAPS = 48
@@ -151,10 +151,14 @@ void initialize() {
         }
     }
 
+    if (inputSensors) subscribe(inputSensors, "healthStatus", "healthHandler")
     // Silence sends no event: only a timer notices a sensor that stopped reporting.
     schedule("${new Random().nextInt(60)} */15 * ? * *", "checkSensors")
     sensorEventHandler()
 }
+
+// A driver's healthStatus decides whether its sensor counts, so a change re-evaluates at once.
+void healthHandler(evt) { logEvt "${evt.device.displayName} health ${evt.value}"; checkSensors() }
 
 // Reads cached activity and values only; never commands the sensors.
 void checkSensors() {
@@ -297,7 +301,7 @@ private List<DeviceWrapper> refreshIncludedSensors() {
     inputSensors.each {
         String id = it.id.toString()
         Long limit = limitFor(id)
-        String inclusion = inclusionOf(all[id] as Map, t, limit, it.currentValue(attributeName))
+        String inclusion = inclusionOf(all[id] as Map, t, limit, it.currentValue(attributeName), healthOf(it))
         if (inclusion == 'included') {
             includedSensors << it
             logTrace("Including sensor ${it.getLabel()} (${it.currentValue(attributeName)}) - last activity ${it.getLastActivity()}")
@@ -462,9 +466,20 @@ String noSensorChange(boolean was, boolean none) {
     return none ? 'entered' : 'left'
 }
 
-boolean isQuiet(Map s, Long now, Long limitMs) {
+// A driver's healthStatus decides when it reads online or offline. Its last activity can't:
+// every sendEvent() moves it, so a driver's own health check keeps a dead sensor active.
+boolean isQuiet(Map s, Long now, Long limitMs, String health = null) {
+    if (health == 'offline') return true
+    if (health == 'online') return false
     if (s?.last == null) return true
     return now - (s.last as Long) > limitMs
+}
+
+// The device's healthStatus, or null when its driver has none.
+String healthOf(Object dev) {
+    if (dev == null || !dev.hasAttribute('healthStatus')) return null
+    Object v = dev.currentValue('healthStatus')
+    return v == null ? null : v.toString()
 }
 
 // ── End core ──────────────────────────────────────────────────────────
@@ -473,8 +488,8 @@ boolean isQuiet(Map s, Long now, Long limitMs) {
 // Same rules as the core above; tests/test_core.groovy runs it off-hub with the core.
 
 // 'included', 'excluded' (quiet past its limit) or null (reporting, but no value yet).
-String inclusionOf(Map activity, Long now, Long limitMs, Object value) {
-    if (isQuiet(activity, now, limitMs)) return 'excluded'
+String inclusionOf(Map activity, Long now, Long limitMs, Object value, String health = null) {
+    if (isQuiet(activity, now, limitMs, health)) return 'excluded'
     return value != null ? 'included' : null
 }
 

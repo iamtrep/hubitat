@@ -64,7 +64,8 @@ Before the group has a value from its source, it changes nothing and logs a warn
 
 A contact sensor with a dead battery keeps its last value. If that value is open, the equipment would stay off. So a sensor that has sent nothing for its quiet limit no longer counts as open; one that last read closed changes nothing, but you are told it went quiet.
 
-- A sensor is quiet when its last activity (any event, battery reports and check-ins included) is older than its quiet limit. Until the group has seen 5 gaps between a sensor's activity, the limit is **Count a sensor as quiet after at least**. After that it is twice the second-longest of the last 48 gaps when that is longer, so a sensor that reports only when opened or closed learns a limit of days, not hours. It is never under the setting or 30 minutes.
+- A sensor whose driver has `healthStatus` is quiet while it reads `offline` and reports again when it reads `online`; the driver's own check sets the limit. Its last activity can't decide: the driver's health check sends an event, which counts as activity even from a dead sensor.
+- Any other sensor is quiet when its last activity (any event, battery reports and check-ins included) is older than its quiet limit. Until the group has seen 5 gaps between a sensor's activity, the limit is **Count a sensor as quiet after at least**. After that it is twice the second-longest of the last 48 gaps when that is longer, so a sensor that reports only when opened or closed learns a limit of days, not hours. It is never under the setting or 30 minutes.
 - The group checks every 15 minutes, and on each event it receives.
 - When a quiet sensor was the only thing open, the alert clears without the 5-minute close delay: the sensor has already been silent for longer.
 - A quiet sensor that reports again counts at once; if it reports open, the alert follows the open delay from when it first opened.

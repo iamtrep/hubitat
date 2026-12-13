@@ -40,6 +40,19 @@ check('never seen is quiet', core.isQuiet(null, 100 * MIN, 60 * MIN), true)
 check('within the limit', core.isQuiet([last: 50 * MIN], 100 * MIN, 60 * MIN), false)
 check('at the limit is not quiet', core.isQuiet([last: 40 * MIN], 100 * MIN, 60 * MIN), false)
 check('past the limit', core.isQuiet([last: 39 * MIN], 100 * MIN, 60 * MIN), true)
+// A driver's own health send moved last activity, yet it read offline.
+check('offline is quiet despite fresh activity', core.isQuiet([last: 99 * MIN], 100 * MIN, 60 * MIN, 'offline'), true)
+check('online is not quiet despite old activity', core.isQuiet([last: 1 * MIN], 100 * MIN, 60 * MIN, 'online'), false)
+check('online never seen is not quiet', core.isQuiet(null, 100 * MIN, 60 * MIN, 'online'), false)
+check('other health values fall back to the timer', core.isQuiet([last: 39 * MIN], 100 * MIN, 60 * MIN, 'unknown'), true)
+check('no health falls back to the timer', core.isQuiet([last: 50 * MIN], 100 * MIN, 60 * MIN, null), false)
+
+// ── healthOf ──
+class Dev { Map attrs; boolean hasAttribute(String n) { attrs.containsKey(n) }; Object currentValue(String n) { attrs[n] } }
+check('no healthStatus attribute', core.healthOf(new Dev(attrs: [contact: 'closed'])), null)
+check('healthStatus offline', core.healthOf(new Dev(attrs: [healthStatus: 'offline'])), 'offline')
+check('healthStatus declared, never set', core.healthOf(new Dev(attrs: [healthStatus: null])), null)
+check('no device', core.healthOf(null), null)
 
 println "\n${passed} passed, ${failed} failed"
 System.exit(failed ? 1 : 0)

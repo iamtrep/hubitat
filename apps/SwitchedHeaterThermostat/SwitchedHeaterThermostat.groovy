@@ -15,7 +15,7 @@ import com.hubitat.app.DeviceWrapper
 import groovy.json.JsonOutput
 import groovy.transform.Field
 
-@Field static final String CODE_VERSION = "0.1.5"
+@Field static final String CODE_VERSION = "0.1.6"
 
 definition(
     name: "Switched Heater Thermostat",
@@ -215,6 +215,7 @@ void initialize() {
     retryCheck()
     subscribe(location, "systemStart", "startHandler")
     subscribe(sensors, "temperature", "sensorHandler")
+    subscribe(sensors, "healthStatus", "healthHandler")
     subscribe(t, "thermostatOperatingState", "opStateHandler")
     subscribe(t, "thermostatMode", "opStateHandler")
     subscribe(t, "heatingSetpoint", "setpointHandler")
@@ -372,6 +373,12 @@ private void applyFaultSwitches() {
 
 // ── Temperature ───────────────────────────────────────────────────────
 
+void healthHandler(evt) {
+    checkVersion()
+    logEvt "${evt.device.displayName} health ${evt.value}"
+    updateTemperature()
+}
+
 void sensorHandler(evt) {
     checkVersion()
     logEvt "${evt.device.displayName} temperature ${evt.value}"
@@ -404,7 +411,7 @@ void updateTemperature() {
     List<String> quietNames = []
     (sensors ?: []).each { DeviceWrapper d ->
         String id = d.id.toString()
-        if (isQuiet(all[id] as Map, t, limitFor(id))) quietNames << (d.displayName as String)
+        if (isQuiet(all[id] as Map, t, limitFor(id), healthOf(d))) quietNames << (d.displayName as String)
         else live << d
     }
     BigDecimal temp = aggregateTemp(live.collect { it.currentValue("temperature") }, (aggregate ?: "average") as String)
@@ -772,9 +779,20 @@ Long quietLimitMs(List gaps, Long settingMs, Long floorMs, Integer minGaps) {
     return Math.max(least, 2L * sorted[sorted.size() - 2])
 }
 
-boolean isQuiet(Map s, Long now, Long limitMs) {
+// A driver's healthStatus decides when it reads online or offline. Its last activity can't:
+// every sendEvent() moves it, so a driver's own health check keeps a dead sensor active.
+boolean isQuiet(Map s, Long now, Long limitMs, String health = null) {
+    if (health == 'offline') return true
+    if (health == 'online') return false
     if (s?.last == null) return true
     return now - (s.last as Long) > limitMs
+}
+
+// The device's healthStatus, or null when its driver has none.
+String healthOf(Object dev) {
+    if (dev == null || !dev.hasAttribute('healthStatus')) return null
+    Object v = dev.currentValue('healthStatus')
+    return v == null ? null : v.toString()
 }
 
 Long numOrNull(Object v) {

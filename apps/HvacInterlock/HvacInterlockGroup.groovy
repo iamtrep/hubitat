@@ -15,7 +15,7 @@ import com.hubitat.hub.domain.State
 import groovy.transform.CompileStatic
 import groovy.transform.Field
 
-@Field static final String CODE_VERSION = "0.3.0"
+@Field static final String CODE_VERSION = "0.3.1"
 @Field static final Integer QUIET_FLOOR_MIN = 30
 @Field static final Integer MIN_GAPS = 5
 @Field static final Integer KEEP_GAPS = 48
@@ -179,6 +179,7 @@ void initialize() {
     statusDevice()
     rebuildOpenings()
     if (openings) subscribe(openings, "contact", "contactHandler")
+    if (openings) subscribe(openings, "healthStatus", "healthHandler")
     [blockWhenOn, blockWhenOff].each { if (it) subscribe(it, "switch", "blockHandler") }
     removeAllInUseGlobalVar()
     if (sourceKind() == 'attribute' && srcDevice && settings.srcAttribute) subscribe(srcDevice, settings.srcAttribute as String, "sourceHandler")
@@ -293,7 +294,7 @@ List<String> refreshQuiet() {
     sampleActivity()
     long t = now()
     Map all = (state.sensors ?: [:]) as Map
-    List<String> quiet = (openings ?: []).findAll { isQuiet(all[it.id as String] as Map, t, limitFor(it.id as String)) }.collect { it.id as String }
+    List<String> quiet = (openings ?: []).findAll { isQuiet(all[it.id as String] as Map, t, limitFor(it.id as String), healthOf(it)) }.collect { it.id as String }
     Map ch = quietChanges((state.quietIds ?: []) as List<String>, quiet)
     Map since = (state.openSince ?: [:]) as Map
     (openings ?: []).each { dev ->
@@ -331,6 +332,8 @@ void forgetLearnedGaps() {
 }
 
 void activityCheck() { checkVersion(); evaluateGroup("activity check") }
+
+void healthHandler(evt) { checkVersion(); logEvt "${evt.device.displayName} health ${evt.value}"; evaluateGroup("health") }
 
 void contactHandler(evt) {
     checkVersion()
@@ -656,9 +659,20 @@ Long quietLimitMs(List gaps, Long settingMs, Long floorMs, Integer minGaps) {
     return Math.max(least, 2L * sorted[sorted.size() - 2])
 }
 
-boolean isQuiet(Map s, Long now, Long limitMs) {
+// A driver's healthStatus decides when it reads online or offline. Its last activity can't:
+// every sendEvent() moves it, so a driver's own health check keeps a dead sensor active.
+boolean isQuiet(Map s, Long now, Long limitMs, String health = null) {
+    if (health == 'offline') return true
+    if (health == 'online') return false
     if (s?.last == null) return true
     return now - (s.last as Long) > limitMs
+}
+
+// The device's healthStatus, or null when its driver has none.
+String healthOf(Object dev) {
+    if (dev == null || !dev.hasAttribute('healthStatus')) return null
+    Object v = dev.currentValue('healthStatus')
+    return v == null ? null : v.toString()
 }
 
 // ── End core ──────────────────────────────────────────────────────────
