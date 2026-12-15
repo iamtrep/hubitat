@@ -178,18 +178,19 @@ For a missing file, `downloadHubFile` threw `java.nio.file.NoSuchFileException` 
 
 On 2.5.3.102 it returned null, as the docs say *(probed 2.5.3.102, C-8 Pro, throwaway app and driver; docs: on-hub shared-files; false 2.5.3.105)*.
 
-From 2.5.3.105 it throws `NoSuchFileException` again, the file name as message *(probed 2.5.3.105–2.5.3.107, C-8 Pro, throwaway app and driver)*. Code treats a null return and `NoSuchFileException` the same way.
+From 2.5.3.105 it throws `NoSuchFileException` again, the file name as message *(probed 2.5.3.105–2.5.3.152, C-8 Pro, throwaway app and driver)*. Code treats a null return and `NoSuchFileException` the same way.
 
 The name rule and what each call does with a bad name differ *(probed 2.5.2.135–2.5.3.102, C-8 Pro, throwaway app and driver)*:
 
 | Call | Missing file | Bad name (`a b.txt`, `x/y`, `é`) | `.hidden` | `""` | null |
 |---|---|---|---|---|---|
-| `uploadHubFile` | creates it | ignored, nothing written | `IllegalArgumentException` | `FileSystemException` | `NullPointerException` |
+| `uploadHubFile` | creates it | ignored, nothing written, no exception (`(`, `é` and `'` rechecked *(probed 2.5.3.152, C-8 Pro, throwaway app)*) | `IllegalArgumentException` | `FileSystemException` | `NullPointerException` |
 | `downloadHubFile` | `NoSuchFileException` (the name as message) up to 2.5.2 and from 2.5.3.105; null on 2.5.3.102 | `IllegalArgumentException` | not tested | `FileSystemException` | returns null |
 | `deleteHubFile` | nothing | `IllegalArgumentException` (`é` tested) | not tested | not tested | nothing |
 
 - The `IllegalArgumentException` message is "Invalid file name {name} valid characters are: a-z, A-Z, 0-9, - and _"; dots inside a name (`zz..txt`) are accepted *(probed 2.5.2.135, throwaway app)*.
   - `getHubFiles()` returns an ArrayList of `com.hubitat.hub.service.fileManager.FileManagerEntry` whose `name`, `type` (`file`), `size`, `date` (epoch milliseconds) and `id` are all Strings, readable by property or subscript (`entry["name"]`); `toMap()` has the keys `id`, `type`, `name`, `size`, `date`. A folder that does not exist lists nothing.
+  - With no argument the list also holds the File Manager folders, as entries whose `type` is `dir` beside the `file` entries *(probed 2.5.3.152, C-8 Pro, throwaway app)*.
   - An empty byte array writes an empty file, and null bytes do not throw.
 
 Append cost grows with file size: a one-row append took about 11 to 17 ms at 1 KB and 200 to 390 ms at 8 MB in an app on a C-8 Pro or a C-7, and copying the byte arrays directly was faster than the usual logger pattern (`new String(bytes) + row`, `getBytes()`) at larger sizes. Rule Machine's "Append to local file" (`actSubType` `getAppendLocalFile`) also slows with file size, so it rewrites the whole file as apps must. It appends the text with no newline *(probed 2.5.2.129, throwaway app)*.
