@@ -263,6 +263,13 @@ The gateway reads and replaces user Groovy code:
   - When the server answers it with `401` and `WWW-Authenticate: Basic`, Maker API sends the event again with `Authorization: Basic` built from them. Each event then costs two requests.
   - The password stays out of the request line, so a default access log records at most the user name *(inferred: the common and combined log formats log `%u` and the request line, not the `Authorization` header)*.
 
+- **With `cloudAccess` false, cloud calls are refused for everything except modes and HSM, which answer and accept commands.** Calls go through `cloud.hubitat.com/api/{hubUID}/apps/{id}/…` with the instance's token. A refusal is a 200 with the body `{"result":"not authorized"}`, so read the body *(probed 2.5.3.151–2.5.3.152, C-8 Pro and C-7)*.
+  - Modes and HSM: `GET /modes` and `GET /hsm` return the same answer as locally, byte for byte *(probed 2.5.3.151, C-8 Pro, throwaway instances; probed 2.5.3.152, C-7, existing instance)*.
+  - `GET /modes/{id}` switched the hub's mode; `GET /hsm/armAway` armed HSM and `GET /hsm/disarm` disarmed it *(probed 2.5.3.151, C-8 Pro, throwaway instances, mode and HSM restored)*.
+  - Refused while the same call answers locally: `/devices`, `/devices/all`, `/devices/{id}`, its `/events`, `/commands` and `/devices/deviceData/{id}`, a device command, `/hub/info`, `/rooms` and `/postURL/{url}` (setting left unchanged) *(probed 2.5.3.151, C-8 Pro, throwaway instance and switch)*.
+  - Also refused: a picked hub variable, read and set (value unchanged), and `/room/insert`, `/room/update/{id}`, `/room/delete/{id}`, `/room/select/{id}` (nothing changed) *(probed 2.5.3.151, C-8 Pro, throwaway instance, variable and room)*.
+  - Locally, `/room/insert` without `deviceIds` answered 500; with `deviceIds` it answered `{"roomId":…}` *(probed 2.5.3.151, C-8 Pro, throwaway instance)*.
+
 - **Modes:** `GET /apps/api/{id}/modes` → `[{"active":true,"id":1,"name":"Day"}, ...]` (`Content-Type: application/json`); `GET /apps/api/{id}/modes/{modeId}` switches to that mode and answers the list as it is afterwards; an unknown id or a non-numeric one changes nothing and still answers 200 with the list *(probed 2.5.2.135)*.
 
 ### Status codes

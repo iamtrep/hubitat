@@ -104,6 +104,7 @@ The Logs page (`/logs`, tabs `?tab=past` etc.) is a Vue chunk (`/ui2/js/vue-hub2
 - **The Cloud Extend hourly allowance was not enforced on 2.5.2.129.** One hour of 875 relay calls on a free-tier hub were all served, with no 429, no rate-limit header and no change in latency, and `/logs/cloudCalls/json` counted every call, those to a deleted app included. `GET /hub/subscriptions/json` lists `hubProtect`, `remoteAdmin`, `cloudBackup` and `fullLocalBackup`, each with `isActive`, `pendingCancellation`, `end_ts` and `trialAvailable`, and has no Cloud Extend entry *(probed 2.5.2.129)*.
 
   `{apps: [{id, name, installed, total, currentHour}], hours: [{appId, hourStart, count}], startedAt, generatedAt, timeZone}` *(probed 2.5.2.129)*
+  - It counts a relayed call refused with 401 for a bad token as well as the accepted ones, and records no caller, path or status. `startedAt` is the hub's last start: the counts begin again at each reboot *(probed 2.5.3.151, C-8 Pro, throwaway app)*.
 
 - **Times are epoch ms; `hourStart` is the bucket start.** Counts start at `startedAt`, which looked like hub boot in one sample. Requests to an app ID that no longer exists still count: that app is listed with `installed: false` and `name: "Deleted app ({id})"` *(probed 2.5.2.129)*.
   - The hub also logs each one as a `sys` WARN, `Received cloud request for App {id} that does not exist, path: {path} from {ip}`, where `{ip}` is the caller's public address. The caller can be the hub itself, for example a driver whose cloud-check URL still names the deleted app.
