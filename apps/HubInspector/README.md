@@ -70,7 +70,7 @@ The dashboard URL follows the pattern:
 http://{hub-ip}/apps/api/{app-id}/ui.html?access_token={token}
 ```
 
-The dashboard also works at any other local address of the hub, such as a hostname, `https://` or port 8080. Bookmark this URL for direct access. The access token is tied to the app instance and does not expire. If the URL leaks, **Reset access token** under the link gives a new one, after a confirmation: the old URL, bookmarks of it and open tabs stop working, and so does a Multi-Hub Inventory peer that uses it.
+The dashboard also works at any other local address of the hub, such as a hostname, `https://` or port 8080. Bookmark this URL for direct access. The access token is tied to the app instance and does not expire. If the URL leaks, **Reset access token** under the link gives a new one, after a confirmation: the old URL, bookmarks of it and open tabs stop working, and so does a Multi-Hub Inventory peer that uses it: paste the new **URL for Multi-Hub Inventory**, shown folded under the link, into that peer.
 
 An **ⓘ** next to a label or an alert explains it: what the figure is, where it comes from, and the threshold Hub Inspector colours it by. Click or tap it, or focus it and press Enter; Esc or a click outside closes it. The explanation links to the matching section of this document.
 

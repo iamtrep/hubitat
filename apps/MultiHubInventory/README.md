@@ -98,8 +98,9 @@ base URL with its access token**, for example:
 http://192.0.2.10/apps/api/123/api/?access_token=<token>
 ```
 
-This is the `/api/` path, not the `ui.html` dashboard link. To build it, take the **Open
-Dashboard** link from the Hub Inspector settings page and replace `ui.html` with `api/`.
+This is the `/api/` path, not the `ui.html` dashboard link. Hub Inspector's page shows it under
+**URL for Multi-Hub Inventory**, below **Open Dashboard** (Hub Inspector 6.4.6 and later). With an
+older Hub Inspector, take the **Open Dashboard** link and replace `ui.html` with `api/`.
 
 Add an entry for **this hub itself** too, pointing at its own Hub Inspector instance. A hub
 cannot make an HTTP call to its own LAN IP, so the app sends its own requests through the

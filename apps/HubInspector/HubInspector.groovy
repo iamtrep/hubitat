@@ -523,6 +523,9 @@ Map dashboardPage() {
             // onClick="openWindow(this)" with a hardcoded width=800 feature string — a cramped,
             // popup-blockable window, never a tab. Same technique as the App Code Editor link above.
             paragraph "<a href='${dashboardUrl}' target='_blank'>Open Dashboard</a> — interactive diagnostic dashboard (opens in a new tab)"
+            // Folded, so a screenshot of the page doesn't show the token.
+            paragraph "<details><summary>URL for Multi-Hub Inventory</summary><code style='user-select:all;word-break:break-all'>" +
+                "${fullLocalApiServerUrl}/api/?access_token=${state.accessToken}</code></details>"
             tokenResetInputs()
         }
 
