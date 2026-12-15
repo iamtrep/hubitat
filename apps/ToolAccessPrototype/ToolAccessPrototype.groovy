@@ -21,7 +21,7 @@ import groovy.transform.Field
 import groovy.json.JsonOutput
 
 @Field static final String APP_NAME = "Tool Access Prototype"
-@Field static final String CODE_VERSION = "0.3.2"
+@Field static final String CODE_VERSION = "0.3.3"
 @Field static final String UI_FILE = "tool_access_ui.html"
 @Field static final Integer DEBUG_AUTO_OFF_MINUTES = 30
 
@@ -118,6 +118,7 @@ Map mainPage() {
         section {
             paragraph "Everything is on until you switch it off. The picker opens over this page."
             paragraph modalLauncherHtml(pickerUrl)
+            tokenResetInputs()
         }
 
         section("Gateways") {
@@ -331,7 +332,58 @@ private boolean autoEnableOAuth() {
     return success
 }
 
+// Replaces the access token, so a leaked one stops working. Every URL that carries the old token
+// fails from now on, or within a minute for a token in use (the endpoint filter caches an accepted
+// token for 60 s). The log shows the last 4 characters of the new token only.
+private boolean resetAccessToken() {
+    try {
+        revokeAccessToken()
+    } catch (Exception e) {
+        logDebug "No token to revoke: ${e.message}"
+    }
+    state.remove("accessToken")
+    if (!checkOAuth()) {
+        logError "Access token reset: no new token was created"
+        return false
+    }
+    String t = state.accessToken as String
+    logCfg "Access token reset, the new one ends …${t.substring(Math.max(0, t.length() - 4))}"
+    return true
+}
+
+// The reset button for a page section that shows the app's URLs. A page can't show a dialog, so
+// the first press shows a warning with the confirm and cancel buttons in its place.
+private void tokenResetInputs() {
+    if (state.tokenResetAsked) {
+        paragraph "<b>Reset the access token?</b> The local and cloud URLs of this app change. " +
+            "Every open page, bookmark and client that uses them stops working until it is given a new URL from this page."
+        input "btnTokenResetYes", "button", title: "Yes, reset", width: 3
+        input "btnTokenResetNo", "button", title: "Cancel", width: 3
+    } else {
+        input "btnTokenReset", "button", title: "Reset access token"
+    }
+}
+
+// Handles the buttons of tokenResetInputs(); returns true when the button was one of them.
+private boolean tokenResetButton(String btn) {
+    if (btn == "btnTokenReset") {
+        state.tokenResetAsked = true
+    } else if (btn == "btnTokenResetNo") {
+        state.remove("tokenResetAsked")
+    } else if (btn == "btnTokenResetYes") {
+        state.remove("tokenResetAsked")
+        resetAccessToken()
+    } else {
+        return false
+    }
+    return true
+}
+
 // ── Lifecycle ─────────────────────────────────────────────────────────
+
+void appButtonHandler(String btn) {
+    tokenResetButton(btn)
+}
 
 void installed() {
     checkOAuth()

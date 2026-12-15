@@ -155,10 +155,13 @@
             ]
         },
         "oauth-self-enable": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkOAuth",
-                "autoEnableOAuth"
+                "autoEnableOAuth",
+                "resetAccessToken",
+                "tokenResetInputs",
+                "tokenResetButton"
             ]
         }
     },
@@ -225,13 +228,17 @@
         }
     },
     "apps/FridgeMonitor/FridgeMonitor.groovy": {
-        "power-levels": {
+        "csv-append": {
             "version": 1,
             "items": [
-                "numOrNull",
-                "takeReading",
-                "classify",
-                "stepState"
+                "appendCsvRow",
+                "safeUploadHubFile"
+            ]
+        },
+        "file-read": {
+            "version": 1,
+            "items": [
+                "classifyFileRead"
             ]
         },
         "logging-app": {
@@ -257,23 +264,45 @@
                 "logsOff"
             ]
         },
+        "power-levels": {
+            "version": 1,
+            "items": [
+                "numOrNull",
+                "takeReading",
+                "classify",
+                "stepState"
+            ]
+        },
         "version-check-app": {
             "version": 2,
             "items": [
                 "checkVersion"
             ]
-        },
-        "file-read": {
+        }
+    },
+    "apps/FridgeMonitor/FridgeMonitorState.groovy": {
+        "logging-driver": {
             "version": 1,
             "items": [
-                "classifyFileRead"
+                "logp",
+                "logRx",
+                "logCmd",
+                "logCfg",
+                "logNet",
+                "logSched",
+                "logOta",
+                "logVer",
+                "logWarn",
+                "logError",
+                "logTrace",
+                "logInfo",
+                "logDebug"
             ]
         },
-        "csv-append": {
+        "logs-off-driver": {
             "version": 1,
             "items": [
-                "appendCsvRow",
-                "safeUploadHubFile"
+                "logsOff"
             ]
         }
     },
@@ -296,10 +325,13 @@
             ]
         },
         "oauth-self-enable": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkOAuth",
-                "autoEnableOAuth"
+                "autoEnableOAuth",
+                "resetAccessToken",
+                "tokenResetInputs",
+                "tokenResetButton"
             ]
         },
         "version-check-app": {
@@ -318,10 +350,13 @@
             ]
         },
         "oauth-self-enable": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkOAuth",
-                "autoEnableOAuth"
+                "autoEnableOAuth",
+                "resetAccessToken",
+                "tokenResetInputs",
+                "tokenResetButton"
             ]
         }
     },
@@ -509,10 +544,13 @@
             ]
         },
         "oauth-self-enable": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkOAuth",
-                "autoEnableOAuth"
+                "autoEnableOAuth",
+                "resetAccessToken",
+                "tokenResetInputs",
+                "tokenResetButton"
             ]
         },
         "version-check-app": {
@@ -965,10 +1003,13 @@
             ]
         },
         "oauth-self-enable": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkOAuth",
-                "autoEnableOAuth"
+                "autoEnableOAuth",
+                "resetAccessToken",
+                "tokenResetInputs",
+                "tokenResetButton"
             ]
         },
         "secret-store-app": {
@@ -1148,10 +1189,13 @@
             ]
         },
         "oauth-self-enable": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "checkOAuth",
-                "autoEnableOAuth"
+                "autoEnableOAuth",
+                "resetAccessToken",
+                "tokenResetInputs",
+                "tokenResetButton"
             ]
         }
     },
@@ -2905,32 +2949,6 @@
                 "logTrace",
                 "logInfo",
                 "logDebug"
-            ]
-        }
-    },
-    "apps/FridgeMonitor/FridgeMonitorState.groovy": {
-        "logging-driver": {
-            "version": 1,
-            "items": [
-                "logp",
-                "logRx",
-                "logCmd",
-                "logCfg",
-                "logNet",
-                "logSched",
-                "logOta",
-                "logVer",
-                "logWarn",
-                "logError",
-                "logTrace",
-                "logInfo",
-                "logDebug"
-            ]
-        },
-        "logs-off-driver": {
-            "version": 1,
-            "items": [
-                "logsOff"
             ]
         }
     }

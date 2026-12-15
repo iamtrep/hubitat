@@ -20,7 +20,7 @@ import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
-@Field static final String CODE_VERSION = "0.2.1"
+@Field static final String CODE_VERSION = "0.2.2"
 
 // ===== Constants =====
 @Field static final String HUB_BASE = "http://127.0.0.1:8080"
@@ -148,6 +148,7 @@ Map mainPage() {
         }
         section("Dashboard") {
             href url: "${fullLocalApiServerUrl}/ui.html?access_token=${state.accessToken}", title: "Open Code Manager", style: "external", description: "Inventory, freshness, HPM transition (opens in new tab)"
+            tokenResetInputs()
         }
         section("Label") {
             input name: "labelBadge", type: "bool", title: "Show an 'update available' badge on this app's label when a newer Code Manager is published", defaultValue: true
@@ -339,6 +340,53 @@ private boolean autoEnableOAuth() {
         logError "Could not enable OAuth: ${e.message}"
     }
     return success
+}
+
+// Replaces the access token, so a leaked one stops working. Every URL that carries the old token
+// fails from now on, or within a minute for a token in use (the endpoint filter caches an accepted
+// token for 60 s). The log shows the last 4 characters of the new token only.
+private boolean resetAccessToken() {
+    try {
+        revokeAccessToken()
+    } catch (Exception e) {
+        logDebug "No token to revoke: ${e.message}"
+    }
+    state.remove("accessToken")
+    if (!checkOAuth()) {
+        logError "Access token reset: no new token was created"
+        return false
+    }
+    String t = state.accessToken as String
+    logCfg "Access token reset, the new one ends …${t.substring(Math.max(0, t.length() - 4))}"
+    return true
+}
+
+// The reset button for a page section that shows the app's URLs. A page can't show a dialog, so
+// the first press shows a warning with the confirm and cancel buttons in its place.
+private void tokenResetInputs() {
+    if (state.tokenResetAsked) {
+        paragraph "<b>Reset the access token?</b> The local and cloud URLs of this app change. " +
+            "Every open page, bookmark and client that uses them stops working until it is given a new URL from this page."
+        input "btnTokenResetYes", "button", title: "Yes, reset", width: 3
+        input "btnTokenResetNo", "button", title: "Cancel", width: 3
+    } else {
+        input "btnTokenReset", "button", title: "Reset access token"
+    }
+}
+
+// Handles the buttons of tokenResetInputs(); returns true when the button was one of them.
+private boolean tokenResetButton(String btn) {
+    if (btn == "btnTokenReset") {
+        state.tokenResetAsked = true
+    } else if (btn == "btnTokenResetNo") {
+        state.remove("tokenResetAsked")
+    } else if (btn == "btnTokenResetYes") {
+        state.remove("tokenResetAsked")
+        resetAccessToken()
+    } else {
+        return false
+    }
+    return true
 }
 
 // ===== Hub request wrappers: one transient retry, fail-soft =====
@@ -2180,6 +2228,10 @@ Map apiUpdateSettings() {
 }
 
 // ===== Lifecycle =====
+void appButtonHandler(String btn) {
+    tokenResetButton(btn)
+}
+
 void installed() { logCfg "installed"; state.installed = true; if (!state.accessToken) checkOAuth(); runIn(1, 'syncUIForced'); runIn(60, 'startFactReader'); initialize() }
 void updated() {
     logCfg "updated"

@@ -25,8 +25,17 @@ long now() { hub.now }
 void createAccessToken() {
     calls << "createAccessToken"
     if (!hub.oauthOn) throw new IllegalStateException("OAuth is not enabled for this App")
-    state.accessToken = "t"
+    state.accessToken = hub.tokens ? "token-000${hub.tokens}" : "t"
+    hub.tokens = (hub.tokens ?: 0) + 1
 }
+void revokeAccessToken() {
+    calls << "revoke"
+    if (!hub.oauthOn) throw new IllegalStateException("OAuth is not enabled for this App")
+    state.remove("accessToken")
+}
+void logCfg(m) { calls << "cfg: ${m}".toString() }
+void paragraph(String m) { calls << "paragraph" }
+void input(Map o = [:], String name, String type) { calls << "input ${name}".toString() }
 void httpGet(Map p, Closure c) {
     calls << "GET ${p.path}".toString()
     if (hub.getFails) throw new IOException("Connection refused")
@@ -88,6 +97,51 @@ hub = [oauthOn: false, typeId: 42, codeVersion: 7, postFails: true]
 s = load('oauth-self-enable.groovy', hub)
 check('save fails: fails', s.checkOAuth(), false)
 check('save fails: no second token attempt', s.binding.calls.count('createAccessToken'), 1)
+
+// resetAccessToken: each new token differs from the one before (the stub numbers them).
+hub = [oauthOn: true, typeId: 42, codeVersion: 7]
+s = load('oauth-self-enable.groovy', hub)
+s.checkOAuth()
+String before = s.binding.state.accessToken
+s.binding.calls.clear()
+check('reset returns true', s.resetAccessToken(), true)
+check('reset: revokes, then creates', s.binding.calls.findAll { it in ['revoke', 'createAccessToken'] }, ['revoke', 'createAccessToken'])
+String after = s.binding.state.accessToken
+check('reset: the token differs', after != before, true)
+check('reset: the old token is gone from state', s.binding.state.values().any { (it.toString().split(',') as List).contains(before) }, false)
+List<String> resetLogs = s.binding.calls.findAll { it.startsWith('cfg') }
+check('reset: one log line, the last 4 characters only',
+      [resetLogs.size(), resetLogs[0]?.endsWith("…${after.substring(after.length() - 4)}".toString()), resetLogs.any { it.contains(after) }],
+      [1, true, false])
+
+hub = [oauthOn: false, typeId: 42, codeVersion: 7]
+s = load('oauth-self-enable.groovy', hub)
+check('reset with OAuth off: revoke failure is not fatal, OAuth turned on', s.resetAccessToken(), true)
+
+hub = [oauthOn: false, typeId: null]
+s = load('oauth-self-enable.groovy', hub)
+check('reset, no token possible: false', s.resetAccessToken(), false)
+check('reset, no token possible: says so', s.binding.calls.contains('error: Access token reset: no new token was created'), true)
+
+// tokenResetInputs / tokenResetButton: a confirm row before the reset.
+hub = [oauthOn: true, typeId: 42, codeVersion: 7]
+s = load('oauth-self-enable.groovy', hub)
+s.checkOAuth()
+before = s.binding.state.accessToken
+s.binding.calls.clear()
+s.tokenResetInputs()
+check('page: one reset button', s.binding.calls, ['input btnTokenReset'])
+check('first press: handled, no reset', [s.tokenResetButton('btnTokenReset'), s.binding.state.accessToken], [true, before])
+s.binding.calls.clear()
+s.tokenResetInputs()
+check('page after first press: warning, confirm and cancel',
+      s.binding.calls, ['paragraph', 'input btnTokenResetYes', 'input btnTokenResetNo'])
+check('cancel: handled, no reset, row gone',
+      [s.tokenResetButton('btnTokenResetNo'), s.binding.state.accessToken, s.binding.state.containsKey('tokenResetAsked')], [true, before, false])
+s.tokenResetButton('btnTokenReset')
+check('confirm: handled', s.tokenResetButton('btnTokenResetYes'), true)
+check('confirm: new token, row gone', [s.binding.state.accessToken != before, s.binding.state.containsKey('tokenResetAsked')], [true, false])
+check('other buttons are not handled', s.tokenResetButton('btnPoll'), false)
 
 // ── github-version ──
 hub = [now: 10_000_000L]

@@ -17,7 +17,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 
-@Field static final String CODE_VERSION = "6.4.5"
+@Field static final String CODE_VERSION = "6.4.6"
 
 // API endpoint paths (all relative to HUB_BASE)
 @Field static final String HUB_BASE = "http://127.0.0.1:8080"
@@ -523,6 +523,7 @@ Map dashboardPage() {
             // onClick="openWindow(this)" with a hardcoded width=800 feature string — a cramped,
             // popup-blockable window, never a tab. Same technique as the App Code Editor link above.
             paragraph "<a href='${dashboardUrl}' target='_blank'>Open Dashboard</a> — interactive diagnostic dashboard (opens in a new tab)"
+            tokenResetInputs()
         }
 
         section("Documentation") {
@@ -735,6 +736,7 @@ Map apiSelfUpdate() {
 }
 
 void appButtonHandler(String btn) {
+    if (tokenResetButton(btn)) return
     if (btn == 'btnSelfUpdate') {
         Map r = selfUpdate()
         if (!r.success) state.selfUpdateError = r.error
@@ -5409,6 +5411,53 @@ private boolean checkOAuth() {
             return false
         }
     }
+}
+
+// Replaces the access token, so a leaked one stops working. Every URL that carries the old token
+// fails from now on, or within a minute for a token in use (the endpoint filter caches an accepted
+// token for 60 s). The log shows the last 4 characters of the new token only.
+private boolean resetAccessToken() {
+    try {
+        revokeAccessToken()
+    } catch (Exception e) {
+        logDebug "No token to revoke: ${e.message}"
+    }
+    state.remove("accessToken")
+    if (!checkOAuth()) {
+        logError "Access token reset: no new token was created"
+        return false
+    }
+    String t = state.accessToken as String
+    logCfg "Access token reset, the new one ends …${t.substring(Math.max(0, t.length() - 4))}"
+    return true
+}
+
+// The reset button for a page section that shows the app's URLs. A page can't show a dialog, so
+// the first press shows a warning with the confirm and cancel buttons in its place.
+private void tokenResetInputs() {
+    if (state.tokenResetAsked) {
+        paragraph "<b>Reset the access token?</b> The local and cloud URLs of this app change. " +
+            "Every open page, bookmark and client that uses them stops working until it is given a new URL from this page."
+        input "btnTokenResetYes", "button", title: "Yes, reset", width: 3
+        input "btnTokenResetNo", "button", title: "Cancel", width: 3
+    } else {
+        input "btnTokenReset", "button", title: "Reset access token"
+    }
+}
+
+// Handles the buttons of tokenResetInputs(); returns true when the button was one of them.
+private boolean tokenResetButton(String btn) {
+    if (btn == "btnTokenReset") {
+        state.tokenResetAsked = true
+    } else if (btn == "btnTokenResetNo") {
+        state.remove("tokenResetAsked")
+    } else if (btn == "btnTokenResetYes") {
+        state.remove("tokenResetAsked")
+        resetAccessToken()
+    } else {
+        return false
+    }
+    return true
 }
 
 // Async UI sync — used by scheduled job and lifecycle paths. Fire-and-forget.

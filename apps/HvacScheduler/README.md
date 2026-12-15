@@ -149,7 +149,7 @@ Through Maker API, a command with several arguments takes them comma-joined in o
 
 ## HTTP API
 
-The parent app serves the API with one OAuth token for all programs. The **API and access** page shows the base URL and token, and has **Reset token**. Requests from the local network are allowed by default; requests through the Hubitat cloud are refused until **Allow requests through the Hubitat cloud** is on.
+The parent app serves the API with one OAuth token for all programs. The **API and access** page shows the base URL and token, and has **Reset access token**, which asks for a confirmation first: every client using the old token stops working. Requests from the local network are allowed by default; requests through the Hubitat cloud are refused until **Allow requests through the Hubitat cloud** is on.
 
 | Route | Purpose |
 |---|---|
