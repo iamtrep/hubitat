@@ -82,6 +82,8 @@ What the sandbox allows, how Groovy and the JDK behave in it, what a code save r
 - **No class is imported for you.** *(probed 2.5.2.135, throwaway app and driver)*
   - On 2.5.2.135 a type annotation with any of `DataType`, `HubAction`, `HubMultiAction`, `Protocol`, `DeviceWrapper`, `ChildDeviceWrapper`, `Event`, `Hub`, `HexUtils`, `JsonSlurper`, `JsonOutput`, `Field`, `ConcurrentHashMap` and the other hub and JDK helpers fails to compile (`unable to resolve class DataType`) unless imported; only Groovy's own default packages (`groovy.util.XmlSlurper`) resolve.
   - The bare name `DataType` still works without an import, in apps and drivers, because the script has a `DataType` property holding `hubitat.zigbee.zcl.DataType`; bare `HubAction` or `Protocol` reads null.
+- **Code may define a method with a platform method's name, with any return type, and its own definition answers.** An app defining `String now()`, `void getLocation()`, `Integer getRequest()`, `def render(Map)`, `String getHubFiles(String)`, `List getTemperatureScale()` and `def timeToday(String, TimeZone)` compiled, and each call from the app returned the app's value *(probed 2.5.3.152, C-8 Pro, throwaway app)*; a driver defining `String now()`, `void getLocation()`, `Integer getDevice()` and `List getTemperatureScale()` did the same *(probed 2.5.3.153, C-8 Pro, throwaway driver)*.
+  - The bare `location`, and a driver's bare `device`, still read the platform's object when the code defines `getLocation()` or `getDevice()` *(probed 2.5.3.152, C-8 Pro, throwaway app; probed 2.5.3.153, C-8 Pro, throwaway driver)*. An app's own `getRequest()` and `getParams()` do replace `request` and `params` in its mapping handlers *(probed 2.5.3.152, C-8 Pro, throwaway app)*.
 
 ## Object introspection
 
@@ -190,8 +192,14 @@ The name rule and what each call does with a bad name differ *(probed 2.5.2.135â
 
 - The `IllegalArgumentException` message is "Invalid file name {name} valid characters are: a-z, A-Z, 0-9, - and _"; dots inside a name (`zz..txt`) are accepted *(probed 2.5.2.135, throwaway app)*.
   - `getHubFiles()` returns an ArrayList of `com.hubitat.hub.service.fileManager.FileManagerEntry` whose `name`, `type` (`file`), `size`, `date` (epoch milliseconds) and `id` are all Strings, readable by property or subscript (`entry["name"]`); `toMap()` has the keys `id`, `type`, `name`, `size`, `date`. A folder that does not exist lists nothing.
-  - With no argument the list also holds the File Manager folders, as entries whose `type` is `dir` beside the `file` entries *(probed 2.5.3.152, C-8 Pro, throwaway app)*.
+  - With no argument the list also holds the File Manager folders, as entries whose `type` is `dir` beside the `file` entries *(probed 2.5.3.152â€“2.5.3.153, C-8 Pro, throwaway app)*.
+  - A `dir` entry's `size` is `"0"` and it has no `date`: `toMap()` holds only `id`, `type`, `name`, `size` *(probed 2.5.3.153, C-8 Pro, throwaway app)*.
+  - `getHubFiles(folder)` lists that folder's files and subfolders, the same entry shapes; `folder/` lists the same, and `folder/sub` a nested folder *(probed 2.5.3.153, C-8 Pro, throwaway app)*.
   - An empty byte array writes an empty file, and null bytes do not throw.
+- **App code cannot read, write or delete a file inside a folder.** A name with a `/` is outside the rule *(probed 2.5.3.153, C-8 Pro, throwaway app)*:
+  - `uploadHubFile("folder/name", bytes)` throws nothing and writes nothing, neither in the folder nor at the top, and does not create a missing folder.
+  - `downloadHubFile` and `deleteHubFile` with `folder/name` throw `IllegalArgumentException` "Invalid file name folder/name valid characters are: a-z, A-Z, 0-9, - and _".
+  - `deleteHubFile(folder)` on a folder that holds a subfolder throws nothing and the folder stays.
 
 Append cost grows with file size: a one-row append took about 11 to 17 ms at 1 KB and 200 to 390 ms at 8 MB in an app on a C-8 Pro or a C-7, and copying the byte arrays directly was faster than the usual logger pattern (`new String(bytes) + row`, `getBytes()`) at larger sizes. Rule Machine's "Append to local file" (`actSubType` `getAppendLocalFile`) also slows with file size, so it rewrites the whole file as apps must. It appends the text with no newline *(probed 2.5.2.129, throwaway app)*.
 
