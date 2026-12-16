@@ -272,9 +272,12 @@ private void cachePut(String key, Object data) {
 // Each of these is a genuine parent-managed integration whose devices arrive in the bulk devicesList
 // with no parentAppId, so they classify via branch 2b. The name keeps them grouped as one integration
 // (without it branch 2b would treat them as standalone and drop them from the integration breakdown);
-// the conn corrects the connection type the isNetwork derivation can't infer. HomeKit's connection is
+// the conn corrects the connection type the isNetwork derivation can't infer. Cloud is never
+// derived: a parent-managed device with no LAN signal is "other" unless an entry here (Ecobee) or in
+// the File Manager override file says cloud. HomeKit's connection is
 // "homekit" (HAP-commissioned) and it's also the HomeKit Controller integration.
 @Field static final Map INTEGRATION_OVERRIDES = [
+    "ecobee integration": [conn: "cloud", name: "Ecobee"],
     "philips hue" : [conn: "lan_bridge", name: "Philips Hue"],
     "hue bridge"  : [conn: "lan_bridge", name: "Philips Hue"],
     "airplay"     : [conn: "lan_direct", name: "AirPlay"],
@@ -295,6 +298,20 @@ private void cachePut(String key, Object data) {
     "pushover driver",
     "mobile app device",
 ]
+
+// Built-in apps whose child devices are local software devices the hub does not flag isVirtual
+// (group devices, Motion Zone sensors, Hub Variables connectors). Matched on the parent app type
+// name, lowercased, version suffix ("-2.1") dropped, and only when the parent app is built-in.
+// Built-ins that do flag their devices (Room Lights, Scene, Thermostat Controller) need no entry.
+@Field static final Set<String> BUILTIN_LOCAL_APP_TYPES = [
+    "group",
+    "motion zone",
+    "hub variables",
+]
+
+// App type names of dashboards in /device/fullJson appsUsing. fullJson's own `dashboards` field
+// lists every classic dashboard on the hub for every device, so membership comes from appsUsing.
+@Field static final Set<String> DASHBOARD_APP_TYPES = ["Dashboard", "Easy Dashboard"]
 
 
 // User-customizable integration-overrides config file (optional, File Manager)
@@ -3616,11 +3633,17 @@ String cleanIntegrationName(String raw) {
 // Shared parent-app classification: override wins, else cleaned app name + LAN-signal-derived
 // connection. Used by classifyDevice (bulk pass, isLan = device.isNetwork) and enrichDevices
 // (fullJson pass, isLan = controllerType NET/LAN) so the two passes cannot drift.
+private boolean isBuiltinLocalApp(String appType, Boolean builtin) {
+    if (builtin != true || !appType) return false
+    return BUILTIN_LOCAL_APP_TYPES.contains(appType.trim().replaceFirst(/-[\d.]+$/, '').toLowerCase())
+}
+
 private Map classifyFromParentApp(String appType, String appLabel, boolean isLan, Boolean builtin) {
+    if (isBuiltinLocalApp(appType, builtin)) return [connectionType: CONN_VIRTUAL, integration: null, builtin: true]
     Map ov = lookupIntegration(appType) ?: (appLabel ? lookupIntegration(appLabel) : null)
     String raw = appType ?: appLabel
     String integration = (ov?.name) ? (String) ov.name : cleanIntegrationName(raw)
-    String connectionType = ov?.conn ? (String) ov.conn : (isLan ? CONN_LAN_DIRECT : CONN_CLOUD)
+    String connectionType = ov?.conn ? (String) ov.conn : (isLan ? CONN_LAN_DIRECT : CONN_OTHER)
     return [connectionType: connectionType, integration: integration ?: raw, builtin: builtin]
 }
 
@@ -3659,8 +3682,8 @@ Map classifyDevice(Map device, Map appLookup, Set communityDrivers) {
 
     // 2. Parent app lookup (parentAppId present in bulk list for some devices)
     //    Algorithm-primary: integration = cleanIntegrationName(appType), connectionType derived from
-    //    device.isNetwork signal (LAN ⇒ lan_direct, else cloud).  INTEGRATION_OVERRIDES supplies a
-    //    connection-type exception for the few the isNetwork signal can't derive (LAN bridges, AirPlay).
+    //    device.isNetwork signal (LAN ⇒ lan_direct, else other).  INTEGRATION_OVERRIDES supplies the
+    //    connection type the isNetwork signal can't derive (LAN bridges, AirPlay, cloud integrations).
     Object parentAppIdRaw = extractParentAppId(device)
     String normalizedParentAppId = normalizeAppLookupId(parentAppIdRaw)
     if (normalizedParentAppId) {
@@ -3672,8 +3695,8 @@ Map classifyDevice(Map device, Map appLookup, Set communityDrivers) {
     }
 
     // 2b. Override file by driver type name — the declarative path for standalone community devices
-    //     (no parent app) the derivation can't place: a LAN device the hub flags isNetwork=false would
-    //     mis-derive to cloud (or fall to Other), a cloud device with no signals falls to Other. Users
+    //     (no parent app) the derivation can't place: a LAN or cloud device with no signal
+    //     falls to Other. Users
     //     add e.g. {"awair": {"conn": "lan_direct"}} to the File Manager override file; matched by the
     //     same substring lookup used for parent-app names, so it wins over the isNetwork derivation.
     Map typeOverride = lookupIntegration(safeToString(device.type, ""))
@@ -3698,7 +3721,7 @@ Map classifyDevice(Map device, Map appLookup, Set communityDrivers) {
 // uncertainDevices: Map<String deviceId, Map appInfo> where appInfo may be null.
 // Primary signal: parentApp from fullJson (appType.name) — runs the same algorithm-primary logic as
 //   classifyDevice: integration = cleanIntegrationName(appType.name), connectionType derived from
-//   the controllerType signal (NET/LAN ⇒ lan_direct, else cloud); INTEGRATION_OVERRIDES supplies a conn exception.
+//   the controllerType signal (NET/LAN ⇒ lan_direct, else other); INTEGRATION_OVERRIDES supplies a conn exception.
 // Fallback signal: controllerType from fullJson.device (actual values: ZGB, MAT, LNK, etc.).
 // Results cached in CONTROLLER_TYPE_CACHE, persisted to state.controllerTypeCache — keyed by device
 // ID string, value is [parentAppTypeName, controllerType, ...] since parentApp is also stable for a
@@ -4644,6 +4667,17 @@ private Map<Long, Map> buildMeshFieldsMap(Map prefetchedDevices = null) {
  * @param did  The device id (passed separately because fj.device.id may be a Number type that needs casting)
  * @return     Slim Map with only the audit-scope fields, ready to accumulate
  */
+// Splits fullJson appsUsing into apps and dashboards (DASHBOARD_APP_TYPES); the count is of the
+// apps alone, so a dashboard is never counted as an app as well.
+private Map auditAppsAndDashboards(Map fj) {
+    List apps = [], dashboards = []
+    ((fj?.appsUsing ?: []) as List).each { Map a ->
+        if (DASHBOARD_APP_TYPES.contains(a.name)) dashboards << [id: (a.id as Long), name: a.label ?: a.name]
+        else apps << [id: (a.id as Long), label: a.label, name: a.name, disabled: a.disabled == true]
+    }
+    return [appsUsing: apps, dashboards: dashboards, appsUsingCount: apps.size()]
+}
+
 private Map extractAuditFields(Map fj, Long did) {
     Map dev = (fj?.device ?: [:]) as Map
 
@@ -4693,12 +4727,9 @@ private Map extractAuditFields(Map fj, Long did) {
     String protocol = controllerTypeLabel(fullJsonControllerType(fj))
 
     // Section A — cross-reference core
-    List appsUsing = ((fj?.appsUsing ?: []) as List).collect { Map a ->
-        [id: (a.id as Long), label: a.label, name: a.name, disabled: a.disabled == true]
-    }
-    List dashboards = ((fj?.dashboards ?: []) as List).collect { Map d ->
-        [id: (d.id as Long), name: d.name]
-    }
+    Map xref = auditAppsAndDashboards(fj)
+    List appsUsing = (List) xref.appsUsing
+    List dashboards = (List) xref.dashboards
     Map parentApp = (fj?.parentApp instanceof Map)
         ? [id: (fj.parentApp.id as Long), label: fj.parentApp.label, name: fj.parentApp.name]
         : null
@@ -4769,7 +4800,7 @@ private Map extractAuditFields(Map fj, Long did) {
 
         // Section A
         appsUsing:           appsUsing,
-        appsUsingCount:      (fj?.appsUsingCount as Integer) ?: appsUsing.size(),
+        appsUsingCount:      (Integer) xref.appsUsingCount,
         dashboards:          dashboards,
         parentApp:           parentApp
     ]

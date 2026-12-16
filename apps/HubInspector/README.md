@@ -201,7 +201,7 @@ A full inventory of every device on the hub.
 
 Two independent axes are inferred from Hubitat's device metadata:
 
-- **Connection** — how the hub reaches the device. Radio flags give the specific radio (Zigbee, Z-Wave, Matter, Bluetooth); otherwise it's derived from Hubitat's LAN flag (LAN ⇒ local, else cloud), with `Virtual` and `Hub Mesh` from their own flags. A small built-in table corrects the few the LAN flag can't infer — LAN bridges such as Philips Hue, Lutron, and Bond, plus AirPlay — and you can add your own via a File Manager config file. Anything left unresolved shows **Other**.
+- **Connection** — how the hub reaches the device. Radio flags give the specific radio (Zigbee, Z-Wave, Matter, Bluetooth); otherwise Hubitat's LAN flag gives `LAN`, with `Virtual` and `Hub Mesh` from their own flags. `Cloud` is shown only where it is known: a few built-in cloud drivers and integrations (Ecobee, OpenWeatherMap, Pushover, Mobile App) and your own entries in a File Manager config file. A small built-in table also corrects the LAN bridges the flag can't infer — Philips Hue, Lutron, Bond, plus AirPlay. Anything left unresolved, including an app's child device with no LAN flag, shows **Other**; add a config entry to name its connection.
 - **Integration** — *only* devices managed by a parent integration (a parent app, or a parent device created by one) get an integration name (its app/parent name). A bare driver — a radio device, a standalone cloud/LAN device, a virtual device — is **not** an integration, so this column is blank for it. (Hubitat treats integrations as apps, not drivers.)
 
 #### Customizing classification with the override file
@@ -210,7 +210,7 @@ When the automatic rules above get one of your integrations wrong, correct it wi
 
 Each entry's key is a substring matched (**case-insensitively** — the app lowercases keys for you) against a device's parent-app name, or — for a standalone device with no parent app — its driver type name. An entry may set either or both of:
 
-- `conn` — the connection type, one of `homekit`, `lan_direct`, `lan_bridge`, `cloud`, `virtual`, `hubmesh`, `other` (the radio types `zigbee`/`zwave`/`matter`/`bluetooth` are detected automatically and don't need overriding). Use it when the LAN flag derives the wrong type (e.g. a LAN bridge whose child devices look like `lan_direct`, or a local device the hub flags as cloud).
+- `conn` — the connection type, one of `homekit`, `lan_direct`, `lan_bridge`, `cloud`, `virtual`, `hubmesh`, `other` (the radio types `zigbee`/`zwave`/`matter`/`bluetooth` are detected automatically and don't need overriding). Use it when the LAN flag derives the wrong type (e.g. a LAN bridge whose child devices look like `lan_direct`, or a cloud integration shown as Other).
 - `name` — the integration display name, and the **opt-in that says "this device is part of an integration."** Use it to group several driver types under one integration — e.g. `Foo Switch`, `Foo Dimmer`, `Foo Pico` all reporting as a single "Foo".
 
 **`conn` alone vs `conn` + `name`:**

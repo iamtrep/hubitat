@@ -6481,8 +6481,8 @@ function buildAuditXref(allDevices) {
     const nm = d.label || d.name;
     const apps = d.appsUsingCount || 0;
     const dashs = (d.dashboards || []).length;
-    // Unreferenced: no app subscribers and no parent app (dashboard membership ignored)
-    if (apps === 0 && d.parentApp == null) {
+    // Unreferenced: no app, no dashboard and no parent app
+    if (apps === 0 && dashs === 0 && d.parentApp == null) {
       unreferenced.push({ id: d.id, name: nm, type: d.deviceTypeName, lastActivityTime: d.lastActivityTime, lastActivityTimeMs: d.lastActivityTimeMs, driverType: d.driverType });
     }
     if (d.orphan) meshOrphans.push({ id: d.id, name: nm });

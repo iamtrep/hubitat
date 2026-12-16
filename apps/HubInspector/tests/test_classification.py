@@ -18,7 +18,7 @@ Mirrors the Groovy logic in:
 Model under test (v5.60.0): the override map holds ONLY the connection types the
 isNetwork derivation can't infer. Everything else rides on the derivation —
 name from cleanIntegrationName, built-in/community from the hub's appInfo.user
-flag, conn from device.isNetwork (LAN ⇒ lan_direct, else cloud). Built-in cloud
+flag, conn from device.isNetwork (LAN ⇒ lan_direct, else other). Built-in cloud
 device drivers with no derivation signal at all (OpenWeatherMap) are enumerated in
 BUILTIN_CLOUD_DRIVERS. The File Manager config is the user escape hatch for
 additional connection-type exceptions, matched against the parent-app name or —
@@ -48,6 +48,7 @@ CONN_OTHER      = "other"
 # and a conn-only override would demote them to standalone. The conn also fixes the connection type the
 # isNetwork derivation can't infer (bridges → lan_bridge; AirPlay isNetwork=false but local → lan_direct).
 INTEGRATION_OVERRIDES = [
+    ("ecobee integration", CONN_CLOUD, "Ecobee"),
     ("philips hue", CONN_LAN_BRIDGE,  "Philips Hue"),
     ("hue bridge",  CONN_LAN_BRIDGE,  "Philips Hue"),
     ("airplay",     CONN_LAN_DIRECT,  "AirPlay"),
@@ -201,11 +202,11 @@ def classify_device(
         ov = lookup_integration_with_map(app_type, overrides) or lookup_integration_with_map(app_label, overrides)
         # Name: override name wins ONLY if present; otherwise cleaned parent-app name.
         integration = ov[1] if (ov and ov[1]) else clean_integration_name(raw)
-        # Conn: override conn wins ONLY if present; otherwise LAN signal ⇒ local, else cloud.
+        # Conn: override conn wins ONLY if present; otherwise LAN signal ⇒ local, else other.
         if ov and ov[0] is not None:
             conn = ov[0]
         else:
-            conn = CONN_LAN_DIRECT if device.get("isNetwork") else CONN_CLOUD
+            conn = CONN_LAN_DIRECT if device.get("isNetwork") else CONN_OTHER
         return (conn, integration or raw)
 
     # 2b. Override file matched on driver type name (standalone device, no parent app).
@@ -325,32 +326,32 @@ def test_virtual_flag():
 # the algorithm derives the right (conn, name) from isNetwork + cleanIntegrationName
 # alone — the whole reason the override map stays lean.
 
-def test_derive_yolink_cloud():
-    """YoLink Device Service, no isNetwork → (cloud, "YoLink")."""
+def test_derive_yolink_other():
+    """YoLink Device Service, no isNetwork → (other, "YoLink"): cloud is never derived."""
     app = {"type": "YoLink Device Service", "user": True}
     conn, name = classify_device({}, app)
-    assert conn == CONN_CLOUD
+    assert conn == CONN_OTHER
     assert name == "YoLink"
 
 
-def test_derive_bhyve_cloud():
-    """B-Hyve → (cloud, "B-Hyve") — no stripping needed."""
+def test_derive_bhyve_other():
+    """B-Hyve → (other, "B-Hyve") — no stripping needed."""
     app = {"type": "B-Hyve", "user": True}
     conn, name = classify_device({}, app)
-    assert conn == CONN_CLOUD
+    assert conn == CONN_OTHER
     assert name == "B-Hyve"
 
 
-def test_derive_sonoff_cloud():
-    """Sonoff Wifi Device Manager → (cloud, "Sonoff Wifi")."""
+def test_derive_sonoff_other():
+    """Sonoff Wifi Device Manager → (other, "Sonoff Wifi")."""
     app = {"type": "Sonoff Wifi Device Manager", "user": True}
     conn, name = classify_device({}, app)
-    assert conn == CONN_CLOUD
+    assert conn == CONN_OTHER
     assert name == "Sonoff Wifi"
 
 
 def test_derive_ecobee_cloud():
-    """Ecobee Integration (built-in) → (cloud, "Ecobee") — no entry needed."""
+    """Ecobee Integration (built-in) → (cloud, "Ecobee") from its override entry."""
     app = {"type": "Ecobee Integration", "user": False}
     conn, name = classify_device({}, app)
     assert conn == CONN_CLOUD
@@ -381,11 +382,11 @@ def test_derive_sonos_lan_direct():
     assert name == "Sonos"
 
 
-def test_derive_samsung_smartthings_cloud():
-    """Samsung SmartThings, no isNetwork → (cloud, "Samsung SmartThings") — name unchanged by cleaner."""
+def test_derive_samsung_smartthings_other():
+    """Samsung SmartThings, no isNetwork → (other, "Samsung SmartThings") — name unchanged by cleaner."""
     app = {"type": "Samsung SmartThings"}
     conn, name = classify_device({}, app)
-    assert conn == CONN_CLOUD
+    assert conn == CONN_OTHER
     assert name == "Samsung SmartThings"
 
 
@@ -451,9 +452,9 @@ def test_bridge_bond():
 
 def test_airplay_lan_direct():
     """AirPlay devices carry MAC-format DNIs with isNetwork=false — without the override they'd
-    mis-derive to cloud. The override forces lan_direct."""
+    show other. The override forces lan_direct."""
     app = {"type": "AirPlay", "user": True}
-    conn, name = classify_device({}, app)  # no isNetwork → would derive cloud
+    conn, name = classify_device({}, app)  # no isNetwork → would derive other
     assert conn == CONN_LAN_DIRECT
     assert name == "AirPlay"
 
@@ -611,9 +612,9 @@ def test_merge_name_only_entry():
 
 
 def test_merge_empty_user_config():
-    """Empty user dict → merged map equals built-in defaults (6 conn-only exceptions)."""
+    """Empty user dict → merged map equals built-in defaults (7 entries)."""
     merged = merge_overrides(INTEGRATION_OVERRIDES, {})
-    assert len(merged) == len(INTEGRATION_OVERRIDES) == 6
+    assert len(merged) == len(INTEGRATION_OVERRIDES) == 7
     for (kw, conn, name), (bkw, bconn, bname) in zip(merged, INTEGRATION_OVERRIDES):
         assert kw == bkw
         assert conn == bconn
