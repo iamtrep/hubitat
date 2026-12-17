@@ -3721,7 +3721,7 @@ Map classifyDevice(Map device, Map appLookup, Set communityDrivers) {
 // uncertainDevices: Map<String deviceId, Map appInfo> where appInfo may be null.
 // Primary signal: parentApp from fullJson (appType.name) — runs the same algorithm-primary logic as
 //   classifyDevice: integration = cleanIntegrationName(appType.name), connectionType derived from
-//   the controllerType signal (NET/LAN ⇒ lan_direct, else other); INTEGRATION_OVERRIDES supplies a conn exception.
+//   the LAN signal (network flag or controllerType NET/LAN ⇒ lan_direct, else other); INTEGRATION_OVERRIDES supplies a conn exception.
 // Fallback signal: controllerType from fullJson.device (actual values: ZGB, MAT, LNK, etc.).
 // Results cached in CONTROLLER_TYPE_CACHE, persisted to state.controllerTypeCache — keyed by device
 // ID string, value is [parentAppTypeName, controllerType, ...] since parentApp is also stable for a
@@ -3748,11 +3748,16 @@ Map enrichDevices(Map uncertainDevices, Set communityAppTypeNames = [] as Set) {
         }
         // Entries written before controllerType was read from fullJson.device hold a blank value; re-fetch.
         if (cachedEntry != null && cachedEntry.ctSrc != "device") cachedEntry = null
+        // Entries written before the network flag was cached lack `net`; re-fetch.
+        if (cachedEntry != null && cachedEntry.net == null) cachedEntry = null
 
         String parentAppTypeName = cachedEntry?.parentAppTypeName
         String ct = cachedEntry?.controllerType
         String connHint = cachedEntry?.connHint  // community developer override via updateDataValue("hubdiag:conn", ...)
         Boolean isBuiltin = null  // set from parentApp.appType.user when fetched live
+        // The hub's network flag (fullJson device.network = devicesList isNetwork). LAN integrations
+        // such as Kasa set it with a null controllerType, so the flag is the LAN signal for them.
+        boolean isNet = cachedEntry?.net == "true"
 
         if (!cachedEntry) {
             try {
@@ -3771,6 +3776,7 @@ Map enrichDevices(Map uncertainDevices, Set communityAppTypeNames = [] as Set) {
                     isBuiltin = !(appTypeObj.user == true)
                 }
                 ct = fullJsonControllerType(full)
+                isNet = (full?.device instanceof Map) && ((Map) full.device).network == true
                 // Check for community driver classification hint: updateDataValue("hubdiag:conn", "cloud|lan_direct|lan_bridge|homekit")
                 try {
                     String dataJson = safeToString(full?.device?.dataJson, "")
@@ -3784,6 +3790,7 @@ Map enrichDevices(Map uncertainDevices, Set communityAppTypeNames = [] as Set) {
                     parentAppTypeName: parentAppTypeName ?: "",
                     controllerType: ct ?: "",
                     ctSrc: "device",
+                    net: isNet ? "true" : "false",
                     connHint: connHint ?: "",
                     builtin: isBuiltin == null ? "" : (isBuiltin ? "true" : "false")
                 ]
@@ -3811,7 +3818,7 @@ Map enrichDevices(Map uncertainDevices, Set communityAppTypeNames = [] as Set) {
 
         // Primary: parent-app classification — same rules as classifyDevice branch 2.
         if (parentAppTypeName) {
-            result[idStr] = classifyFromParentApp(parentAppTypeName, null, (ct == "NET" || ct == "LAN"), isBuiltin)
+            result[idStr] = classifyFromParentApp(parentAppTypeName, null, (ct == "NET" || ct == "LAN" || isNet), isBuiltin)
             return
         }
 
