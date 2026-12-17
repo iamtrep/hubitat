@@ -68,6 +68,8 @@ class E2E:
     def __init__(self, t, rig, post_read=None):
         self.t, self.rig = t, rig
         self.sim = rig.hub_ip.startswith("127.0.0.1")
+        # On a sim (rig.clock.is_sim) the waits below move the sim's clock instead of sleeping; on a hub they sleep.
+        self.clock = rig.clock
         self.ids = {}
         self.post_read = post_read
 
@@ -108,7 +110,7 @@ class E2E:
             raise ValueError("Maker API splits command arguments at commas")
         if not self.rig.maker_send(self.rig.label_to_id[device], "logLine", [level, msg]):
             self.t.fail(f"{device} logLine({level}, {msg}) refused")
-        time.sleep(0.2)
+        self.clock.pass_time(0.2)
 
     # ── outputs ──
     def notifications(self):
@@ -121,15 +123,33 @@ class E2E:
 
     def wait(self, what, probe, timeout=30):
         """Polls probe() until it gives a true value; fails the case on timeout."""
-        deadline = time.time() + timeout
+        got = self._poll(probe, timeout, 0.5)
+        if not got:
+            self.t.fail(f"timed out after {timeout}s waiting for {what}")
+        return got
+
+    def _poll(self, probe, timeout, interval):
+        """probe() until true or `timeout` passed on the target's clock. A hub sleeps `interval` between
+        reads; a sim reads once it is idle, then jumps its clock to the next due job (nothing in flight,
+        so nothing changes before it)."""
+        c = self.clock
+        if not c.is_sim:
+            deadline = time.time() + timeout
+            while True:
+                got = probe()
+                if got or time.time() > deadline:
+                    return got
+                time.sleep(interval)
+        c.settle()
+        deadline = c.now() + timeout
         while True:
             got = probe()
             if got:
                 return got
-            if time.time() > deadline:
-                self.t.fail(f"timed out after {timeout}s waiting for {what}")
+            now = c.now()
+            if now >= deadline:
                 return None
-            time.sleep(0.5)
+            c.wait_change(deadline - now)
 
     def warm_up(self, prefix):
         """Logs a new line every 2 s until one reaches the file; returns the try it took."""
@@ -149,13 +169,7 @@ class E2E:
 
     def wait_quiet(self, probe, timeout):
         """As wait, but a timeout is no failure: for a retry loop's single try."""
-        deadline = time.time() + timeout
-        while time.time() <= deadline:
-            got = probe()
-            if got:
-                return got
-            time.sleep(0.25)
-        return None
+        return self._poll(probe, timeout, 0.25)
 
     def gaps(self):
         """The gaps the main page shows for the local bridge (0 when none)."""
@@ -443,7 +457,7 @@ def main(argv):
     held0, merged0 = e.count(f"f:{fi}:limitedForIncident"), e.count(f"f:{fi}:merged")
     for _ in range(3):
         e.emit(EMIT, "warn", f"{tag('I1')} keeps coming back")
-    if e.notified(f"e2e incident: [") and e.wait("two repeats held back and merged into the incident",
+    if e.notified("e2e incident: [") and e.wait("two repeats held back and merged into the incident",
                                                  lambda: e.count(f"f:{fi}:limitedForIncident") >= held0 + 2
                                                  and e.count(f"f:{fi}:merged") >= merged0 + 2, COUNT_WAIT):
         t.ok("repeats held back by dedupe still count in their incident")

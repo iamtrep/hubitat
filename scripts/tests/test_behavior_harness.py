@@ -45,7 +45,7 @@ def tally():
 def step(step, rig, clock=None):
     t = tally()
     ticks = iter(clock or [0, 100])
-    h.run_step(step, "action", rig, t, sleep=lambda s: None, now=lambda: next(ticks))
+    h.run_step(step, "action", rig, t, h.WallClock(sleep=lambda s: None, now=lambda: next(ticks)))
     return t
 
 
@@ -184,12 +184,138 @@ def test_run_case_waits_after_an_empty_setup_when_the_spec_asks():
         def matches(self, *a, **k): return False
 
     case = {"name": "c", "setup_wait_seconds": 3, "wait_seconds": 0, "allow_warnings": True}
-    h.run_case(case, FakeRig(), tally(), "App", lambda: (Cap(), Cap()), sleep=waits.append)
+    h.run_case(case, FakeRig(), tally(), "App", lambda: (Cap(), Cap()), h.WallClock(sleep=waits.append))
     assert waits == [3, 0]
     waits.clear()
     h.run_case({"name": "c", "wait_seconds": 0, "allow_warnings": True},
-               FakeRig(), tally(), "App", lambda: (Cap(), Cap()), sleep=waits.append)
+               FakeRig(), tally(), "App", lambda: (Cap(), Cap()), h.WallClock(sleep=waits.append))
     assert waits == [0]
+
+
+class FakeSim(h.SimClock):
+    """A SimClock against a scripted sim: a clock (ms), jobs due at given times
+    (a job may schedule another, `then`: [delay ms]), and a journal."""
+
+    def __init__(self, journal=(), idle_code=200, jobs=(), then=None):
+        super().__init__("127.0.0.1:1", None, tally(), sleep=lambda s: None)
+        self.calls, self.entries, self.idle_code = [], list(journal), idle_code
+        self.t_ms, self.jobs, self.then, self.fired = 1_000_000, sorted(jobs), dict(then or {}), []
+
+    def _run_due(self):
+        while self.jobs and self.jobs[0] <= self.t_ms:
+            at = self.jobs.pop(0)
+            self.fired.append(at)
+            for d in self.then.pop(at, []):
+                self.jobs = sorted(self.jobs + [self.t_ms + d])
+
+    def _json(self, path, body=None, timeout=None):
+        self.calls.append((path.split("?")[0], body))
+        if path.startswith("/sim/idle"):
+            if self.idle_code != 200:
+                return 504, {"why": "stall", "pending": []}
+            self._run_due()
+            return 200, {"idle": True, "seq": 9, "now": self.t_ms, "nextDue": self.jobs[0] if self.jobs else None}
+        if path.startswith("/sim/clock"):
+            self.t_ms += body["advanceMs"]
+            return 200, {"success": True}
+        if path.startswith("/sim/info"):
+            return 200, {"sim": True, "seq": 5, "now": self.t_ms}
+        if path.startswith("/sim/journal"):
+            since = int(path.split("since=")[1].split("&")[0])
+            got = [e for e in self.entries if e["seq"] > since]
+            return 200, {"entries": got, "next": got[-1]["seq"] if got else since}
+        raise AssertionError(path)
+
+
+T0 = 1_000_000
+
+
+def test_sim_passes_declared_time_jumping_job_to_job():
+    # a job at +3 s schedules one 2 s later (+5 s, inside the window); one at +9 s is outside it
+    sim = FakeSim(jobs=[T0 + 3000, T0 + 9000], then={T0 + 3000: [2000]})
+    sim.pass_time(6)
+    assert sim.fired == [T0 + 3000, T0 + 5000]
+    assert [b["advanceMs"] for p, b in sim.calls if p == "/sim/clock"] == [3000, 2000, 1000]
+    assert sim.t_ms == T0 + 6000
+    sim.calls.clear()
+    sim.pass_time(0)
+    assert [p for p, _ in sim.calls] == ["/sim/idle"]
+
+
+def test_sim_pass_time_with_nothing_due_is_one_jump():
+    sim = FakeSim()
+    sim.pass_time(14)
+    assert [b["advanceMs"] for p, b in sim.calls if p == "/sim/clock"] == [14000]
+
+
+def test_sim_that_never_idles_fails_the_case():
+    sim = FakeSim(idle_code=504)
+    sim.settle()
+    assert sim.t.failed == 1
+
+
+def test_await_on_a_sim_jumps_to_the_job_that_changes_the_value():
+    sim = FakeSim(jobs=[T0 + 7000])
+
+    class Rig(FakeRig):
+        def current_attribute(self, label, attr):
+            return "on" if sim.fired else "off"
+    t = tally()
+    h.run_step({"await": {"device": "test-pump", "attribute": "switch", "value": "on", "timeout_seconds": 30}},
+               "action", Rig(), t, sim)
+    assert t.failed == 0
+    assert [b["advanceMs"] for p, b in sim.calls if p == "/sim/clock"] == [7000]
+
+
+def test_await_on_a_sim_times_out_on_its_clock():
+    sim, t = FakeSim(jobs=[T0 + 60000]), tally()
+    h.run_step({"await": {"device": "test-pump", "attribute": "switch", "value": "on", "timeout_seconds": 2}},
+               "action", FakeRig(attr="off"), t, sim)
+    assert t.failed == 1
+    assert sim.fired == []
+    assert sim.t_ms == T0 + 2000
+
+
+def test_journal_signatures_match_capture_frames():
+    log = {"kind": "log", "app": 10, "msg": "a <b> & 'c'"}
+    assert h.frame_matches(h.journal_signature(log), {"id": 10, "msg": "a &lt;b&gt; &amp; &apos;c&apos;"})
+    assert not h.frame_matches(h.journal_signature(log), {"id": 11, "msg": "a <b> & 'c'"})
+    cut = {"kind": "log", "dev": 7, "msg": "x" * 500 + "…"}
+    assert h.frame_matches(h.journal_signature(cut), {"id": 7, "msg": "x" * 600})
+    evt = {"kind": "event", "dev": 7, "name": "switch", "value": "on"}
+    assert h.frame_matches(h.journal_signature(evt), {"deviceId": 7, "name": "switch", "value": "on"})
+    assert not h.frame_matches(h.journal_signature(evt), {"deviceId": 7, "name": "switch", "value": "off"})
+    loc = {"kind": "event", "dev": None, "location": True, "name": "mode", "value": "Away"}
+    assert h.frame_matches(h.journal_signature(loc), {"deviceId": 0, "name": "mode", "value": "Away"})
+
+
+def test_missing_frames_counts_repeats():
+    e = {"kind": "event", "dev": 7, "name": "switch", "value": "on"}
+    frame = {"deviceId": 7, "name": "switch", "value": "on"}
+    assert h.missing_frames([e, e], [frame]) != []
+    assert h.missing_frames([e, e], [frame, frame]) == []
+    assert h.missing_frames([], []) == []
+
+
+def test_sim_case_is_judged_only_once_the_captures_hold_the_journal():
+    journal = [{"seq": 6, "kind": "log", "app": 10, "msg": "late line"}]
+    sim = FakeSim(journal)
+    cap = logs()
+    sim.CAPTURE_GUARD_S = 0
+    sim.sync_captures(5, cap, events())
+    assert sim.t.failed == 1
+    sim = FakeSim(journal)
+    cap = logs(("SUT", "info", "late line"))
+    cap._messages[0]["id"] = 10
+    sim.sync_captures(5, cap, events())
+    assert sim.t.failed == 0
+
+
+def test_a_hub_is_never_asked_whether_it_is_a_sim():
+    class Opener:
+        def open(self, *a, **k):
+            raise AssertionError("a hub address was asked /sim/info")
+    assert isinstance(h.clock_for({"hub_ip": "192.0.2.5"}, "192.0.2.5", Opener(), tally()), h.WallClock)
 
 
 if __name__ == "__main__":
