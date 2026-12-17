@@ -827,10 +827,14 @@ private void migrateLegacyLabel() {
 }
 
 // /hub2/hubData (hub alerts, model, cloud-controller flag) takes about a second to build and
-// several endpoints read it, so one page load would fetch it repeatedly without this.
+// several endpoints read it, so one page load would fetch it repeatedly without this. A failed
+// read is remembered for the same 30 s: one dashboard load has four readers, and on a hub too
+// busy to answer each would otherwise wait out its own timeout.
 Map fetchHubData() {
+    if (cachePeek('hubDataFailed', HUB_DATA_CACHE_TTL_MS)) return null
     return (Map) cachedFetch('hubData', HUB_DATA_CACHE_TTL_MS) {
         Map r = hubMapRequest(HUB_DATA_PATH, "hub data", 10)
+        if (!r.ok) cachePut('hubDataFailed', [failed: true])
         return r.ok ? r.data : null
     }
 }
@@ -1822,9 +1826,10 @@ private Map hubMapRequest(String path, String name, int timeout = 30, boolean al
 }
 
 /**
- * Inner helper. allowRetry=true on first call; recurse with false after a transient error
- * (SocketTimeoutException, ConnectException) so we get exactly one retry per request, no more.
- * Permanent errors (4xx, malformed responses, sandbox issues) skip retry — pointless and noisy.
+ * Inner helper. allowRetry=true on first call; recurse with false after a refused connection
+ * (ConnectException) so we get exactly one retry per request, no more. A timeout is not retried:
+ * a hub that took the whole timeout to not answer is busy, and asking again doubles the wait
+ * and adds to its load. Permanent errors (4xx, malformed responses, sandbox issues) skip retry too.
  */
 private Object hubRequestInternal(String path, String name, String type, int timeout, boolean allowRetry) {
     long start = now()
@@ -1848,7 +1853,7 @@ private Object hubRequestInternal(String path, String name, String type, int tim
         return type == "json" ? (result ?: [:]) : result
     } catch (Exception e) {
         String exClass = getObjectClassName(e)
-        boolean isTransient = (exClass == 'java.net.SocketTimeoutException' || exClass == 'java.net.ConnectException')
+        boolean isTransient = (exClass == 'java.net.ConnectException')
         if (allowRetry && isTransient) {
             logNet "Transient error fetching ${name} (${exClass}); retrying once"
             return hubRequestInternal(path, name, type, timeout, false)
@@ -2343,9 +2348,15 @@ Map fetchBackups() {
     ]
 }
 
+// A failed read is remembered for HUB_DATA_CACHE_TTL_MS, so loads in quick succession on a
+// busy hub don't each wait out the timeout.
 List fetchHubMessages() {
+    if (cachePeek('hubMessagesFailed', HUB_DATA_CACHE_TTL_MS)) return []
     Map wrap = hubMapRequest(HUB_MESSAGES_PATH, "hub messages", 5)
-    if (!wrap.ok) return []
+    if (!wrap.ok) {
+        cachePut('hubMessagesFailed', [failed: true])
+        return []
+    }
     return ((wrap.data.messages as List) ?: []).collect { Object m ->
         if (m instanceof Map) return m
         return [text: m?.toString()]

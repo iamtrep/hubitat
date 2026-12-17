@@ -95,7 +95,7 @@ TTLs are proportional to how fast the underlying metric actually moves, sized so
 | `HUB_LIST_CACHE_TTL_MS` | 2 min | apps list (every path, via `fetchAppsList()`); devices list and device types for the Devices tab, snapshots and Performance (`fetchDevicesList()`, `buildCommunityDriverSet()`) | Large payloads; topology only changes on install/remove. One dashboard load or snapshot reads the apps list once. A fresh read refreshes the shared slot. The audit's finalize phase passes its own fresh devices list. |
 | `DASHBOARD_DEVICES_MAX_AGE_MS` | 5 min | devices list and device types, Dashboard path only | The devices list is the dashboard's slowest read, and a tab returning after the SPA's 2-minute cache would always miss a 2-minute slot. Device counts tolerate a few minutes. |
 | `RUNTIME_STATS_CACHE_TTL_MS` | 30 s | `/logs/json` runtime stats, read through `fetchRuntimeStats()` by the Network, Apps (`analyzeApps`) and Performance builds | The slowest read the app makes, and Network uses it only for `uptime`. Checkpoints (`doCreateCheckpoint`) and Compare -> Now pass `fresh = true`, which reads live and refreshes the slot; the async checkpoint chain keeps its own 60 s request. A failed read is not cached. |
-| `HUB_DATA_CACHE_TTL_MS` | 30 s | `/hub2/hubData`: hub alerts, model, cloud-controller flag | Slow to build and read by several endpoints; 30 s folds one page load's reads into one fetch while alerts stay current. |
+| `HUB_DATA_CACHE_TTL_MS` | 30 s | `/hub2/hubData`: hub alerts, model, cloud-controller flag | Slow to build and read by several endpoints; 30 s folds one page load's reads into one fetch while alerts stay current. A failed read is remembered for 30 s (key `hubDataFailed`), so the other readers in the same load don't each wait out the timeout on a busy hub; `/hub/messages` does the same (key `hubMessagesFailed`, not cached on success). |
 | `CPU_INFO_CACHE_TTL_MS` | 60 s | `/hub/cpuInfo`: core count, and the 1-minute load average parsed from the same response | Core count is constant per install; the 1-minute load average sets the TTL. |
 | `LOAD_THRESHOLD_CACHE_TTL_MS` | 5 min | platform load threshold | Rarely changes. |
 | `LOAD_THRESHOLD_CACHE_TTL_MS` (key `reliability`) | 5 min | `/hub/reliability/checkins` (Troubleshooting Center findings, Health payload only; firmware 2.5.3.104+) | Every read runs a hub scan of 0.5-1 s, so the slot bounds it to one scan per 5 min however many tabs, reports or exports ask. A failed read is cached as `[unavailable: true]`, the one slot that caches a miss: an uncached failure logs an error on every Health load. |
@@ -170,6 +170,8 @@ Use:
 - `hubRequest()` for text responses or non-map JSON payloads
 - `hubRequestInternal()` only as shared infrastructure, not as a normal call site for new feature code
 - `reqData()` as a short form of `hubMapRequest()` that returns the data or `null`
+
+The wrappers retry once after a refused connection (`ConnectException`), never after a timeout: a hub that used the whole timeout is busy, and asking again doubles the wait and adds load.
 
 **Array vs map responses:** `hubMapRequest()` always casts its result to `Map`. If an endpoint returns a JSON array, this silently produces an empty map or throws at the call site. Use `hubRequest()` for any endpoint that returns an array, then check `instanceof List` before casting:
 
