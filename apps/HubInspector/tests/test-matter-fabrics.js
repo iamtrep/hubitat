@@ -42,7 +42,8 @@ const harness = [
   extractBlock('function matterHealth('),
   extractBlock('function matterBorderRouters('),
   extractBlock('function matterFabricView('),
-  'module.exports = { matterPairingHints, matterFabricView, matterEui64Mac, matterBorderRouters, matterHealth };'
+  extractBlock('const MATTER_RADIO_BASIS='),
+  'module.exports = { MATTER_RADIO_BASIS, matterPairingHints, matterFabricView, matterEui64Mac, matterBorderRouters, matterHealth };'
 ].join('\n');
 const tmp = path.join(os.tmpdir(), 'hd_matter_fabrics_' + process.pid + '.js');
 fs.writeFileSync(tmp, harness);
@@ -135,6 +136,39 @@ t('online device the search does not list: online-unlisted, on our fabric by its
 t('an offline device is never put on our fabric without a record', () => {
   assert.strictEqual(dev(3).fabrics.includes(OUR), false);
   assert.strictEqual(dev(5).fabrics.length, 0);
+});
+t('radio: the host name decides first, then SII/SAI, then IPv4', () => {
+  // A Wi-Fi or Ethernet node names its host by its 48-bit MAC (12 hex digits), a Thread node by
+  // its 64-bit extended address (16). A Wi-Fi node can answer with IPv6 addresses only.
+  const one = (server, ip4, ip6, txt) => M.matterFabricView({
+    ourFabric: OUR, details: { devices: [{ id: 1, name: 'x', nodeId: 1, online: true }] }, matterDevices: [],
+    operational: [{ name: OUR + '-' + hex(1), server, ip4, ip6, txt }], commissionable: [], seen: {}, controllerHosts: []
+  }).devices[0];
+  const is = (d, thread, basis) => { assert.strictEqual(d.thread, thread); assert.strictEqual(d.radioBasis, basis); };
+  is(one('96FE92E0EB95.local.', [], ['fd00::2'], { T: '1' }), false, 'mac-host');
+  is(one('96FE92E0EB95.local.', [], ['fd00::2'], { SII: '800' }), false, 'mac-host');
+  is(one('5A24446DCCC3E050.local.', [], ['fd00::3'], { SII: '800', SAI: '2000' }), true, 'thread-keys');
+  is(one('5A24446DCCC3E050.local.', [], ['fd00::3'], {}), true, 'thread-host');
+  is(one('B2719AA85B860000.local.', ['192.0.2.226'], [], { T: '1' }), false, 'ipv4');
+  is(one('kasa-plug.local.', [], ['fd00::4'], { T: '1' }), null, null);
+});
+t('radio: scrubbed real scans label every host as independent evidence does', () => {
+  // fixtures/matter-scans-lan.json: real _matter._tcp records (scrubbed) whose radio is known
+  // from evidence the rule does not use; includes a Wi-Fi host that answered IPv6 only and one
+  // whose IPv4 the hub's search dropped.
+  const fx = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'matter-scans-lan.json'), 'utf8'));
+  const wrong = [];
+  fx.scans.forEach(s => {
+    const seen = {}, devices = s.hosts.map((h, i) => { seen[String(i + 1)] = { server: h.server }; return { id: i + 1, name: h.server, nodeId: null, online: false }; });
+    const view = M.matterFabricView({ ourFabric: OUR, details: { devices }, matterDevices: [], operational: s.operational,
+      commissionable: [], seen, controllerHosts: [] });
+    s.hosts.forEach((h, i) => {
+      const d = view.devices.find(x => x.id === i + 1), got = d.thread;
+      if (got !== (h.expect === 'thread')) wrong.push(s.source + ' ' + h.server + ' expected ' + h.expect + ', got ' + got);
+      if (!M.MATTER_RADIO_BASIS[d.radioBasis]) wrong.push(s.source + ' ' + h.server + ' has no hover text for ' + d.radioBasis);
+    });
+  });
+  assert.deepStrictEqual(wrong, []);
 });
 t('a Matter device absent from Matter Details is reported missing', () => {
   assert.deepStrictEqual(v.missing.map(d => d.id), [7]);

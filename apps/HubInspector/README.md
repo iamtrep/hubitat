@@ -414,7 +414,7 @@ Enabled / installed flags, network state, fabric ID, device count, and per-inter
 
 **Scan Matter fabrics** shows which Matter networks (fabrics) each Matter device is on. A device paired to several controllers (this hub, another hub, Apple Home, Google Home) is on one fabric per controller, and announces itself on the network once per fabric. The scan reads those announcements with the hub's mDNS search; the first scan after the hub starts takes up to 30 s, later ones about a second.
 
-- **Fabrics by Device**: per device, the fabrics it announces, Thread or Wi-Fi/Ethernet, whether a pairing window is open (Wi-Fi devices only; Thread devices don't announce it), and a status:
+- **Fabrics by Device**: per device, the fabrics it announces, Thread or Wi-Fi/Ethernet (inferred from its host name, Thread timing keys or IPv4 address; hover for which), whether a pairing window is open (Wi-Fi devices only; Thread devices don't announce it), and a status:
   - *Online on this hub's fabric*.
   - *Offline in Matter Details, but advertising on this hub's fabric*: the device is reachable; the hub has no session with it.
   - *Online on this hub's fabric; the device is not announcing itself*: some devices stop announcing while they keep their session with the hub. Not a fault. An online device is always listed on this hub's fabric, because the hub's session with it exists only there; its other fabrics stay unknown until it announces them.

@@ -1,0 +1,2524 @@
+{
+ "about": "Scrubbed _matter._tcp records from Hub Inspector scans of two hubs on one LAN. Host names, fabric ids, node ids and addresses are replaced with stand-ins of the same shape; TXT keys are kept. expect is the radio from evidence outside the rule: IPv4, the LAN on-link prefix or a link-local EUI-64 of the host MAC means wifi, the prefix routed via the Thread border routers means thread.",
+ "scans": [
+  {
+   "source": "scan 0",
+   "operational": [
+    {
+     "name": "8D62C21EE30F14BD-41E3EFD74DE3AFC8",
+     "server": "13A469F2BA49.local.",
+     "ip4": [
+      "192.0.2.188"
+     ],
+     "ip6": [
+      "fe80::11A4:69ff:feF2:BA49",
+      "fd00:1:2:3:8e5b:b1fb:f786:3d85"
+     ],
+     "txt": {}
+    },
+    {
+     "name": "9C1853570B55551C-F028087ED3548170",
+     "server": "13A469F2BA49.local.",
+     "ip4": [
+      "192.0.2.188"
+     ],
+     "ip6": [
+      "fe80::11A4:69ff:feF2:BA49",
+      "fd00:1:2:3:8e5b:b1fb:f786:3d85"
+     ],
+     "txt": {}
+    },
+    {
+     "name": "9108B9F09903828A-6E5E2E3197A6B606",
+     "server": "13A469F2BA49.local.",
+     "ip4": [
+      "192.0.2.188"
+     ],
+     "ip6": [
+      "fe80::11A4:69ff:feF2:BA49",
+      "fd00:1:2:3:8e5b:b1fb:f786:3d85"
+     ],
+     "txt": {}
+    },
+    {
+     "name": "F70F9B304A22DA74-C9F7DD7C11198752",
+     "server": "13A469F2BA49.local.",
+     "ip4": [
+      "192.0.2.188"
+     ],
+     "ip6": [
+      "fe80::11A4:69ff:feF2:BA49",
+      "fd00:1:2:3:8e5b:b1fb:f786:3d85"
+     ],
+     "txt": {}
+    },
+    {
+     "name": "F70F9B304A22DA74-18056F6380F82EF0",
+     "server": "27DE5AE5D4D6.local.",
+     "ip4": [
+      "192.0.2.3"
+     ],
+     "ip6": [
+      "fd00:1:2:3:a309:81d5:2c5d:e08a",
+      "fe80::25DE:5Aff:feE5:D4D6"
+     ],
+     "txt": {}
+    },
+    {
+     "name": "9C1853570B55551C-9564D52C7615CAA2",
+     "server": "27DE5AE5D4D6.local.",
+     "ip4": [
+      "192.0.2.3"
+     ],
+     "ip6": [
+      "fd00:1:2:3:a309:81d5:2c5d:e08a",
+      "fe80::25DE:5Aff:feE5:D4D6"
+     ],
+     "txt": {}
+    },
+    {
+     "name": "9108B9F09903828A-10F2EB8A2E4E3D99",
+     "server": "27DE5AE5D4D6.local.",
+     "ip4": [
+      "192.0.2.3"
+     ],
+     "ip6": [
+      "fd00:1:2:3:a309:81d5:2c5d:e08a",
+      "fe80::25DE:5Aff:feE5:D4D6"
+     ],
+     "txt": {}
+    },
+    {
+     "name": "A202DFD5A622D0E8-048A6D2043B686B3",
+     "server": "27DE5AE5D4D6.local.",
+     "ip4": [
+      "192.0.2.3"
+     ],
+     "ip6": [
+      "fd00:1:2:3:a309:81d5:2c5d:e08a",
+      "fe80::25DE:5Aff:feE5:D4D6"
+     ],
+     "txt": {}
+    },
+    {
+     "name": "9C1853570B55551C-48CBECA64B8955A9",
+     "server": "65A70745FFA976C3.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:58fc:59ea:4662:aba4"
+     ],
+     "txt": {
+      "SII": "800",
+      "SAI": "2000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "8D62C21EE30F14BD-4F8CD4BDE3132E4E",
+     "server": "65A70745FFA976C3.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:58fc:59ea:4662:aba4"
+     ],
+     "txt": {
+      "SII": "800",
+      "SAI": "2000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-F48B013F0892FA1F",
+     "server": "65A70745FFA976C3.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:58fc:59ea:4662:aba4"
+     ],
+     "txt": {
+      "SII": "800",
+      "SAI": "2000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-19686E5F591DCC33",
+     "server": "65A70745FFA976C3.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:58fc:59ea:4662:aba4"
+     ],
+     "txt": {
+      "SII": "800",
+      "SAI": "2000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-D00584B789BF5E33",
+     "server": "F02E31D9470E2502.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:4b8a:92e1:571a:fd43"
+     ],
+     "txt": {
+      "SII": "9500",
+      "SAI": "2100",
+      "SAT": "5000"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-3BCB79B8B1FE3169",
+     "server": "F02E31D9470E2502.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:4b8a:92e1:571a:fd43"
+     ],
+     "txt": {
+      "SII": "9500",
+      "SAI": "2100",
+      "SAT": "5000"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-7D2C9D8DF293BBFE",
+     "server": "F02E31D9470E2502.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:4b8a:92e1:571a:fd43"
+     ],
+     "txt": {
+      "SII": "9500",
+      "SAI": "2100",
+      "SAT": "5000"
+     }
+    },
+    {
+     "name": "8D62C21EE30F14BD-AEFC2A0E66F08A44",
+     "server": "92CB8D98A50E.local.",
+     "ip4": [
+      "192.0.2.91"
+     ],
+     "ip6": [
+      "fe80::90CB:8Dff:fe98:A50E",
+      "fd00:1:2:3:440d:a51f:a05d:1326"
+     ],
+     "txt": {
+      "T": "1"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-616D974884403B6F",
+     "server": "92CB8D98A50E.local.",
+     "ip4": [
+      "192.0.2.91"
+     ],
+     "ip6": [
+      "fe80::90CB:8Dff:fe98:A50E",
+      "fd00:1:2:3:440d:a51f:a05d:1326"
+     ],
+     "txt": {
+      "T": "1"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-2630F0EE530335BC",
+     "server": "92CB8D98A50E.local.",
+     "ip4": [
+      "192.0.2.91"
+     ],
+     "ip6": [
+      "fe80::90CB:8Dff:fe98:A50E",
+      "fd00:1:2:3:440d:a51f:a05d:1326"
+     ],
+     "txt": {
+      "T": "1"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-E5449A94B5BFA629",
+     "server": "92CB8D98A50E.local.",
+     "ip4": [
+      "192.0.2.91"
+     ],
+     "ip6": [
+      "fe80::90CB:8Dff:fe98:A50E",
+      "fd00:1:2:3:440d:a51f:a05d:1326"
+     ],
+     "txt": {
+      "T": "1"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-86C06DABE855255C",
+     "server": "A4434DFE9012.local.",
+     "ip4": [
+      "192.0.2.16"
+     ],
+     "ip6": [
+      "fe80::a643:4Dff:feFE:9012",
+      "fd00:1:2:3:b28a:25d5:51b1:85c9"
+     ],
+     "txt": {
+      "T": "1"
+     }
+    },
+    {
+     "name": "8D62C21EE30F14BD-65475D1A74FA7BCA",
+     "server": "A4434DFE9012.local.",
+     "ip4": [
+      "192.0.2.16"
+     ],
+     "ip6": [
+      "fe80::a643:4Dff:feFE:9012",
+      "fd00:1:2:3:b28a:25d5:51b1:85c9"
+     ],
+     "txt": {
+      "T": "1"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-07E2170E6C5B5205",
+     "server": "A4434DFE9012.local.",
+     "ip4": [
+      "192.0.2.16"
+     ],
+     "ip6": [
+      "fe80::a643:4Dff:feFE:9012",
+      "fd00:1:2:3:b28a:25d5:51b1:85c9"
+     ],
+     "txt": {
+      "T": "1"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-9F15A0DA97AA2C4F",
+     "server": "A4434DFE9012.local.",
+     "ip4": [
+      "192.0.2.16"
+     ],
+     "ip6": [
+      "fe80::a643:4Dff:feFE:9012",
+      "fd00:1:2:3:b28a:25d5:51b1:85c9"
+     ],
+     "txt": {
+      "T": "1"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-FF5FA2F9843C2D6E",
+     "server": "365AE7A1EBE95E18.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:90c3:55ac:d63a:6683"
+     ],
+     "txt": {
+      "SII": "2000",
+      "SAI": "1000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-7AC22B82A4CF82FC",
+     "server": "365AE7A1EBE95E18.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:90c3:55ac:d63a:6683"
+     ],
+     "txt": {
+      "SII": "2000",
+      "SAI": "1000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-B23026B8AD6364EB",
+     "server": "365AE7A1EBE95E18.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:90c3:55ac:d63a:6683"
+     ],
+     "txt": {
+      "SII": "2000",
+      "SAI": "1000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-BE84D863F085E6EC",
+     "server": "D20C3D2009A7F58A.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:21d0:34bb:3913:a87f"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-5006356D4C42FEFE",
+     "server": "D20C3D2009A7F58A.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:21d0:34bb:3913:a87f"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-C0605FFA0BBF7981",
+     "server": "D20C3D2009A7F58A.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:21d0:34bb:3913:a87f"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "A202DFD5A622D0E8-A649AD04D7762DA2",
+     "server": "F7F62EEE7979.local.",
+     "ip4": [
+      "192.0.2.160"
+     ],
+     "ip6": [
+      "fd00:1:2:3:37e9:07e8:49b1:81f0",
+      "fe80::f5F6:2Eff:feEE:7979"
+     ],
+     "txt": {
+      "T": "2"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-6F78DE94C3E135DC",
+     "server": "721BB9F6EB03E706.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:eeb2:8f9c:081d:60e8"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "8D62C21EE30F14BD-00692526AD516299",
+     "server": "721BB9F6EB03E706.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:eeb2:8f9c:081d:60e8"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-DDF2B5852B230F44",
+     "server": "721BB9F6EB03E706.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:eeb2:8f9c:081d:60e8"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-4CFF849FFEFDA4BA",
+     "server": "721BB9F6EB03E706.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:eeb2:8f9c:081d:60e8"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-B180238386B0D230",
+     "server": "A7183C6416EF.local.",
+     "ip4": [],
+     "ip6": [
+      "fe80::c119:672a:96fe:9025",
+      "fd00:1:2:3:59b2:8106:65c3:9842",
+      "fd00:1:2:3:ca60:c050:b1e9:7f49"
+     ],
+     "txt": {
+      "T": "2"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-812DFEEA44B21619",
+     "server": "A519FEF155C06849.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:762e:f892:9ed2:f928"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-FA9269FD37A2B738",
+     "server": "A519FEF155C06849.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:762e:f892:9ed2:f928"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-9E6BB6A1C251672A",
+     "server": "A519FEF155C06849.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:762e:f892:9ed2:f928"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "8D62C21EE30F14BD-A649AD04D7762DA2",
+     "server": "E4BE0B1F5C2BD1AA.local.",
+     "ip4": [
+      "192.0.2.58"
+     ],
+     "ip6": [
+      "fe80::9f27:f33a:e37e:73c6",
+      "fd00:1:2:3:22a7:b138:913b:a822"
+     ],
+     "txt": {
+      "T": "6"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-08D10089526E29E2",
+     "server": "21C864E0690C1929.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:2d72:5d82:f50a:b6a9"
+     ],
+     "txt": {
+      "SII": "2000",
+      "SAI": "1000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-DCE3C505B7554CB0",
+     "server": "21C864E0690C1929.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:2d72:5d82:f50a:b6a9"
+     ],
+     "txt": {
+      "SII": "2000",
+      "SAI": "1000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-E2E0659760A19863",
+     "server": "21C864E0690C1929.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:2d72:5d82:f50a:b6a9"
+     ],
+     "txt": {
+      "SII": "2000",
+      "SAI": "1000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-995FFAC29BFF63D3",
+     "server": "F24E4617685B9978.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:cd07:3d2f:74b8:cdf2"
+     ],
+     "txt": {
+      "SII": "2000",
+      "SAI": "1000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-6CBCF48DCE82078D",
+     "server": "F24E4617685B9978.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:cd07:3d2f:74b8:cdf2"
+     ],
+     "txt": {
+      "SII": "2000",
+      "SAI": "1000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-B48D92CB77EA25BC",
+     "server": "F24E4617685B9978.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:cd07:3d2f:74b8:cdf2"
+     ],
+     "txt": {
+      "SII": "2000",
+      "SAI": "1000",
+      "SAT": "4000"
+     }
+    }
+   ],
+   "hosts": [
+    {
+     "server": "13A469F2BA49.local.",
+     "expect": "wifi"
+    },
+    {
+     "server": "27DE5AE5D4D6.local.",
+     "expect": "wifi"
+    },
+    {
+     "server": "65A70745FFA976C3.local.",
+     "expect": "thread"
+    },
+    {
+     "server": "F02E31D9470E2502.local.",
+     "expect": "thread"
+    },
+    {
+     "server": "92CB8D98A50E.local.",
+     "expect": "wifi"
+    },
+    {
+     "server": "A4434DFE9012.local.",
+     "expect": "wifi"
+    },
+    {
+     "server": "365AE7A1EBE95E18.local.",
+     "expect": "thread"
+    },
+    {
+     "server": "D20C3D2009A7F58A.local.",
+     "expect": "thread"
+    },
+    {
+     "server": "F7F62EEE7979.local.",
+     "expect": "wifi"
+    },
+    {
+     "server": "721BB9F6EB03E706.local.",
+     "expect": "thread"
+    },
+    {
+     "server": "A7183C6416EF.local.",
+     "expect": "wifi"
+    },
+    {
+     "server": "A519FEF155C06849.local.",
+     "expect": "thread"
+    },
+    {
+     "server": "E4BE0B1F5C2BD1AA.local.",
+     "expect": "wifi"
+    },
+    {
+     "server": "21C864E0690C1929.local.",
+     "expect": "thread"
+    },
+    {
+     "server": "F24E4617685B9978.local.",
+     "expect": "thread"
+    }
+   ]
+  },
+  {
+   "source": "scan 1",
+   "operational": [
+    {
+     "name": "8D62C21EE30F14BD-41E3EFD74DE3AFC8",
+     "server": "13A469F2BA49.local.",
+     "ip4": [
+      "192.0.2.188"
+     ],
+     "ip6": [
+      "fe80::11A4:69ff:feF2:BA49",
+      "fd00:1:2:3:8e5b:b1fb:f786:3d85"
+     ],
+     "txt": {}
+    },
+    {
+     "name": "9C1853570B55551C-F028087ED3548170",
+     "server": "13A469F2BA49.local.",
+     "ip4": [
+      "192.0.2.188"
+     ],
+     "ip6": [
+      "fe80::11A4:69ff:feF2:BA49",
+      "fd00:1:2:3:8e5b:b1fb:f786:3d85"
+     ],
+     "txt": {}
+    },
+    {
+     "name": "9108B9F09903828A-6E5E2E3197A6B606",
+     "server": "13A469F2BA49.local.",
+     "ip4": [
+      "192.0.2.188"
+     ],
+     "ip6": [
+      "fe80::11A4:69ff:feF2:BA49",
+      "fd00:1:2:3:8e5b:b1fb:f786:3d85"
+     ],
+     "txt": {}
+    },
+    {
+     "name": "F70F9B304A22DA74-C9F7DD7C11198752",
+     "server": "13A469F2BA49.local.",
+     "ip4": [
+      "192.0.2.188"
+     ],
+     "ip6": [
+      "fe80::11A4:69ff:feF2:BA49",
+      "fd00:1:2:3:8e5b:b1fb:f786:3d85"
+     ],
+     "txt": {}
+    },
+    {
+     "name": "F70F9B304A22DA74-18056F6380F82EF0",
+     "server": "27DE5AE5D4D6.local.",
+     "ip4": [
+      "192.0.2.3"
+     ],
+     "ip6": [
+      "fd00:1:2:3:a309:81d5:2c5d:e08a",
+      "fe80::25DE:5Aff:feE5:D4D6"
+     ],
+     "txt": {}
+    },
+    {
+     "name": "9C1853570B55551C-9564D52C7615CAA2",
+     "server": "27DE5AE5D4D6.local.",
+     "ip4": [
+      "192.0.2.3"
+     ],
+     "ip6": [
+      "fd00:1:2:3:a309:81d5:2c5d:e08a",
+      "fe80::25DE:5Aff:feE5:D4D6"
+     ],
+     "txt": {}
+    },
+    {
+     "name": "9108B9F09903828A-10F2EB8A2E4E3D99",
+     "server": "27DE5AE5D4D6.local.",
+     "ip4": [
+      "192.0.2.3"
+     ],
+     "ip6": [
+      "fd00:1:2:3:a309:81d5:2c5d:e08a",
+      "fe80::25DE:5Aff:feE5:D4D6"
+     ],
+     "txt": {}
+    },
+    {
+     "name": "A202DFD5A622D0E8-048A6D2043B686B3",
+     "server": "27DE5AE5D4D6.local.",
+     "ip4": [
+      "192.0.2.3"
+     ],
+     "ip6": [
+      "fd00:1:2:3:a309:81d5:2c5d:e08a",
+      "fe80::25DE:5Aff:feE5:D4D6"
+     ],
+     "txt": {}
+    },
+    {
+     "name": "9C1853570B55551C-48CBECA64B8955A9",
+     "server": "65A70745FFA976C3.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:58fc:59ea:4662:aba4"
+     ],
+     "txt": {
+      "SII": "800",
+      "SAI": "2000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "8D62C21EE30F14BD-4F8CD4BDE3132E4E",
+     "server": "65A70745FFA976C3.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:58fc:59ea:4662:aba4"
+     ],
+     "txt": {
+      "SII": "800",
+      "SAI": "2000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-F48B013F0892FA1F",
+     "server": "65A70745FFA976C3.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:58fc:59ea:4662:aba4"
+     ],
+     "txt": {
+      "SII": "800",
+      "SAI": "2000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-19686E5F591DCC33",
+     "server": "65A70745FFA976C3.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:58fc:59ea:4662:aba4"
+     ],
+     "txt": {
+      "SII": "800",
+      "SAI": "2000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-D00584B789BF5E33",
+     "server": "F02E31D9470E2502.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:4b8a:92e1:571a:fd43"
+     ],
+     "txt": {
+      "SII": "9500",
+      "SAI": "2100",
+      "SAT": "5000"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-3BCB79B8B1FE3169",
+     "server": "F02E31D9470E2502.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:4b8a:92e1:571a:fd43"
+     ],
+     "txt": {
+      "SII": "9500",
+      "SAI": "2100",
+      "SAT": "5000"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-7D2C9D8DF293BBFE",
+     "server": "F02E31D9470E2502.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:4b8a:92e1:571a:fd43"
+     ],
+     "txt": {
+      "SII": "9500",
+      "SAI": "2100",
+      "SAT": "5000"
+     }
+    },
+    {
+     "name": "8D62C21EE30F14BD-AEFC2A0E66F08A44",
+     "server": "92CB8D98A50E.local.",
+     "ip4": [
+      "192.0.2.91"
+     ],
+     "ip6": [
+      "fe80::90CB:8Dff:fe98:A50E",
+      "fd00:1:2:3:440d:a51f:a05d:1326"
+     ],
+     "txt": {
+      "T": "1"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-616D974884403B6F",
+     "server": "92CB8D98A50E.local.",
+     "ip4": [
+      "192.0.2.91"
+     ],
+     "ip6": [
+      "fe80::90CB:8Dff:fe98:A50E",
+      "fd00:1:2:3:440d:a51f:a05d:1326"
+     ],
+     "txt": {
+      "T": "1"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-2630F0EE530335BC",
+     "server": "92CB8D98A50E.local.",
+     "ip4": [
+      "192.0.2.91"
+     ],
+     "ip6": [
+      "fe80::90CB:8Dff:fe98:A50E",
+      "fd00:1:2:3:440d:a51f:a05d:1326"
+     ],
+     "txt": {
+      "T": "1"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-E5449A94B5BFA629",
+     "server": "92CB8D98A50E.local.",
+     "ip4": [
+      "192.0.2.91"
+     ],
+     "ip6": [
+      "fe80::90CB:8Dff:fe98:A50E",
+      "fd00:1:2:3:440d:a51f:a05d:1326"
+     ],
+     "txt": {
+      "T": "1"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-86C06DABE855255C",
+     "server": "A4434DFE9012.local.",
+     "ip4": [
+      "192.0.2.16"
+     ],
+     "ip6": [
+      "fe80::a643:4Dff:feFE:9012",
+      "fd00:1:2:3:b28a:25d5:51b1:85c9"
+     ],
+     "txt": {
+      "T": "1"
+     }
+    },
+    {
+     "name": "8D62C21EE30F14BD-65475D1A74FA7BCA",
+     "server": "A4434DFE9012.local.",
+     "ip4": [
+      "192.0.2.16"
+     ],
+     "ip6": [
+      "fe80::a643:4Dff:feFE:9012",
+      "fd00:1:2:3:b28a:25d5:51b1:85c9"
+     ],
+     "txt": {
+      "T": "1"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-07E2170E6C5B5205",
+     "server": "A4434DFE9012.local.",
+     "ip4": [
+      "192.0.2.16"
+     ],
+     "ip6": [
+      "fe80::a643:4Dff:feFE:9012",
+      "fd00:1:2:3:b28a:25d5:51b1:85c9"
+     ],
+     "txt": {
+      "T": "1"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-9F15A0DA97AA2C4F",
+     "server": "A4434DFE9012.local.",
+     "ip4": [
+      "192.0.2.16"
+     ],
+     "ip6": [
+      "fe80::a643:4Dff:feFE:9012",
+      "fd00:1:2:3:b28a:25d5:51b1:85c9"
+     ],
+     "txt": {
+      "T": "1"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-FF5FA2F9843C2D6E",
+     "server": "365AE7A1EBE95E18.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:90c3:55ac:d63a:6683"
+     ],
+     "txt": {
+      "SII": "2000",
+      "SAI": "1000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-7AC22B82A4CF82FC",
+     "server": "365AE7A1EBE95E18.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:90c3:55ac:d63a:6683"
+     ],
+     "txt": {
+      "SII": "2000",
+      "SAI": "1000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-B23026B8AD6364EB",
+     "server": "365AE7A1EBE95E18.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:90c3:55ac:d63a:6683"
+     ],
+     "txt": {
+      "SII": "2000",
+      "SAI": "1000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-BE84D863F085E6EC",
+     "server": "D20C3D2009A7F58A.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:21d0:34bb:3913:a87f"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-5006356D4C42FEFE",
+     "server": "D20C3D2009A7F58A.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:21d0:34bb:3913:a87f"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-C0605FFA0BBF7981",
+     "server": "D20C3D2009A7F58A.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:21d0:34bb:3913:a87f"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "A202DFD5A622D0E8-A649AD04D7762DA2",
+     "server": "F7F62EEE7979.local.",
+     "ip4": [
+      "192.0.2.160"
+     ],
+     "ip6": [
+      "fd00:1:2:3:37e9:07e8:49b1:81f0",
+      "fe80::f5F6:2Eff:feEE:7979"
+     ],
+     "txt": {
+      "T": "2"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-6F78DE94C3E135DC",
+     "server": "721BB9F6EB03E706.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:eeb2:8f9c:081d:60e8"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "8D62C21EE30F14BD-00692526AD516299",
+     "server": "721BB9F6EB03E706.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:eeb2:8f9c:081d:60e8"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-DDF2B5852B230F44",
+     "server": "721BB9F6EB03E706.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:eeb2:8f9c:081d:60e8"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-4CFF849FFEFDA4BA",
+     "server": "721BB9F6EB03E706.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:eeb2:8f9c:081d:60e8"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-B180238386B0D230",
+     "server": "A7183C6416EF.local.",
+     "ip4": [],
+     "ip6": [
+      "fe80::c119:672a:96fe:9025",
+      "fd00:1:2:3:59b2:8106:65c3:9842",
+      "fd00:1:2:3:ca60:c050:b1e9:7f49"
+     ],
+     "txt": {
+      "T": "2"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-812DFEEA44B21619",
+     "server": "A519FEF155C06849.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:762e:f892:9ed2:f928"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-FA9269FD37A2B738",
+     "server": "A519FEF155C06849.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:762e:f892:9ed2:f928"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-9E6BB6A1C251672A",
+     "server": "A519FEF155C06849.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:762e:f892:9ed2:f928"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "8D62C21EE30F14BD-A649AD04D7762DA2",
+     "server": "E4BE0B1F5C2BD1AA.local.",
+     "ip4": [
+      "192.0.2.58"
+     ],
+     "ip6": [
+      "fe80::9f27:f33a:e37e:73c6",
+      "fd00:1:2:3:22a7:b138:913b:a822"
+     ],
+     "txt": {
+      "T": "6"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-08D10089526E29E2",
+     "server": "21C864E0690C1929.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:2d72:5d82:f50a:b6a9"
+     ],
+     "txt": {
+      "SII": "2000",
+      "SAI": "1000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-DCE3C505B7554CB0",
+     "server": "21C864E0690C1929.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:2d72:5d82:f50a:b6a9"
+     ],
+     "txt": {
+      "SII": "2000",
+      "SAI": "1000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-E2E0659760A19863",
+     "server": "21C864E0690C1929.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:2d72:5d82:f50a:b6a9"
+     ],
+     "txt": {
+      "SII": "2000",
+      "SAI": "1000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-995FFAC29BFF63D3",
+     "server": "F24E4617685B9978.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:cd07:3d2f:74b8:cdf2"
+     ],
+     "txt": {
+      "SII": "2000",
+      "SAI": "1000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-6CBCF48DCE82078D",
+     "server": "F24E4617685B9978.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:cd07:3d2f:74b8:cdf2"
+     ],
+     "txt": {
+      "SII": "2000",
+      "SAI": "1000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-B48D92CB77EA25BC",
+     "server": "F24E4617685B9978.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:cd07:3d2f:74b8:cdf2"
+     ],
+     "txt": {
+      "SII": "2000",
+      "SAI": "1000",
+      "SAT": "4000"
+     }
+    }
+   ],
+   "hosts": [
+    {
+     "server": "13A469F2BA49.local.",
+     "expect": "wifi"
+    },
+    {
+     "server": "27DE5AE5D4D6.local.",
+     "expect": "wifi"
+    },
+    {
+     "server": "65A70745FFA976C3.local.",
+     "expect": "thread"
+    },
+    {
+     "server": "F02E31D9470E2502.local.",
+     "expect": "thread"
+    },
+    {
+     "server": "92CB8D98A50E.local.",
+     "expect": "wifi"
+    },
+    {
+     "server": "A4434DFE9012.local.",
+     "expect": "wifi"
+    },
+    {
+     "server": "365AE7A1EBE95E18.local.",
+     "expect": "thread"
+    },
+    {
+     "server": "D20C3D2009A7F58A.local.",
+     "expect": "thread"
+    },
+    {
+     "server": "F7F62EEE7979.local.",
+     "expect": "wifi"
+    },
+    {
+     "server": "721BB9F6EB03E706.local.",
+     "expect": "thread"
+    },
+    {
+     "server": "A7183C6416EF.local.",
+     "expect": "wifi"
+    },
+    {
+     "server": "A519FEF155C06849.local.",
+     "expect": "thread"
+    },
+    {
+     "server": "E4BE0B1F5C2BD1AA.local.",
+     "expect": "wifi"
+    },
+    {
+     "server": "21C864E0690C1929.local.",
+     "expect": "thread"
+    },
+    {
+     "server": "F24E4617685B9978.local.",
+     "expect": "thread"
+    }
+   ]
+  },
+  {
+   "source": "scan 2",
+   "operational": [
+    {
+     "name": "8D62C21EE30F14BD-41E3EFD74DE3AFC8",
+     "server": "13A469F2BA49.local.",
+     "ip4": [
+      "192.0.2.188"
+     ],
+     "ip6": [
+      "fe80::11A4:69ff:feF2:BA49",
+      "fd00:1:2:3:8e5b:b1fb:f786:3d85"
+     ],
+     "txt": {}
+    },
+    {
+     "name": "9C1853570B55551C-F028087ED3548170",
+     "server": "13A469F2BA49.local.",
+     "ip4": [
+      "192.0.2.188"
+     ],
+     "ip6": [
+      "fe80::11A4:69ff:feF2:BA49",
+      "fd00:1:2:3:8e5b:b1fb:f786:3d85"
+     ],
+     "txt": {}
+    },
+    {
+     "name": "9108B9F09903828A-6E5E2E3197A6B606",
+     "server": "13A469F2BA49.local.",
+     "ip4": [
+      "192.0.2.188"
+     ],
+     "ip6": [
+      "fe80::11A4:69ff:feF2:BA49",
+      "fd00:1:2:3:8e5b:b1fb:f786:3d85"
+     ],
+     "txt": {}
+    },
+    {
+     "name": "F70F9B304A22DA74-C9F7DD7C11198752",
+     "server": "13A469F2BA49.local.",
+     "ip4": [
+      "192.0.2.188"
+     ],
+     "ip6": [
+      "fe80::11A4:69ff:feF2:BA49",
+      "fd00:1:2:3:8e5b:b1fb:f786:3d85"
+     ],
+     "txt": {}
+    },
+    {
+     "name": "F70F9B304A22DA74-18056F6380F82EF0",
+     "server": "27DE5AE5D4D6.local.",
+     "ip4": [
+      "192.0.2.3"
+     ],
+     "ip6": [
+      "fd00:1:2:3:a309:81d5:2c5d:e08a",
+      "fe80::25DE:5Aff:feE5:D4D6"
+     ],
+     "txt": {}
+    },
+    {
+     "name": "9C1853570B55551C-9564D52C7615CAA2",
+     "server": "27DE5AE5D4D6.local.",
+     "ip4": [
+      "192.0.2.3"
+     ],
+     "ip6": [
+      "fd00:1:2:3:a309:81d5:2c5d:e08a",
+      "fe80::25DE:5Aff:feE5:D4D6"
+     ],
+     "txt": {}
+    },
+    {
+     "name": "9108B9F09903828A-10F2EB8A2E4E3D99",
+     "server": "27DE5AE5D4D6.local.",
+     "ip4": [
+      "192.0.2.3"
+     ],
+     "ip6": [
+      "fd00:1:2:3:a309:81d5:2c5d:e08a",
+      "fe80::25DE:5Aff:feE5:D4D6"
+     ],
+     "txt": {}
+    },
+    {
+     "name": "A202DFD5A622D0E8-048A6D2043B686B3",
+     "server": "27DE5AE5D4D6.local.",
+     "ip4": [
+      "192.0.2.3"
+     ],
+     "ip6": [
+      "fd00:1:2:3:a309:81d5:2c5d:e08a",
+      "fe80::25DE:5Aff:feE5:D4D6"
+     ],
+     "txt": {}
+    },
+    {
+     "name": "9C1853570B55551C-48CBECA64B8955A9",
+     "server": "65A70745FFA976C3.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:58fc:59ea:4662:aba4"
+     ],
+     "txt": {
+      "SII": "800",
+      "SAI": "2000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "8D62C21EE30F14BD-4F8CD4BDE3132E4E",
+     "server": "65A70745FFA976C3.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:58fc:59ea:4662:aba4"
+     ],
+     "txt": {
+      "SII": "800",
+      "SAI": "2000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-F48B013F0892FA1F",
+     "server": "65A70745FFA976C3.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:58fc:59ea:4662:aba4"
+     ],
+     "txt": {
+      "SII": "800",
+      "SAI": "2000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-19686E5F591DCC33",
+     "server": "65A70745FFA976C3.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:58fc:59ea:4662:aba4"
+     ],
+     "txt": {
+      "SII": "800",
+      "SAI": "2000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-D00584B789BF5E33",
+     "server": "F02E31D9470E2502.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:4b8a:92e1:571a:fd43"
+     ],
+     "txt": {
+      "SII": "9500",
+      "SAI": "2100",
+      "SAT": "5000"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-3BCB79B8B1FE3169",
+     "server": "F02E31D9470E2502.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:4b8a:92e1:571a:fd43"
+     ],
+     "txt": {
+      "SII": "9500",
+      "SAI": "2100",
+      "SAT": "5000"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-7D2C9D8DF293BBFE",
+     "server": "F02E31D9470E2502.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:4b8a:92e1:571a:fd43"
+     ],
+     "txt": {
+      "SII": "9500",
+      "SAI": "2100",
+      "SAT": "5000"
+     }
+    },
+    {
+     "name": "8D62C21EE30F14BD-AEFC2A0E66F08A44",
+     "server": "92CB8D98A50E.local.",
+     "ip4": [
+      "192.0.2.91"
+     ],
+     "ip6": [
+      "fe80::90CB:8Dff:fe98:A50E",
+      "fd00:1:2:3:440d:a51f:a05d:1326"
+     ],
+     "txt": {
+      "T": "1"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-616D974884403B6F",
+     "server": "92CB8D98A50E.local.",
+     "ip4": [
+      "192.0.2.91"
+     ],
+     "ip6": [
+      "fe80::90CB:8Dff:fe98:A50E",
+      "fd00:1:2:3:440d:a51f:a05d:1326"
+     ],
+     "txt": {
+      "T": "1"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-2630F0EE530335BC",
+     "server": "92CB8D98A50E.local.",
+     "ip4": [
+      "192.0.2.91"
+     ],
+     "ip6": [
+      "fe80::90CB:8Dff:fe98:A50E",
+      "fd00:1:2:3:440d:a51f:a05d:1326"
+     ],
+     "txt": {
+      "T": "1"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-E5449A94B5BFA629",
+     "server": "92CB8D98A50E.local.",
+     "ip4": [
+      "192.0.2.91"
+     ],
+     "ip6": [
+      "fe80::90CB:8Dff:fe98:A50E",
+      "fd00:1:2:3:440d:a51f:a05d:1326"
+     ],
+     "txt": {
+      "T": "1"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-86C06DABE855255C",
+     "server": "A4434DFE9012.local.",
+     "ip4": [
+      "192.0.2.16"
+     ],
+     "ip6": [
+      "fe80::a643:4Dff:feFE:9012",
+      "fd00:1:2:3:b28a:25d5:51b1:85c9"
+     ],
+     "txt": {
+      "T": "1"
+     }
+    },
+    {
+     "name": "8D62C21EE30F14BD-65475D1A74FA7BCA",
+     "server": "A4434DFE9012.local.",
+     "ip4": [
+      "192.0.2.16"
+     ],
+     "ip6": [
+      "fe80::a643:4Dff:feFE:9012",
+      "fd00:1:2:3:b28a:25d5:51b1:85c9"
+     ],
+     "txt": {
+      "T": "1"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-07E2170E6C5B5205",
+     "server": "A4434DFE9012.local.",
+     "ip4": [
+      "192.0.2.16"
+     ],
+     "ip6": [
+      "fe80::a643:4Dff:feFE:9012",
+      "fd00:1:2:3:b28a:25d5:51b1:85c9"
+     ],
+     "txt": {
+      "T": "1"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-9F15A0DA97AA2C4F",
+     "server": "A4434DFE9012.local.",
+     "ip4": [
+      "192.0.2.16"
+     ],
+     "ip6": [
+      "fe80::a643:4Dff:feFE:9012",
+      "fd00:1:2:3:b28a:25d5:51b1:85c9"
+     ],
+     "txt": {
+      "T": "1"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-FF5FA2F9843C2D6E",
+     "server": "365AE7A1EBE95E18.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:90c3:55ac:d63a:6683"
+     ],
+     "txt": {
+      "SII": "2000",
+      "SAI": "1000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-7AC22B82A4CF82FC",
+     "server": "365AE7A1EBE95E18.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:90c3:55ac:d63a:6683"
+     ],
+     "txt": {
+      "SII": "2000",
+      "SAI": "1000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-B23026B8AD6364EB",
+     "server": "365AE7A1EBE95E18.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:90c3:55ac:d63a:6683"
+     ],
+     "txt": {
+      "SII": "2000",
+      "SAI": "1000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-BE84D863F085E6EC",
+     "server": "D20C3D2009A7F58A.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:21d0:34bb:3913:a87f"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-5006356D4C42FEFE",
+     "server": "D20C3D2009A7F58A.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:21d0:34bb:3913:a87f"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-C0605FFA0BBF7981",
+     "server": "D20C3D2009A7F58A.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:21d0:34bb:3913:a87f"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "A202DFD5A622D0E8-A649AD04D7762DA2",
+     "server": "F7F62EEE7979.local.",
+     "ip4": [
+      "192.0.2.160"
+     ],
+     "ip6": [
+      "fd00:1:2:3:37e9:07e8:49b1:81f0",
+      "fe80::f5F6:2Eff:feEE:7979"
+     ],
+     "txt": {
+      "T": "2"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-6F78DE94C3E135DC",
+     "server": "721BB9F6EB03E706.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:eeb2:8f9c:081d:60e8"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "8D62C21EE30F14BD-00692526AD516299",
+     "server": "721BB9F6EB03E706.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:eeb2:8f9c:081d:60e8"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-DDF2B5852B230F44",
+     "server": "721BB9F6EB03E706.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:eeb2:8f9c:081d:60e8"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-4CFF849FFEFDA4BA",
+     "server": "721BB9F6EB03E706.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:eeb2:8f9c:081d:60e8"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-B180238386B0D230",
+     "server": "A7183C6416EF.local.",
+     "ip4": [],
+     "ip6": [
+      "fe80::c119:672a:96fe:9025",
+      "fd00:1:2:3:59b2:8106:65c3:9842",
+      "fd00:1:2:3:ca60:c050:b1e9:7f49"
+     ],
+     "txt": {
+      "T": "2"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-812DFEEA44B21619",
+     "server": "A519FEF155C06849.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:762e:f892:9ed2:f928"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-FA9269FD37A2B738",
+     "server": "A519FEF155C06849.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:762e:f892:9ed2:f928"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-9E6BB6A1C251672A",
+     "server": "A519FEF155C06849.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:762e:f892:9ed2:f928"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "8D62C21EE30F14BD-A649AD04D7762DA2",
+     "server": "E4BE0B1F5C2BD1AA.local.",
+     "ip4": [
+      "192.0.2.58"
+     ],
+     "ip6": [
+      "fe80::9f27:f33a:e37e:73c6",
+      "fd00:1:2:3:22a7:b138:913b:a822"
+     ],
+     "txt": {
+      "T": "6"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-08D10089526E29E2",
+     "server": "21C864E0690C1929.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:2d72:5d82:f50a:b6a9"
+     ],
+     "txt": {
+      "SII": "2000",
+      "SAI": "1000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-DCE3C505B7554CB0",
+     "server": "21C864E0690C1929.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:2d72:5d82:f50a:b6a9"
+     ],
+     "txt": {
+      "SII": "2000",
+      "SAI": "1000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-E2E0659760A19863",
+     "server": "21C864E0690C1929.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:2d72:5d82:f50a:b6a9"
+     ],
+     "txt": {
+      "SII": "2000",
+      "SAI": "1000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-995FFAC29BFF63D3",
+     "server": "F24E4617685B9978.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:cd07:3d2f:74b8:cdf2"
+     ],
+     "txt": {
+      "SII": "2000",
+      "SAI": "1000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-6CBCF48DCE82078D",
+     "server": "F24E4617685B9978.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:cd07:3d2f:74b8:cdf2"
+     ],
+     "txt": {
+      "SII": "2000",
+      "SAI": "1000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-B48D92CB77EA25BC",
+     "server": "F24E4617685B9978.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:cd07:3d2f:74b8:cdf2"
+     ],
+     "txt": {
+      "SII": "2000",
+      "SAI": "1000",
+      "SAT": "4000"
+     }
+    }
+   ],
+   "hosts": [
+    {
+     "server": "13A469F2BA49.local.",
+     "expect": "wifi"
+    },
+    {
+     "server": "27DE5AE5D4D6.local.",
+     "expect": "wifi"
+    },
+    {
+     "server": "65A70745FFA976C3.local.",
+     "expect": "thread"
+    },
+    {
+     "server": "F02E31D9470E2502.local.",
+     "expect": "thread"
+    },
+    {
+     "server": "92CB8D98A50E.local.",
+     "expect": "wifi"
+    },
+    {
+     "server": "A4434DFE9012.local.",
+     "expect": "wifi"
+    },
+    {
+     "server": "365AE7A1EBE95E18.local.",
+     "expect": "thread"
+    },
+    {
+     "server": "D20C3D2009A7F58A.local.",
+     "expect": "thread"
+    },
+    {
+     "server": "F7F62EEE7979.local.",
+     "expect": "wifi"
+    },
+    {
+     "server": "721BB9F6EB03E706.local.",
+     "expect": "thread"
+    },
+    {
+     "server": "A7183C6416EF.local.",
+     "expect": "wifi"
+    },
+    {
+     "server": "A519FEF155C06849.local.",
+     "expect": "thread"
+    },
+    {
+     "server": "E4BE0B1F5C2BD1AA.local.",
+     "expect": "wifi"
+    },
+    {
+     "server": "21C864E0690C1929.local.",
+     "expect": "thread"
+    },
+    {
+     "server": "F24E4617685B9978.local.",
+     "expect": "thread"
+    }
+   ]
+  },
+  {
+   "source": "scan 3",
+   "operational": [
+    {
+     "name": "F70F9B304A22DA74-C9F7DD7C11198752",
+     "server": "13A469F2BA49.local.",
+     "ip4": [
+      "192.0.2.188"
+     ],
+     "ip6": [
+      "fe80::11A4:69ff:feF2:BA49",
+      "fd00:1:2:3:8e5b:b1fb:f786:3d85"
+     ],
+     "txt": {}
+    },
+    {
+     "name": "9108B9F09903828A-6E5E2E3197A6B606",
+     "server": "13A469F2BA49.local.",
+     "ip4": [
+      "192.0.2.188"
+     ],
+     "ip6": [
+      "fe80::11A4:69ff:feF2:BA49",
+      "fd00:1:2:3:8e5b:b1fb:f786:3d85"
+     ],
+     "txt": {}
+    },
+    {
+     "name": "8D62C21EE30F14BD-41E3EFD74DE3AFC8",
+     "server": "13A469F2BA49.local.",
+     "ip4": [
+      "192.0.2.188"
+     ],
+     "ip6": [
+      "fe80::11A4:69ff:feF2:BA49",
+      "fd00:1:2:3:8e5b:b1fb:f786:3d85"
+     ],
+     "txt": {}
+    },
+    {
+     "name": "9C1853570B55551C-F028087ED3548170",
+     "server": "13A469F2BA49.local.",
+     "ip4": [
+      "192.0.2.188"
+     ],
+     "ip6": [
+      "fe80::11A4:69ff:feF2:BA49",
+      "fd00:1:2:3:8e5b:b1fb:f786:3d85"
+     ],
+     "txt": {}
+    },
+    {
+     "name": "F70F9B304A22DA74-19686E5F591DCC33",
+     "server": "65A70745FFA976C3.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:58fc:59ea:4662:aba4"
+     ],
+     "txt": {
+      "SII": "800",
+      "SAI": "2000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "8D62C21EE30F14BD-4F8CD4BDE3132E4E",
+     "server": "65A70745FFA976C3.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:58fc:59ea:4662:aba4"
+     ],
+     "txt": {
+      "SII": "800",
+      "SAI": "2000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-F48B013F0892FA1F",
+     "server": "65A70745FFA976C3.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:58fc:59ea:4662:aba4"
+     ],
+     "txt": {
+      "SII": "800",
+      "SAI": "2000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-48CBECA64B8955A9",
+     "server": "65A70745FFA976C3.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:58fc:59ea:4662:aba4"
+     ],
+     "txt": {
+      "SII": "800",
+      "SAI": "2000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-7D2C9D8DF293BBFE",
+     "server": "F02E31D9470E2502.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:4b8a:92e1:571a:fd43"
+     ],
+     "txt": {
+      "SII": "9500",
+      "SAI": "2100",
+      "SAT": "5000"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-D00584B789BF5E33",
+     "server": "F02E31D9470E2502.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:4b8a:92e1:571a:fd43"
+     ],
+     "txt": {
+      "SII": "9500",
+      "SAI": "2100",
+      "SAT": "5000"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-3BCB79B8B1FE3169",
+     "server": "F02E31D9470E2502.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:4b8a:92e1:571a:fd43"
+     ],
+     "txt": {
+      "SII": "9500",
+      "SAI": "2100",
+      "SAT": "5000"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-E5449A94B5BFA629",
+     "server": "92CB8D98A50E.local.",
+     "ip4": [
+      "192.0.2.91"
+     ],
+     "ip6": [
+      "fe80::90CB:8Dff:fe98:A50E",
+      "fd00:1:2:3:440d:a51f:a05d:1326"
+     ],
+     "txt": {
+      "T": "1"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-616D974884403B6F",
+     "server": "92CB8D98A50E.local.",
+     "ip4": [
+      "192.0.2.91"
+     ],
+     "ip6": [
+      "fe80::90CB:8Dff:fe98:A50E",
+      "fd00:1:2:3:440d:a51f:a05d:1326"
+     ],
+     "txt": {
+      "T": "1"
+     }
+    },
+    {
+     "name": "8D62C21EE30F14BD-AEFC2A0E66F08A44",
+     "server": "92CB8D98A50E.local.",
+     "ip4": [
+      "192.0.2.91"
+     ],
+     "ip6": [
+      "fe80::90CB:8Dff:fe98:A50E",
+      "fd00:1:2:3:440d:a51f:a05d:1326"
+     ],
+     "txt": {
+      "T": "1"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-2630F0EE530335BC",
+     "server": "92CB8D98A50E.local.",
+     "ip4": [
+      "192.0.2.91"
+     ],
+     "ip6": [
+      "fe80::90CB:8Dff:fe98:A50E",
+      "fd00:1:2:3:440d:a51f:a05d:1326"
+     ],
+     "txt": {
+      "T": "1"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-86C06DABE855255C",
+     "server": "A4434DFE9012.local.",
+     "ip4": [
+      "192.0.2.16"
+     ],
+     "ip6": [
+      "fe80::a643:4Dff:feFE:9012",
+      "fd00:1:2:3:b28a:25d5:51b1:85c9"
+     ],
+     "txt": {
+      "T": "1"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-07E2170E6C5B5205",
+     "server": "A4434DFE9012.local.",
+     "ip4": [
+      "192.0.2.16"
+     ],
+     "ip6": [
+      "fe80::a643:4Dff:feFE:9012",
+      "fd00:1:2:3:b28a:25d5:51b1:85c9"
+     ],
+     "txt": {
+      "T": "1"
+     }
+    },
+    {
+     "name": "8D62C21EE30F14BD-65475D1A74FA7BCA",
+     "server": "A4434DFE9012.local.",
+     "ip4": [
+      "192.0.2.16"
+     ],
+     "ip6": [
+      "fe80::a643:4Dff:feFE:9012",
+      "fd00:1:2:3:b28a:25d5:51b1:85c9"
+     ],
+     "txt": {
+      "T": "1"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-9F15A0DA97AA2C4F",
+     "server": "A4434DFE9012.local.",
+     "ip4": [
+      "192.0.2.16"
+     ],
+     "ip6": [
+      "fe80::a643:4Dff:feFE:9012",
+      "fd00:1:2:3:b28a:25d5:51b1:85c9"
+     ],
+     "txt": {
+      "T": "1"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-B23026B8AD6364EB",
+     "server": "365AE7A1EBE95E18.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:90c3:55ac:d63a:6683"
+     ],
+     "txt": {
+      "SII": "2000",
+      "SAI": "1000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-7AC22B82A4CF82FC",
+     "server": "365AE7A1EBE95E18.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:90c3:55ac:d63a:6683"
+     ],
+     "txt": {
+      "SII": "2000",
+      "SAI": "1000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-FF5FA2F9843C2D6E",
+     "server": "365AE7A1EBE95E18.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:90c3:55ac:d63a:6683"
+     ],
+     "txt": {
+      "SII": "2000",
+      "SAI": "1000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-BE84D863F085E6EC",
+     "server": "D20C3D2009A7F58A.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:21d0:34bb:3913:a87f"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-5006356D4C42FEFE",
+     "server": "D20C3D2009A7F58A.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:21d0:34bb:3913:a87f"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-C0605FFA0BBF7981",
+     "server": "D20C3D2009A7F58A.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:21d0:34bb:3913:a87f"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-4CFF849FFEFDA4BA",
+     "server": "721BB9F6EB03E706.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:eeb2:8f9c:081d:60e8"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "8D62C21EE30F14BD-00692526AD516299",
+     "server": "721BB9F6EB03E706.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:eeb2:8f9c:081d:60e8"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-6F78DE94C3E135DC",
+     "server": "721BB9F6EB03E706.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:eeb2:8f9c:081d:60e8"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-DDF2B5852B230F44",
+     "server": "721BB9F6EB03E706.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:eeb2:8f9c:081d:60e8"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-B180238386B0D230",
+     "server": "A7183C6416EF.local.",
+     "ip4": [],
+     "ip6": [
+      "fe80::c119:672a:96fe:9025",
+      "fd00:1:2:3:59b2:8106:65c3:9842",
+      "fd00:1:2:3:ca60:c050:b1e9:7f49"
+     ],
+     "txt": {
+      "T": "2"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-9E6BB6A1C251672A",
+     "server": "A519FEF155C06849.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:762e:f892:9ed2:f928"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-812DFEEA44B21619",
+     "server": "A519FEF155C06849.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:762e:f892:9ed2:f928"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-FA9269FD37A2B738",
+     "server": "A519FEF155C06849.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:762e:f892:9ed2:f928"
+     ],
+     "txt": {
+      "SII": "17000",
+      "SAI": "2500",
+      "SAT": "1000"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-A649AD04D7762DA2",
+     "server": "08E4AF658E54.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:1:2:3:6f1f:544f:fe41:7f12",
+      "fe80::aE4:AFff:fe65:8E54"
+     ],
+     "txt": {
+      "T": "2"
+     }
+    },
+    {
+     "name": "8D62C21EE30F14BD-A649AD04D7762DA2",
+     "server": "E4BE0B1F5C2BD1AA.local.",
+     "ip4": [
+      "192.0.2.58"
+     ],
+     "ip6": [
+      "fe80::9f27:f33a:e37e:73c6",
+      "fd00:1:2:3:22a7:b138:913b:a822"
+     ],
+     "txt": {
+      "T": "6"
+     }
+    },
+    {
+     "name": "F70F9B304A22DA74-E2E0659760A19863",
+     "server": "21C864E0690C1929.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:2d72:5d82:f50a:b6a9"
+     ],
+     "txt": {
+      "SII": "2000",
+      "SAI": "1000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "9108B9F09903828A-08D10089526E29E2",
+     "server": "21C864E0690C1929.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:2d72:5d82:f50a:b6a9"
+     ],
+     "txt": {
+      "SII": "2000",
+      "SAI": "1000",
+      "SAT": "4000"
+     }
+    },
+    {
+     "name": "9C1853570B55551C-DCE3C505B7554CB0",
+     "server": "21C864E0690C1929.local.",
+     "ip4": [],
+     "ip6": [
+      "fd00:aaaa:bbbb:0:2d72:5d82:f50a:b6a9"
+     ],
+     "txt": {
+      "SII": "2000",
+      "SAI": "1000",
+      "SAT": "4000"
+     }
+    }
+   ],
+   "hosts": [
+    {
+     "server": "13A469F2BA49.local.",
+     "expect": "wifi"
+    },
+    {
+     "server": "65A70745FFA976C3.local.",
+     "expect": "thread"
+    },
+    {
+     "server": "F02E31D9470E2502.local.",
+     "expect": "thread"
+    },
+    {
+     "server": "92CB8D98A50E.local.",
+     "expect": "wifi"
+    },
+    {
+     "server": "A4434DFE9012.local.",
+     "expect": "wifi"
+    },
+    {
+     "server": "365AE7A1EBE95E18.local.",
+     "expect": "thread"
+    },
+    {
+     "server": "D20C3D2009A7F58A.local.",
+     "expect": "thread"
+    },
+    {
+     "server": "721BB9F6EB03E706.local.",
+     "expect": "thread"
+    },
+    {
+     "server": "A7183C6416EF.local.",
+     "expect": "wifi"
+    },
+    {
+     "server": "A519FEF155C06849.local.",
+     "expect": "thread"
+    },
+    {
+     "server": "08E4AF658E54.local.",
+     "expect": "wifi"
+    },
+    {
+     "server": "E4BE0B1F5C2BD1AA.local.",
+     "expect": "wifi"
+    },
+    {
+     "server": "21C864E0690C1929.local.",
+     "expect": "thread"
+    }
+   ]
+  }
+ ]
+}

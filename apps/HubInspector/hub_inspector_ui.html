@@ -5971,6 +5971,14 @@ function matterBorderRouters(list){
   return{routers,networks:[...new Set(routers.map(r=>r.network).filter(Boolean))].sort()};
 }
 
+// What a Radio label was decided from; shown on hover. No Matter device has to declare its radio,
+// so the label is inferred from its mDNS records.
+const MATTER_RADIO_BASIS={
+  'mac-host':'Its host name is a 48-bit MAC address, which Matter uses for Wi-Fi and Ethernet',
+  'thread-keys':'It announces Thread sleep timings (SII/SAI)',
+  'ipv4':'It has an IPv4 address; Thread is IPv6 only',
+  'thread-host':'Inferred from its 16-digit host name only, the form Thread nodes use; not certain'
+};
 // Matter fabric view from a /api/matter/scan payload. Operational mDNS records are named
 // "<compressed fabric id>-<node id>" (16 hex digits each); one device's records share `server`.
 // Joins them with Matter Details and the hub's Matter devices; all derivation lives here, the app
@@ -6016,7 +6024,16 @@ function matterFabricView(s){
     fabs.forEach(c=>{if(fabrics[c])fabrics[c].hubDevices++});
     const others=fabs.filter(c=>c!==our);
     const sameNode=node?[...new Set(recs.filter(x=>x.p.node===node&&x.p.cfid!==our).map(x=>x.p.cfid))]:[];
-    const thread=mine.length?mine.some(x=>x.r.txt&&(x.r.txt.SII!=null||x.r.txt.SAI!=null))||mine.every(x=>!(x.r.ip4||[]).length):null;
+    // Radio: a Wi-Fi or Ethernet host is named by its 48-bit MAC (12 hex digits), a Thread host by
+    // its 64-bit extended address (16). A Wi-Fi node can answer with IPv6 only, so a missing IPv4
+    // address alone does not make it Thread.
+    const host=server?String(server).replace(/\.local\.?$/i,''):'';
+    const radioBasis=!mine.length?null
+      :/^[0-9A-F]{12}$/i.test(host)?'mac-host'
+      :mine.some(x=>x.r.txt&&(x.r.txt.SII!=null||x.r.txt.SAI!=null))?'thread-keys'
+      :mine.some(x=>(x.r.ip4||[]).length)?'ipv4'
+      :/^[0-9A-F]{16}$/i.test(host)?'thread-host':null;
+    const thread=radioBasis==null?null:radioBasis==='thread-keys'||radioBasis==='thread-host';
     const c=server?commByServer[server]:null;
     const cm=c&&c.txt&&c.txt.CM!=null?Number(c.txt.CM):null;
     let status;
@@ -6026,7 +6043,7 @@ function matterFabricView(s){
     else if(sameNode.length)status='same-node';
     else status='not-seen';
     return {id:d.id,name:d.name,online:!!d.online,nodeId:d.nodeId,server,onOurFabric:!!ourRec||bySession,ourFabricBySession:bySession,
-      fabrics:fabs,otherFabrics:others,sameNodeFabrics:sameNode,thread,pairingWindow:cm,status,
+      fabrics:fabs,otherFabrics:others,sameNodeFabrics:sameNode,thread,radioBasis,pairingWindow:cm,status,
       seenAt:mem&&mem.at||null};
   });
   const listed=new Set(det.map(d=>String(d.id)));
@@ -6211,7 +6228,7 @@ function matterRenderScan(r){
       r:d=>d.fabrics.length?d.fabrics.map(c=>matterFabricName(v,c)==='This hub'
         ?'<span class="badge b-ok"'+(d.ourFabricBySession?' title="Known from the hub\'s session with the device; the device is not announcing it"':'')+'>This hub</span>'
         :'<span class="badge">'+h(matterFabricName(v,c))+'</span>').join(' '):'-'},
-    {l:'Radio',f:'thread',ff:d=>d.thread==null?'':d.thread?'Thread':'Wi-Fi / Ethernet',r:d=>d.thread==null?'-':d.thread?'Thread':'Wi-Fi / Ethernet'},
+    {l:'Radio',f:'thread',ff:d=>d.thread==null?'':d.thread?'Thread':'Wi-Fi / Ethernet',r:d=>d.thread==null?'-':'<span title="'+h(MATTER_RADIO_BASIS[d.radioBasis]||'')+'">'+(d.thread?'Thread':'Wi-Fi / Ethernet')+'</span>'},
     {l:'Pairing window',f:'pairingWindow',ff:d=>d.pairingWindow==null?'':d.pairingWindow>0?'Open':'Closed',
       r:d=>d.pairingWindow==null?'-':d.pairingWindow>0?'<span class="badge b-warn">Open</span>':'Closed'},
     {l:'Status',f:'status',ff:d=>matterStatusText(d,v),r:d=>h(matterStatusText(d,v))},
