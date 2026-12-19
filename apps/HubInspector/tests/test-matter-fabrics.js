@@ -256,6 +256,20 @@ t('hint text names the device for a known node, links it, and escapes the rest',
   assert.strictEqual(fn({ node: '31', text: 'Node 3176 stopped & more' }), 'Node 3176 stopped &amp; more');
   assert.strictEqual(fn({ node: null, text: 'a < b' }), 'a &lt; b');
 });
+t('fabric names follow the obfuscation setting; this hub and unnamed fabrics stay as they are', () => {
+  const f = new Function(extractBlock('function makeObf(') + ';' + extractBlock('function matterFabricName(') +
+    '; const Obf = makeObf(); return { Obf, matterFabricName };');
+  const { Obf, matterFabricName } = f();
+  const view = { fabrics: [{ cfid: 'AA', ours: true, name: '' }, { cfid: 'BB', name: 'Apple Home' }, { cfid: 'CC', name: '' }] };
+  assert.strictEqual(matterFabricName(view, 'BB'), 'Apple Home');
+  Obf.enabled = true;
+  const alias = matterFabricName(view, 'BB');
+  assert.notStrictEqual(alias, 'Apple Home');
+  assert.match(alias, /^[a-z]+-[a-z]+/);
+  assert.strictEqual(matterFabricName(view, 'AA'), 'This hub');
+  assert.strictEqual(matterFabricName(view, 'CC'), 'CC');
+  assert.strictEqual(Obf.scrub('Apple device Apple Home'), 'Apple device ' + alias);
+});
 // matterHealth is a port of the host's Matter log analyser; it matched that analyser on its
 // fixtures and four real captures. These cases pin each rule.
 const LIVE = (n, ms) => '[1166:1268] Refresh LivenessCheckTime for ' + ms + ' milliseconds with SubscriptionId = 0x1 Peer = 01:' + n;

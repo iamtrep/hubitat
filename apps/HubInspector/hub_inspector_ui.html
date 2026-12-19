@@ -5829,13 +5829,16 @@ function matterPairingHints(lines){
 function matterControllerHosts(list){
   return (list||[]).map(c=>{
     const t=c.txt||{};
-    const label=c.type==='_hubitat._tcp'?'Hubitat '+(t.name||c.name||'hub')
-      :c.type==='_home-assistant._tcp'?'Home Assistant '+(t.location_name||c.name||'')
-      :c.type==='_companion-link._tcp'?'Apple device '+(c.name||c.server||''):null;
+    const name=String((c.type==='_hubitat._tcp'?(t.name||c.name||'hub')
+      :c.type==='_home-assistant._tcp'?(t.location_name||c.name||'')
+      :c.type==='_companion-link._tcp'?(c.name||c.server||''):'')||'').trim();
+    const label=c.type==='_hubitat._tcp'?'Hubitat '+name
+      :c.type==='_home-assistant._tcp'?'Home Assistant '+name
+      :c.type==='_companion-link._tcp'?'Apple device '+name:null;
     if(!label)return null;
     const ip=new Set([...(c.ip4||[]),...(c.ip6||[])].map(a=>String(a).toLowerCase()));
     const mac=/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(t.id||'')?t.id.toLowerCase():null;
-    return{ip,mac,label:label.trim()};
+    return{ip,mac,label:label.trim(),name};
   }).filter(Boolean);
 }
 // MAC address behind an EUI-64 IPv6 interface id (…:xxxx:xxff:fexx:xxxx), or null.
@@ -6166,7 +6169,7 @@ async function matterRunScan(){
 function matterFabricName(v,cfid){
   const f=v.fabrics.find(x=>x.cfid===cfid);
   if(f&&f.ours)return'This hub';
-  return f&&f.name?f.name:cfid;
+  return f&&f.name?Obf.nm(f.name):cfid;
 }
 function matterStatusText(d,v){
   const names=l=>l.map(c=>matterFabricName(v,c)).join(', ');
@@ -6182,6 +6185,10 @@ function matterStatusText(d,v){
 function matterRenderScan(r){
   const out=document.getElementById('matterScanOut');if(!out)return;
   const v=matterFabricView(r);
+  // Names the user or their devices chose (fabric names, host and border router names) follow
+  // the obfuscation setting like device names: registered so scrub() replaces them in labels.
+  if(Obf.enabled)Obf.register([...matterControllerHosts(r.controllerHosts).map(c=>c.name),
+    ...v.fabrics.map(f=>f.name),...(r.borderRouters||[]).map(b=>b.name||b.server)].filter(Boolean));
   const mono=t=>'<span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px">'+h(t)+'</span>';
   let o='';
   if(r.errors&&r.errors.length)o+='<div class="alert a-warn" style="margin-top:8px">\u26A0 '+h(r.errors.join('; '))+'</div>';
@@ -6212,15 +6219,15 @@ function matterRenderScan(r){
   ],v.devices,{sc:0,sd:'asc',filter:true,collapse:50,collapseLabel:'Fabrics by Device'});
   tbl('matterFabTbl',[
     {l:'Fabric ID',f:'cfid',r:f=>mono(f.cfid)},
-    {l:'Name',f:'name',ff:f=>f.ours?'This hub':f.name,
-      r:f=>f.ours?'<b>This hub</b>':'<input type="text" maxlength="40" data-mfab="'+h(f.cfid)+'" value="'+h(f.name)+'" placeholder="Name this fabric" style="width:14em"> <button class="btn btn-p" style="padding:3px 10px" data-mfab-save="'+h(f.cfid)+'">Save</button>'},
+    {l:'Name',f:'name',ff:f=>f.ours?'This hub':Obf.nm(f.name),
+      r:f=>f.ours?'<b>This hub</b>':Obf.enabled?(f.name?h(Obf.nm(f.name)):'-'):'<input type="text" maxlength="40" data-mfab="'+h(f.cfid)+'" value="'+h(f.name)+'" placeholder="Name this fabric" style="width:14em"> <button class="btn btn-p" style="padding:3px 10px" data-mfab-save="'+h(f.cfid)+'">Save</button>'},
     {l:'This hub\'s devices on it',f:'hubDevices',t:'n'},
     {l:'Records on the network',f:'records',t:'n'},
-    {l:'Hosts with a record on it',f:'hosts',ff:f=>f.hosts.join(', '),
-      r:f=>f.hosts.length?'<span title="Each of these hosts has its own record on this fabric, so it is a member of it. A record does not say which member controls the fabric.">'+h(f.hosts.join(', '))+'</span>':'-'}
+    {l:'Hosts with a record on it',f:'hosts',ff:f=>Obf.scrub(f.hosts.join(', ')),
+      r:f=>f.hosts.length?'<span title="Each of these hosts has its own record on this fabric, so it is a member of it. A record does not say which member controls the fabric.">'+h(Obf.scrub(f.hosts.join(', ')))+'</span>':'-'}
   ],v.fabrics,{sc:2,sd:'desc',collapse:50,collapseLabel:'Fabrics Seen'});
   if(br.routers.length)tbl('matterBrTbl',[
-    {l:'Thread Border Router',f:'name'},
+    {l:'Thread Border Router',f:'name',ff:x=>Obf.nm(x.name),r:x=>h(Obf.nm(x.name))},
     {l:'Vendor',f:'vendor'},
     {l:'Model',f:'model'},
     {l:'Thread network',f:'network'},
