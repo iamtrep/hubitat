@@ -10,7 +10,8 @@
 
  Escalation: offline -> capture + thread dumps -> wait -> radio reboot -> wait -> final
  capture + thread dump -> hub reboot. Every step is re-derived from timestamps in state, so a
- lost callback or a code push resumes on the next check.
+ lost callback or a code push resumes on the next check. Only the app's own hub reboot carries an
+ incident across a restart; an incident the app stopped watching (hub down, app turned off) is closed.
  */
 
 import groovy.transform.CompileStatic
@@ -18,9 +19,13 @@ import groovy.transform.Field
 import groovy.json.JsonOutput
 import java.nio.file.NoSuchFileException
 
-@Field static final String CODE_VERSION = "0.2.2"
+@Field static final String CODE_VERSION = "0.2.3"
 @Field static final String BASE_URL = "http://127.0.0.1:8080"
 @Field static final String FILE_PREFIX = "zigbee-incident-"
+// Checks run every 30 s during an incident and every 2 min otherwise: a reading older than this means nobody was watching.
+@Field static final long STALE_MS = 10 * 60000L
+// After systemStart the radio may still be starting: no new incident and no escalation for this long.
+@Field static final long BOOT_GRACE_MS = 5 * 60000L
 
 // [name, path]. Read with textParser so nothing is parsed or re-serialized. The log buffer is
 // largest, so it goes last: the file stays small while it is rewritten after each response.
@@ -123,6 +128,7 @@ void updated() {
 void initialize() {
     checkVersion(false)
     if (state.history == null) state.history = []
+    expireStaleIncident()
     subscribe(location, "zigbeeOff", "zigbeeOffHandler")
     subscribe(location, "zigbeeStatus", "zigbeeStatusHandler")
     subscribe(location, "systemStart", "systemStartHandler")
@@ -182,12 +188,17 @@ void zigbeeStatusHandler(evt) {
 
 void systemStartHandler(evt) {
     checkVersion()
+    state.bootAt = now()
     Map inc = state.incident
     if (inc?.step == "hubReboot") {
         logInfo "hub restarted during incident ${inc.id}; checking the radio"
         inc.step = "afterHubReboot"
         inc.stepAt = now()
+        inc.checkedAt = now()
         state.incident = inc
+    } else if (inc) {
+        // Its step timer counts from before the restart: judge the radio afresh once it has had time to start.
+        closeIncident("the hub restarted during the incident", false)
     }
     runIn(30, "periodicCheck")
 }
@@ -209,6 +220,28 @@ private void checkRadio(String reason) {
 static String radioVerdict(Map z) {
     if (z.get("enabled") == false || z.get("networkState") == "DISABLED") return "disabled"
     return (z.get("networkState") == "ONLINE" && z.get("healthy") != false) ? "online" : "offline"
+}
+
+// Until systemStart, and for a grace period after it, the radio may still be starting.
+@CompileStatic
+static boolean inBootGrace(boolean beforeSystemStart, Long bootAtMs, long nowMs, long graceMs) {
+    return beforeSystemStart || (bootAtMs != null && nowMs - bootAtMs < graceMs)
+}
+
+// An incident whose last radio reading is this old was not watched, so its step timer no longer measures the outage.
+// hubReboot is exempt: the app's own reboot is the one gap it expects.
+@CompileStatic
+static boolean isStaleIncident(String step, Long lastCheckMs, long nowMs, long staleMs) {
+    return step != "hubReboot" && (lastCheckMs == null || nowMs - lastCheckMs >= staleMs)
+}
+
+void expireStaleIncident() {
+    Map inc = state.incident
+    if (!inc) return
+    Long last = (inc.checkedAt ?: inc.stepAt) as Long
+    if (!isStaleIncident(inc.step as String, last, now(), STALE_MS)) return
+    long mins = last == null ? -1L : (now() - last).intdiv(60000L)
+    closeIncident("radio not checked for ${mins >= 0 ? mins + ' min' : 'an unknown time'} (hub down or app turned off)", false)
 }
 
 // After an escalation that left the radio offline, no new incident opens until the radio has been
@@ -243,6 +276,17 @@ void radioStateCallback(resp, data) {
         return
     }
     boolean online = verdict == "online"
+    expireStaleIncident()
+    if (state.incident) {
+        Map inc = state.incident
+        inc.checkedAt = now()
+        state.incident = inc
+    }
+    if (!online && inBootGrace(isBeforeSystemStart(), state.bootAt as Long, now(), BOOT_GRACE_MS)) {
+        logDebug "radio offline while the hub is starting; waiting before acting"
+        if (state.incident) runIn(30, "periodicCheck")
+        return
+    }
     if (state.incident) {
         serviceIncident(online)
     } else if (!online) {
@@ -260,7 +304,7 @@ void radioOffline(String reason) {
     String id = newIncidentId()
     logWarn "Zigbee radio offline (${reason}); incident ${id}"
     notify("Zigbee radio offline (${reason}). Saving diagnostics.")
-    state.incident = [id: id, startMs: now(), step: "waitOffline", stepAt: now(), reason: reason]
+    state.incident = [id: id, startMs: now(), step: "waitOffline", stepAt: now(), checkedAt: now(), reason: reason]
     addHistory([id: id, outcome: null, files: []])
     startCapture(id, "full", null)
     startThreadDumps((settings.threadDumps ?: 3) as int)

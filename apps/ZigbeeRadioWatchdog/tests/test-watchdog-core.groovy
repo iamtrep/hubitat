@@ -1,7 +1,7 @@
 // Copyright (c) 2026 PJ
 // SPDX-License-Identifier: MIT
 // Mode 4 extraction test for the pure decisions of ZigbeeRadioWatchdog.groovy: what a radio state
-// reading means, and when a new incident may open.
+// reading means, when a new incident may open, the start-up grace and when an open incident is stale.
 // Run: groovy apps/ZigbeeRadioWatchdog/tests/test-watchdog-core.groovy      (no hub; ~2 s)
 import groovy.transform.Field
 @Field int pass = 0
@@ -16,7 +16,7 @@ String extract(String name) {
     for (; i < src.length(); i++) { char c = src.charAt(i); if (c == '{') depth++; else if (c == '}') { depth--; if (depth == 0) { i++; break } } }
     return src.substring(start, i)
 }
-String code = ['radioVerdict', 'mayOpenIncident'].collect { extract(it) }.join('\n')
+String code = ['radioVerdict', 'mayOpenIncident', 'inBootGrace', 'isStaleIncident'].collect { extract(it) }.join('\n')
 def H = new GroovyShell().parse("class H {\n${code}\n}\nreturn H").run()
 
 void t(String name, Closure c) { try { c(); pass++; println "  ok   ${name}" } catch (Throwable e) { fail++; println "  FAIL ${name}\n         ${e.message}" } }
@@ -38,6 +38,21 @@ t('nothing pending: an incident may open') { assert H.mayOpenIncident(null, 1000
 t('just after an exhausted escalation: no new incident') { assert !H.mayOpenIncident(1000L, 1000L + 600000L, H6) }
 t('one ms before the gap: still no') { assert !H.mayOpenIncident(1000L, 1000L + H6 - 1, H6) }
 t('once the gap has passed: yes') { assert H.mayOpenIncident(1000L, 1000L + H6, H6) }
+
+// --- inBootGrace: no action on an offline reading until systemStart and for the grace after it ---
+long M5 = 5 * 60000L
+t('before systemStart: in grace') { assert H.inBootGrace(true, null, 1000L, M5) }
+t('never booted since install, after systemStart: not in grace') { assert !H.inBootGrace(false, null, 1000L, M5) }
+t('just after systemStart: in grace') { assert H.inBootGrace(false, 1000L, 1000L + M5 - 1, M5) }
+t('grace over: not in grace') { assert !H.inBootGrace(false, 1000L, 1000L + M5, M5) }
+
+// --- isStaleIncident: a timer from before a gap in checks does not measure the outage ---
+long M10 = 10 * 60000L
+t('checked recently: not stale') { assert !H.isStaleIncident('waitOffline', 1000L, 1000L + M10 - 1, M10) }
+t('not checked for the threshold: stale') { assert H.isStaleIncident('radioReboot', 1000L, 1000L + M10, M10) }
+t('never checked: stale') { assert H.isStaleIncident('waitOffline', null, 1000L, M10) }
+t('the app\'s own hub reboot is never stale') { assert !H.isStaleIncident('hubReboot', 1000L, 1000L + 10 * M10, M10) }
+t('after the app\'s hub reboot, a long gap is stale') { assert H.isStaleIncident('afterHubReboot', 1000L, 1000L + M10, M10) }
 
 println "\n${pass} passed, ${fail} failed, 0 warnings"
 System.exit(fail ? 1 : 0)

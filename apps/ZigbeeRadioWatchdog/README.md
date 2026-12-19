@@ -16,6 +16,8 @@ A Hubitat Elevation app for a Zigbee radio that goes offline and does not come b
 5. **Reboots the hub** if the radio is still offline. Before the reboot it saves a smaller final capture, `zigbee-incident-<yyyyMMdd-HHmmss>-final.txt`, and one more thread dump. Logs are kept across the reboot. It never reboots the hub more often than the configured gap (default 6 h).
 6. After the hub restarts, it checks the radio and closes the incident with the outcome.
 
+Only the app's own hub reboot carries an incident across a restart. An incident open when the hub restarts for any other reason is closed, and so is one the app stopped checking for 10 minutes (hub off, or the app turned off), so a stale wait never triggers a reboot. After a restart the app waits until 5 minutes after the hub's start-up event before it opens an incident or moves one on, since the radio may still be starting.
+
 Zigbee turned off in the hub's settings is not an outage: no incident opens, and an open one is closed. When an incident ends with the radio still offline, the next one opens only after the radio has been online again, or after the hub reboot gap has passed.
 
 Each step can be turned off. Notifications go to any notification devices you pick. The app page lists past incidents with links to their files, and has a **Capture diagnostics now** button.
