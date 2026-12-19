@@ -18,7 +18,7 @@ import groovy.transform.Field
 import groovy.json.JsonOutput
 import java.nio.file.NoSuchFileException
 
-@Field static final String CODE_VERSION = "0.2.1"
+@Field static final String CODE_VERSION = "0.2.2"
 @Field static final String BASE_URL = "http://127.0.0.1:8080"
 @Field static final String FILE_PREFIX = "zigbee-incident-"
 
@@ -26,7 +26,7 @@ import java.nio.file.NoSuchFileException
 // largest, so it goes last: the file stays small while it is rewritten after each response.
 @Field static final List<List<String>> FULL_CAPTURE = [
     ["zigbee-details",  "/hub/zigbeeDetails/json"],
-    ["zigbee-tables",   "/hub/zigbee/getChildAndRouteInfoJson"],
+    // No neighbor/routing tables: reading them can start a topology refresh, a suspect in radio drops.
     ["zigbee-health",   "/hub/zigbee/healthStatus"],
     ["runtime-stats",   "/logs/json"],
     ["memory-history",  "/hub/advanced/freeOSMemoryHistory"],

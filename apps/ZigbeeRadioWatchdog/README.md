@@ -29,12 +29,12 @@ Each capture is one text file. Every response is saved as the hub sent it, under
 {...}
 ```
 
-The file is saved again after each response, so a capture cut short keeps what it collected.
+The file is saved again after each response, so a capture cut short keeps what it collected. The
+neighbor and routing tables are left out: reading them can start a topology refresh.
 
 | Section | Content |
 |---|---|
 | `zigbee-details` | Radio state, per-device message counts and last message |
-| `zigbee-tables` | The hub's neighbor and routing tables, as last seen |
 | `zigbee-health` | The radio health flag |
 | `runtime-stats` | Per-app and per-device runtime stats, scheduled and running jobs (lost at reboot) |
 | `memory-history` | Free memory, CPU and Java heap every 5 min since boot (lost at reboot) |
