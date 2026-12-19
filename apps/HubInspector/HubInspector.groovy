@@ -17,7 +17,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 
-@Field static final String CODE_VERSION = "6.4.7"
+@Field static final String CODE_VERSION = "6.5.0"
 
 // API endpoint paths (all relative to HUB_BASE)
 @Field static final String HUB_BASE = "http://127.0.0.1:8080"
@@ -27,6 +27,22 @@ import java.util.concurrent.atomic.AtomicInteger
 @Field static final String ZWAVE_DETAILS_PATH = "/hub/zwaveDetails/json"
 @Field static final String ZIGBEE_DETAILS_PATH = "/hub/zigbeeDetails/json"
 @Field static final String MATTER_DETAILS_PATH = "/hub/matterDetails/json"
+// Matter mDNS service types: operational records ("<compressed fabric id>-<node id>", one per
+// fabric a device is on) and commissionable records (TXT CM = pairing window). The hub's first
+// search of a type waits its whole timeout; later ones return what the hub holds, at once.
+@Field static final String MDNS_MATTER_OPERATIONAL = "_matter._tcp"
+@Field static final String MDNS_MATTER_COMMISSIONABLE = "_matterc._udp"
+@Field static final int    MATTER_MDNS_TIMEOUT_MS = 5000
+// Hosts that can run Matter controllers and say what they are (Hubitat hubs, Home Assistant, Apple
+// devices; an Apple home hub announces its own record on the Apple Home fabric): a fabric's record
+// from one of these hosts names its controller. The SPA matches by shared address, or by the MAC a
+// hub announces against an EUI-64 IPv6.
+// The hub's search results come and go: on one hub, scans a minute apart held 32 to 39 of the 39
+// records another LAN host saw. Records seen in the last 10 minutes are merged into each scan, each
+// with its lastSeen time. Loss on a code push is fine (Tier 2). Key: "<appId>|<type>|<name>".
+@Field static final ConcurrentHashMap<String, Map> MATTER_RECORDS = new ConcurrentHashMap<>()
+@Field static final long   MATTER_RECORD_KEEP_MS = 600_000L
+@Field static final List<String> MDNS_MATTER_CONTROLLER_HOSTS = ["_hubitat._tcp", "_home-assistant._tcp", "_companion-link._tcp"]
 @Field static final String HUB_DATA_PATH = "/hub2/hubData"
 @Field static final String HUB_MESH_PATH = "/hub2/hubMeshJson"
 @Field static final String STATE_COMPRESSION_PATH = "/hub/advanced/stateCompressionStatus"
@@ -463,6 +479,10 @@ mappings {
 
     // ===== Side-effectful network actions =====
     path('/api/network/zigbee/scan') { action: [POST: 'apiZigbeeScan'] }
+    // Matter fabric scan: an mDNS browse only the app can run, joined with Matter Details; it also
+    // records each paired device's mDNS host (state.matterSeen), so it is a POST.
+    path('/api/matter/scan')        { action: [POST: 'apiMatterScan'] }
+    path('/api/matter/fabric-name') { action: [POST: 'apiMatterFabricName'] }
 }
 
 // ===== PAGE METHODS =====
@@ -994,6 +1014,137 @@ Map apiZigbeeScan() {
     recordApiTiming("zigbeeScan", elapsed)
     boolean ok = result.error == null
     return jsonResponse([success: ok, scan: result, elapsedMs: elapsed])
+}
+
+// Ships raw mDNS records; the SPA derives the per-device view (matterFabricView). The app's own
+// work is the browse, which the browser cannot do, and the host memory below.
+Map apiMatterScan() {
+    checkVersion()
+    long start = now()
+    List<String> errors = []
+    Map details = (Map) reqData(MATTER_DETAILS_PATH, "Matter details", 15)
+    if (details == null) errors << "Matter Details unavailable"
+    List<Map> operational = matterMdnsBrowse(MDNS_MATTER_OPERATIONAL)
+    if (operational == null) errors << "mDNS search for ${MDNS_MATTER_OPERATIONAL} failed".toString()
+    operational = matterRecent(MDNS_MATTER_OPERATIONAL, operational)
+    // A pairing window is current state: commissionable records are this scan's only.
+    List<Map> commissionable = matterMdnsBrowse(MDNS_MATTER_COMMISSIONABLE)
+    if (commissionable == null) { errors << "mDNS search for ${MDNS_MATTER_COMMISSIONABLE} failed".toString(); commissionable = [] }
+    commissionable = commissionable.collect { Map r -> r + [lastSeen: now()] }
+    List<Map> controllerHosts = []
+    MDNS_MATTER_CONTROLLER_HOSTS.each { String type ->
+        List<Map> found = matterMdnsBrowse(type)
+        if (found == null) errors << "mDNS search for ${type} failed".toString()
+        controllerHosts.addAll(matterRecent(type, found).collect { Map r -> r + [type: type] })
+    }
+    List<Map> matterDevices = matterDevicesFromList(fetchDevicesList(HUB_LIST_CACHE_TTL_MS))
+    Map seen = rememberMatterHosts(details, operational, matterDevices)
+    long elapsed = now() - start
+    recordApiTiming("matterScan", elapsed)
+    return jsonResponse([success: true, at: now(), elapsedMs: elapsed, errors: errors,
+        ourFabric: details?.fabricId,
+        details: details != null ? [enabled: details.enabled, networkState: details.networkState,
+                                    devices: (details.devices ?: [])] : null,
+        matterDevices: matterDevices, operational: operational, commissionable: commissionable,
+        controllerHosts: controllerHosts,
+        seen: seen, fabricNames: (state.matterFabricNames ?: [:])])
+}
+
+// Names the user gives to other controllers' fabrics, by compressed fabric id. An empty name
+// removes the entry.
+Map apiMatterFabricName() {
+    checkVersion()
+    String cfid = ((params.cfid ?: "") as String).trim().toUpperCase()
+    String name = ((params.name ?: "") as String).trim()
+    if (!(cfid ==~ /[0-9A-F]{16}/)) return jsonResponse([success: false, error: "Invalid fabric id"])
+    if (name.length() > 40) return jsonResponse([success: false, error: "Name longer than 40 characters"])
+    Map names = new LinkedHashMap((Map) (state.matterFabricNames ?: [:]))
+    if (name) names[cfid] = name else names.remove(cfid)
+    if (names.size() > 50) return jsonResponse([success: false, error: "Too many fabric names (50)"])
+    state.matterFabricNames = names
+    return jsonResponse([success: true, fabricNames: names])
+}
+
+// One mDNS browse, copied into plain maps (the hub's lists and TXT map serialize as JSON either
+// way, but the copy keeps the response shape fixed). Null when the browse throws.
+private List<Map> matterMdnsBrowse(String type) {
+    try {
+        List res = hubitat.helper.NetworkUtils.getMDNSServiceResults(type, MATTER_MDNS_TIMEOUT_MS)
+        return ((res ?: []) as List).collect { Map r ->
+            Map txt = [:]
+            ((r.textRecords ?: [:]) as Map).each { k, v -> txt[k as String] = v != null ? v as String : null }
+            [name: r.name as String, server: r.server as String,
+             ip4: ((r.ip4Addresses ?: []) as List).collect { it as String },
+             ip6: ((r.ip6Addresses ?: []) as List).collect { it as String }, txt: txt]
+        }
+    } catch (Exception e) {
+        logWarn "mDNS search for ${type} failed: ${e.message}"
+        return null
+    }
+}
+
+// This scan's records of one type plus those seen in earlier scans within MATTER_RECORD_KEEP_MS,
+// each with lastSeen (epoch ms). A failed search (null) returns the kept records only.
+private List<Map> matterRecent(String type, List<Map> fresh) {
+    long t = now()
+    String prefix = "${app.id}|${type}|".toString()
+    (fresh ?: []).each { Map r -> if (r.name) MATTER_RECORDS.put(prefix + r.name, r + [lastSeen: t]) }
+    List<Map> out = []
+    MATTER_RECORDS.each { String k, Map r ->
+        if (!k.startsWith(prefix)) return
+        if (t - ((r.lastSeen ?: 0L) as long) > MATTER_RECORD_KEEP_MS) MATTER_RECORDS.remove(k)
+        else out << r
+    }
+    return out
+}
+
+// The hub's devices flagged as Matter, from /hub2/devicesList (children included).
+private List<Map> matterDevicesFromList(Map listData) {
+    List<Map> out = []
+    Closure walk
+    walk = { List nodes ->
+        (nodes ?: []).each { Map n ->
+            Map d = (Map) (n?.data ?: [:])
+            if (d.isMatter) out << [id: d.id, name: (d.label ?: d.name) as String]
+            walk((List) n?.children)
+        }
+    }
+    walk((List) listData?.devices)
+    return out
+}
+
+// Keeps, per Matter device, the mDNS host it advertised under on this hub's fabric and the
+// fabrics seen with it. It is how a device that later goes offline, or leaves this hub's fabric,
+// is still matched to its records. Entries for devices that are no longer Matter devices are
+// dropped. Returns the map as stored.
+private Map rememberMatterHosts(Map details, List<Map> operational, List<Map> matterDevices) {
+    Map seen = new LinkedHashMap((Map) (state.matterSeen ?: [:]))
+    String our = (details?.fabricId ?: "") as String
+    if (our && operational) {
+        Map<String, Map> byName = [:]
+        Map<String, Set> fabricsByServer = [:]
+        operational.each { Map r ->
+            String nm = ((r.name ?: "") as String).toUpperCase()
+            byName[nm] = r
+            if (r.server && nm.contains("-")) {
+                (fabricsByServer[r.server as String] = fabricsByServer[r.server as String] ?: new LinkedHashSet()) << nm.tokenize("-")[0]
+            }
+        }
+        ((details.devices ?: []) as List).each { Map dv ->
+            if (dv.id == null || dv.nodeId == null) return
+            String node = new BigInteger(dv.nodeId.toString()).toString(16).toUpperCase().padLeft(16, "0")
+            Map rec = byName["${our.toUpperCase()}-${node}".toString()]
+            if (rec?.server) {
+                seen[dv.id.toString()] = [server: rec.server, fabrics: (fabricsByServer[rec.server as String] ?: []) as List, at: now()]
+            }
+        }
+    }
+    if (matterDevices) {
+        Set ids = matterDevices.collect { it.id.toString() } as Set
+        seen.keySet().retainAll(ids)
+    }
+    state.matterSeen = seen
+    return seen
 }
 
 Map apiPerformanceCompare() {

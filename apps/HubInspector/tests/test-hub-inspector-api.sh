@@ -1122,6 +1122,76 @@ if os.environ.get("RUN_SLOW_TESTS") == "1":
 else:
     info("Skipped (set RUN_SLOW_TESTS=1 to run; takes ~30s)")
 
+# ── v6.5.0: POST /api/matter/scan and /api/matter/fabric-name ───────
+section("POST /api/matter/scan")
+
+gt_matter = fetch("/hub/matterDetails/json")
+gt_matter_ids = set()
+def collect_matter(entries):
+    for entry in entries or []:
+        dd = entry.get("data", {}) or {}
+        if dd.get("isMatter"):
+            gt_matter_ids.add(str(dd.get("id")))
+        collect_matter(entry.get("children"))
+collect_matter((devices_data or {}).get("devices"))
+
+ms = api_post("matter/scan", "", timeout=60)
+if "_error" in ms:
+    fail(f"Request failed: {ms['_error']}")
+elif not ms.get("success"):
+    fail(f"Scan returned success=false: {ms}")
+else:
+    ok(f"Scan completed in {ms.get('elapsedMs')}ms: {len(ms.get('operational') or [])} operational, "
+       f"{len(ms.get('commissionable') or [])} commissionable records")
+    for k in ("at", "errors", "ourFabric", "details", "matterDevices", "operational", "commissionable", "controllerHosts", "seen", "fabricNames"):
+        if k not in ms:
+            fail(f"Missing key '{k}'")
+    if ms.get("errors"):
+        warn(f"Scan errors: {ms['errors']}")
+    recs = (ms.get("operational") or []) + (ms.get("commissionable") or [])
+    bad = [r for r in recs if not isinstance(r, dict) or set(r.keys()) != {"name", "server", "ip4", "ip6", "txt", "lastSeen"}
+           or not isinstance(r.get("ip4"), list) or not isinstance(r.get("ip6"), list) or not isinstance(r.get("txt"), dict)]
+    if bad:
+        fail(f"{len(bad)} mDNS record(s) not in the {{name, server, ip4, ip6, txt, lastSeen}} shape, e.g. {bad[0]}")
+    elif recs:
+        ok("mDNS records have the fixed shape")
+    if gt_matter and gt_matter.get("fabricId"):
+        if ms.get("ourFabric") == gt_matter.get("fabricId"):
+            ok("ourFabric matches /hub/matterDetails/json fabricId")
+        else:
+            fail(f"ourFabric {ms.get('ourFabric')} != matterDetails fabricId {gt_matter.get('fabricId')}")
+        own = [r for r in ms.get("operational") or [] if (r.get("name") or "").upper().startswith(gt_matter["fabricId"].upper() + "-")]
+        if gt_matter.get("devices") and not own:
+            warn("No operational record on this hub's fabric although Matter Details lists devices")
+    api_ids = {str(d.get("id")) for d in ms.get("matterDevices") or []}
+    if api_ids == gt_matter_ids:
+        ok(f"matterDevices matches the devices list's isMatter devices ({len(api_ids)})")
+    else:
+        fail(f"matterDevices {sorted(api_ids)} != isMatter devices {sorted(gt_matter_ids)}")
+    stray = set((ms.get("seen") or {}).keys()) - gt_matter_ids
+    if stray:
+        fail(f"seen has entries for non-Matter devices: {sorted(stray)}")
+    else:
+        ok(f"seen covers only Matter devices ({len(ms.get('seen') or {})} remembered)")
+
+section("POST /api/matter/fabric-name")
+TEST_CFID = "FFFFFFFFFFFFFFFE"
+r_bad = api_post("matter/fabric-name", "cfid=xyz&name=a")
+if r_bad.get("success") is False:
+    ok("Invalid fabric id refused")
+else:
+    fail(f"Invalid fabric id accepted: {r_bad}")
+r_set = api_post("matter/fabric-name", f"cfid={TEST_CFID.lower()}&name=Test%20fabric")
+if r_set.get("success") and (r_set.get("fabricNames") or {}).get(TEST_CFID) == "Test fabric":
+    ok("Name saved under the upper-case fabric id")
+else:
+    fail(f"Name not saved: {r_set}")
+r_clr = api_post("matter/fabric-name", f"cfid={TEST_CFID}&name=")
+if r_clr.get("success") and TEST_CFID not in (r_clr.get("fabricNames") or {}):
+    ok("Empty name removes the entry")
+else:
+    fail(f"Entry not removed: {r_clr}")
+
 # ── Test 13: POST actions ─────────────────────────────────────────────
 section("POST /api/snapshot/create")
 

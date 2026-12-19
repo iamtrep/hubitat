@@ -221,7 +221,7 @@ table[data-sortable] th[data-dir] .arr{opacity:1}
 </div>
 <script>
 // ===== VERSION =====
-const CODE_VERSION = "6.4.7";
+const CODE_VERSION = "6.5.0";
 
 // ===== CONFIG & MOCKS =====
 const WORKBENCH = false; // Set to true for local development without a hub
@@ -3421,6 +3421,11 @@ async function rNetwork(){const P='p-network';loading(P);try{
     if(m.devices&&m.devices.length){
       o+='<div id="matterDevTbl" style="margin-top:12px"></div>';
     }
+    if(m.enabled&&!REPORT){
+      o+='<div style="margin-top:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><button class="btn btn-p" id="btnMatterScan">Scan Matter fabrics</button>'
+        +'<span id="matterScanInfo" class="muted" style="font-size:12px">Which Matter networks (fabrics) each device is on, from the hub\'s mDNS search</span></div>'
+        +'<div id="matterScanOut"></div>';
+    }
     o+='</div></div>';
   }
   // Hub Mesh
@@ -3526,6 +3531,8 @@ async function rNetwork(){const P='p-network';loading(P);try{
       {l:'IPv6 Address', f:'ipAddress', r:r=>'<span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px">'+h(r.ipAddress||'-')+'</span>'}
     ], d.matter.devices, {sc:0, sd:'asc', filter:true, collapse:1, collapseLabel:'Matter Devices'});
   }
+  const mScanBtn=document.getElementById('btnMatterScan');
+  if(mScanBtn){mScanBtn.onclick=matterRunScan;if(MATTER_SCAN)matterRenderScan(MATTER_SCAN)}
   // mDNS table (v5.9.1)
   if(d.mdns&&d.mdns.endpoints&&d.mdns.endpoints.length){
     tbl('mdnsTbl',[
@@ -4591,6 +4598,7 @@ const RC={
     components:[],             // unioned component set from observed heads (UI-sorted)
     totalRx:0, peakRate:0, rateSecStart:null, rateSecCount:0, firstRxAt:null, lastRxAt:null,   // avg (over active span) + peak rate accounting
     rotations:0,               // count of polls where the anchor missed (full-buffer rotations)
+    hints:[],                  // pairing failures explained (matterPairingHints), oldest first, one per log line
     firstPollDone:false,
     lastErr:null
   }
@@ -5752,6 +5760,133 @@ function matterDedupAppend(prevTail, next, k){
   return { appended: next.slice(), lastTail };
 }
 
+// Pairing failures the hub's Matter log explains only in SDK terms. The texts come from the
+// Matter SDK the hub runs: the commissioner logs "Device returned status N on receiving the NOC"
+// for every AddNOC answer (N from NodeOperationalCertStatusEnum), then "Add NOC failed with error"
+// with the CHIP error the status converts to (TableFull -> 0x0B "No memory", FabricConflict ->
+// 0x7E "fabric already exists"). Returns one hit per matching line: {key, line, epoch, text}.
+const MATTER_NOC_STATUS={1:'InvalidPublicKey',2:'InvalidNodeOpId',3:'InvalidNOC',4:'MissingCsr',5:'TableFull',
+  6:'InvalidAdminSubject',9:'FabricConflict',10:'LabelConflict',11:'InvalidFabricIndex'};
+function matterPairingHints(lines){
+  const FULL='The device has no free controller slot. Remove a controller it no longer needs (an old hub, an app you stopped using) from it, in the app of a controller still on it, then pair again.';
+  const EXISTS='The device already belongs to this hub\'s Matter network. If it is already a device on this hub it needs no pairing; otherwise remove this hub from it in another controller\'s app (Apple Home: the accessory\'s Connected Services) and pair again.';
+  const out=[];
+  for(const raw of lines||[]){
+    const ln=stripAnsi(raw);
+    const ts=/^\[(\d+)\.(\d+)\]/.exec(ln);
+    const epoch=ts?Number(ts[1])*1000+Number(ts[2].slice(0,3).padEnd(3,'0')):null;
+    let m=/Device returned status (\d+) on receiving the NOC/.exec(ln);
+    if(m){
+      const st=Number(m[1]);if(st===0)continue;
+      const name=MATTER_NOC_STATUS[st]||'unknown';
+      const text=st===5?FULL:st===9?EXISTS:'The device refused this hub\'s operational certificate (status '+st+', '+name+'). Reset the device and pair again; if it keeps failing, report the device model.';
+      out.push({key:'noc-status-'+st,line:ln,epoch,text});continue;
+    }
+    if(/Add NOC failed with error/.test(ln)){
+      if(/0x0000000B/i.test(ln))out.push({key:'noc-status-5',line:ln,epoch,text:FULL});
+      else if(/0x0000007E/i.test(ln))out.push({key:'noc-status-9',line:ln,epoch,text:EXISTS});
+      continue;
+    }
+    if(/Trying to add a NOC for a fabric that already exists|CHIP Error 0x0000007E/i.test(ln)){
+      out.push({key:'noc-status-9',line:ln,epoch,text:EXISTS});
+    }
+  }
+  return out;
+}
+
+// Hosts that announce what they are (Hubitat hubs, Home Assistant, Apple devices), for naming the
+// host behind a fabric record. A match is a fact about membership only: the host is a node on that
+// fabric, which says nothing certain about who controls it (a hub's Matter bridge added to Apple
+// Home is a node on Apple's fabric). Matched by a shared IPv4 or IPv6 address, or by a hub's MAC
+// (TXT `id`) against the EUI-64 interface id of a record's IPv6 address (a hub's own Matter record
+// can carry IPv6 only). Returns [{ip:Set, mac, label}].
+function matterControllerHosts(list){
+  return (list||[]).map(c=>{
+    const t=c.txt||{};
+    const label=c.type==='_hubitat._tcp'?'Hubitat '+(t.name||c.name||'hub')
+      :c.type==='_home-assistant._tcp'?'Home Assistant '+(t.location_name||c.name||'')
+      :c.type==='_companion-link._tcp'?'Apple device '+(c.name||c.server||''):null;
+    if(!label)return null;
+    const ip=new Set([...(c.ip4||[]),...(c.ip6||[])].map(a=>String(a).toLowerCase()));
+    const mac=/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(t.id||'')?t.id.toLowerCase():null;
+    return{ip,mac,label:label.trim()};
+  }).filter(Boolean);
+}
+// MAC address behind an EUI-64 IPv6 interface id (…:xxxx:xxff:fexx:xxxx), or null.
+function matterEui64Mac(addr){
+  const g=String(addr||'').toLowerCase().split(':');
+  if(g.length!==8||g.some(x=>!/^[0-9a-f]{1,4}$/.test(x)))return null;
+  const b=g.slice(4).map(x=>x.padStart(4,'0')).join('').match(/../g);
+  if(b[3]!=='ff'||b[4]!=='fe')return null;
+  b[0]=(parseInt(b[0],16)^2).toString(16).padStart(2,'0');
+  return [b[0],b[1],b[2],b[5],b[6],b[7]].join(':');
+}
+
+// Matter fabric view from a /api/matter/scan payload. Operational mDNS records are named
+// "<compressed fabric id>-<node id>" (16 hex digits each); one device's records share `server`.
+// Joins them with Matter Details and the hub's Matter devices; all derivation lives here, the app
+// ships raw records.
+function matterFabricView(s){
+  s=s||{};
+  const our=String(s.ourFabric||'').toUpperCase();
+  const names=s.fabricNames||{}, seen=s.seen||{};
+  const op=s.operational||[], comm=s.commissionable||[];
+  const parse=n=>{const m=/^([0-9A-F]{16})-([0-9A-F]{16})$/i.exec(n||'');return m?{cfid:m[1].toUpperCase(),node:m[2].toUpperCase()}:null};
+  const hex16=n=>{try{return BigInt(n).toString(16).toUpperCase().padStart(16,'0')}catch(e){return null}};
+  const recs=op.map(r=>({r,p:parse(r.name)})).filter(x=>x.p);
+  const hosts=matterControllerHosts(s.controllerHosts);
+  const ctlOf=r=>{
+    const addrs=[...(r.ip4||[]),...(r.ip6||[])].map(a=>String(a).toLowerCase());
+    const macs=(r.ip6||[]).map(matterEui64Mac).filter(Boolean);
+    const h=hosts.find(c=>addrs.some(a=>c.ip.has(a))||(c.mac&&macs.includes(c.mac)));
+    return h?h.label:null;
+  };
+  const byServer={}, fabrics={};
+  recs.forEach(x=>{
+    if(x.r.server)(byServer[x.r.server]=byServer[x.r.server]||[]).push(x);
+    const f=fabrics[x.p.cfid]=fabrics[x.p.cfid]||{cfid:x.p.cfid,records:0,hosts:[],hubDevices:0};
+    f.records++;
+    const c=ctlOf(x.r);if(c&&!f.hosts.includes(c))f.hosts.push(c);
+  });
+  const commByServer={};comm.forEach(r=>{if(r.server)commByServer[r.server]=r});
+  const det=(s.details&&s.details.devices)||[];
+  const devices=det.map(d=>{
+    const node=d.nodeId!=null?hex16(d.nodeId):null;
+    const ourRec=node?recs.find(x=>x.p.cfid===our&&x.p.node===node):null;
+    const mem=seen[String(d.id)]||null;
+    const server=ourRec?ourRec.r.server:(mem&&mem.server)||null;
+    const mine=server?(byServer[server]||[]):[];
+    const fabs=[...new Set(mine.map(x=>x.p.cfid))];
+    // Matter Details shows a device online only while the hub holds a session with it, and that
+    // session is on the hub's own fabric: an online device is on it even when it announces nothing.
+    const bySession=!!(d.online&&our&&!fabs.includes(our));
+    if(bySession){
+      fabs.unshift(our);
+      if(!fabrics[our])fabrics[our]={cfid:our,records:0,hosts:[],hubDevices:0};
+    }
+    fabs.forEach(c=>{if(fabrics[c])fabrics[c].hubDevices++});
+    const others=fabs.filter(c=>c!==our);
+    const sameNode=node?[...new Set(recs.filter(x=>x.p.node===node&&x.p.cfid!==our).map(x=>x.p.cfid))]:[];
+    const thread=mine.length?mine.some(x=>x.r.txt&&(x.r.txt.SII!=null||x.r.txt.SAI!=null))||mine.every(x=>!(x.r.ip4||[]).length):null;
+    const c=server?commByServer[server]:null;
+    const cm=c&&c.txt&&c.txt.CM!=null?Number(c.txt.CM):null;
+    let status;
+    if(ourRec)status=d.online?'ok':'advertising';
+    else if(d.online)status='online-unlisted';
+    else if(mine.length)status='other-fabrics';
+    else if(sameNode.length)status='same-node';
+    else status='not-seen';
+    return {id:d.id,name:d.name,online:!!d.online,nodeId:d.nodeId,server,onOurFabric:!!ourRec||bySession,ourFabricBySession:bySession,
+      fabrics:fabs,otherFabrics:others,sameNodeFabrics:sameNode,thread,pairingWindow:cm,status,
+      seenAt:mem&&mem.at||null};
+  });
+  const listed=new Set(det.map(d=>String(d.id)));
+  const missing=(s.matterDevices||[]).filter(d=>!listed.has(String(d.id)));
+  const fabricList=Object.values(fabrics).map(f=>Object.assign(f,{name:names[f.cfid]||'',ours:f.cfid===our}))
+    .sort((a,b)=>(b.ours-a.ours)||(b.hubDevices-a.hubDevices)||a.cfid.localeCompare(b.cfid));
+  return {devices,missing,fabrics:fabricList};
+}
+
 // Extract a Matter exchange ID from a line body if present. Patterns observed on
 // /hub/matterLogs/json (C-8 Pro firmware 2.5.0.148):
 //   '>>> [E:36698r S:52787 M:165512360]'          — EM Msg TX/RX header
@@ -5852,6 +5987,82 @@ function findAttributeReports(text){
   return reports;
 }
 
+// ===== Matter fabrics (Network tab) =====
+let MATTER_SCAN=null;   // last /api/matter/scan payload, kept so a tab re-render keeps the view
+async function matterRunScan(){
+  const btn=document.getElementById('btnMatterScan'),info=document.getElementById('matterScanInfo');
+  if(!btn)return;
+  btn.disabled=true;btn.textContent='Scanning\u2026';
+  if(info)info.textContent='Searching the network for Matter devices (up to 30 s the first time)\u2026';
+  try{
+    const r=await post('matter/scan');
+    if(r&&r.success){MATTER_SCAN=r;matterRenderScan(r);if(info)info.textContent='Scanned '+fdt(r.at)+' ('+(r.elapsedMs/1000).toFixed(1)+' s)'}
+    else if(info)info.textContent='Scan failed: '+((r&&r.error)||'unknown error');
+  }catch(e){if(info)info.textContent='Scan error: '+e.message}
+  finally{btn.disabled=false;btn.textContent='Scan Matter fabrics'}
+}
+function matterFabricName(v,cfid){
+  const f=v.fabrics.find(x=>x.cfid===cfid);
+  if(f&&f.ours)return'This hub';
+  return f&&f.name?f.name:cfid;
+}
+function matterStatusText(d,v){
+  const names=l=>l.map(c=>matterFabricName(v,c)).join(', ');
+  switch(d.status){
+    case'ok':return'Online on this hub\'s fabric';
+    case'advertising':return'Offline in Matter Details, but advertising on this hub\'s fabric: the device is reachable, the hub has no session with it';
+    case'online-unlisted':return'Online on this hub\'s fabric; the device is not announcing itself on the network, so its other fabrics are unknown';
+    case'other-fabrics':return'Not seen on this hub\'s fabric; seen on '+names(d.otherFabrics);
+    case'same-node':return'Not seen on this hub\'s fabric; '+names(d.sameNodeFabrics)+' has a device with the same node id (as after a hub migration that did not bring the Matter network)';
+    default:return'Not seen by the hub\'s mDNS search';
+  }
+}
+function matterRenderScan(r){
+  const out=document.getElementById('matterScanOut');if(!out)return;
+  const v=matterFabricView(r);
+  const mono=t=>'<span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px">'+h(t)+'</span>';
+  let o='';
+  if(r.errors&&r.errors.length)o+='<div class="alert a-warn" style="margin-top:8px">\u26A0 '+h(r.errors.join('; '))+'</div>';
+  if(v.missing.length)o+='<div class="alert a-warn" style="margin-top:8px">\u26A0 Not in Matter Details: '+v.missing.map(d=>dlink(d.id,d.name)).join(', ')
+    +'. The hub has these as Matter devices, but its Matter controller does not list them.</div>';
+  o+='<div id="matterFabDevTbl" style="margin-top:12px"></div><div id="matterFabTbl" style="margin-top:12px"></div>';
+  o+='<div class="muted" style="font-size:12px;margin-top:6px">From the hub\'s mDNS search. A device that lost power and came back can stay missing from it until the hub restarts, so "not seen" does not prove a device is off. A device does not tell the hub the names of its other controllers: name each fabric once and the name is kept.</div>';
+  out.innerHTML=o;
+  tbl('matterFabDevTbl',[
+    {l:'Name',f:'name',r:d=>d.id?dlink(d.id,d.name||'-'):h(d.name||'-')},
+    {l:'Online',f:'online',r:d=>d.online?'<span class="badge b-ok">Yes</span>':'<span class="badge b-crit">No</span>'},
+    {l:'Fabrics',f:'fabrics',ff:d=>d.fabrics.map(c=>matterFabricName(v,c)).join(', '),
+      r:d=>d.fabrics.length?d.fabrics.map(c=>matterFabricName(v,c)==='This hub'
+        ?'<span class="badge b-ok"'+(d.ourFabricBySession?' title="Known from the hub\'s session with the device; the device is not announcing it"':'')+'>This hub</span>'
+        :'<span class="badge">'+h(matterFabricName(v,c))+'</span>').join(' '):'-'},
+    {l:'Radio',f:'thread',ff:d=>d.thread==null?'':d.thread?'Thread':'Wi-Fi / Ethernet',r:d=>d.thread==null?'-':d.thread?'Thread':'Wi-Fi / Ethernet'},
+    {l:'Pairing window',f:'pairingWindow',ff:d=>d.pairingWindow==null?'':d.pairingWindow>0?'Open':'Closed',
+      r:d=>d.pairingWindow==null?'-':d.pairingWindow>0?'<span class="badge b-warn">Open</span>':'Closed'},
+    {l:'Status',f:'status',ff:d=>matterStatusText(d,v),r:d=>h(matterStatusText(d,v))},
+    {l:'Host',f:'server',r:d=>mono((d.server||'').replace(/\.local\.?$/,'')||'-')}
+  ],v.devices,{sc:0,sd:'asc',filter:true,collapse:50,collapseLabel:'Fabrics by Device'});
+  tbl('matterFabTbl',[
+    {l:'Fabric ID',f:'cfid',r:f=>mono(f.cfid)},
+    {l:'Name',f:'name',ff:f=>f.ours?'This hub':f.name,
+      r:f=>f.ours?'<b>This hub</b>':'<input type="text" maxlength="40" data-mfab="'+h(f.cfid)+'" value="'+h(f.name)+'" placeholder="Name this fabric" style="width:14em"> <button class="btn btn-p" style="padding:3px 10px" data-mfab-save="'+h(f.cfid)+'">Save</button>'},
+    {l:'This hub\'s devices on it',f:'hubDevices',t:'n'},
+    {l:'Records on the network',f:'records',t:'n'},
+    {l:'Hosts with a record on it',f:'hosts',ff:f=>f.hosts.join(', '),
+      r:f=>f.hosts.length?'<span title="Each of these hosts has its own record on this fabric, so it is a member of it. A record does not say which member controls the fabric.">'+h(f.hosts.join(', '))+'</span>':'-'}
+  ],v.fabrics,{sc:2,sd:'desc',collapse:50,collapseLabel:'Fabrics Seen'});
+  const ft=document.getElementById('matterFabTbl');
+  if(ft)ft.onclick=async e=>{
+    const cf=e.target&&e.target.getAttribute&&e.target.getAttribute('data-mfab-save');if(!cf)return;
+    const inp=ft.querySelector('input[data-mfab="'+cf+'"]');
+    e.target.disabled=true;
+    try{
+      const res=await post('matter/fabric-name',{cfid:cf,name:inp?inp.value.trim():''});
+      if(res&&res.success&&MATTER_SCAN){MATTER_SCAN.fabricNames=res.fabricNames||{};matterRenderScan(MATTER_SCAN)}
+      else{e.target.disabled=false;alert('Not saved: '+((res&&res.error)||'unknown error'))}
+    }catch(err){e.target.disabled=false;alert('Not saved: '+err.message)}
+  };
+}
+
 function renderMatterSubTab(){
   const m=RC.matter;
   document.getElementById('rc-matter').innerHTML=`
@@ -5902,6 +6113,7 @@ function renderMatterSubTab(){
       </div>
       <div style="margin-top:6px;font-size:12px;opacity:.7">Reads the hub's Matter log every 2 seconds. Works on the local network only, not through the Hubitat cloud link.</div>
     </div>
+    <div id="rc-m-hints"></div>
     ${rcMatterFilterCard()}
     <div id="rc-m-live"></div>
     <div id="rc-m-aggregates"></div>
@@ -5934,8 +6146,21 @@ function renderMatterSubTab(){
   });
   document.getElementById('rc-m-live').addEventListener('click',rcMatterHandleTailClick);
   rcMatterUpdateBadge();
+  rcMatterRenderHints();
   rcMatterRenderTail({repin:true});
   rcMatterRenderAggregates();
+}
+
+// Explained pairing failures, above the tail. Lines from the backlog the first poll ingests are
+// included, so a failure from before the capture started is explained too.
+function rcMatterRenderHints(){
+  const el=document.getElementById('rc-m-hints');if(!el)return;
+  const hs=RC.matter.hints||[];
+  if(!hs.length){el.innerHTML='';return}
+  el.innerHTML='<div class="card" style="margin-bottom:12px"><div class="card-h">Pairing problems in the Matter log ('+hs.length+')</div><div class="card-b">'
+    +hs.slice(-10).reverse().map(x=>'<div style="margin-bottom:10px"><div><b>'+(x.epoch?h(new Date(x.epoch).toLocaleString()):'')+'</b> '+h(x.text)+'</div>'
+      +'<div class="muted" style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;word-break:break-all">'+h(x.line)+'</div></div>').join('')
+    +'</div></div>';
 }
 
 function rcMatterUpdateBadge(){
@@ -5966,6 +6191,7 @@ function rcMatterStart(){
   m.firstPollDone=false;
   m.lastErr=null;
   m.components=[];
+  m.hints=[];rcMatterRenderHints();
   m.deviceByNode = new Map();
   rcMatterFetchDeviceMap();
   document.getElementById('rc-m-pause').textContent='Pause capture';
@@ -5986,8 +6212,8 @@ function rcMatterPause(){
 }
 
 function rcMatterClear(){
-  const m=RC.matter;if(m.buf)m.buf.clear();m.displayBuf=[];rcResetRate(m);m.lastTail=[];m.components=[];m.deviceByNode=new Map();m.rotations=0;m.firstPollDone=false;m.lastErr=null;
-  rcMatterRenderAggregates();
+  const m=RC.matter;if(m.buf)m.buf.clear();m.displayBuf=[];rcResetRate(m);m.lastTail=[];m.components=[];m.hints=[];m.deviceByNode=new Map();m.rotations=0;m.firstPollDone=false;m.lastErr=null;
+  rcMatterRenderHints();rcMatterRenderAggregates();
   rcMatterUpdateMetrics();rcMatterRenderTail({repin:true});
 }
 
@@ -6054,6 +6280,13 @@ function rcMatterPoll(){
         // Anchor was searched but not matched even though we had a tail to anchor on:
         // treat as a full-buffer rotation (improbable at 2 s vs ~2 h buffer).
         m.rotations++;
+      }
+      const hints=matterPairingHints(r.appended);
+      if(hints.length){
+        const have=new Set(m.hints.map(x=>x.line));
+        hints.forEach(x=>{if(!have.has(x.line)){m.hints.push(x);have.add(x.line)}});
+        if(m.hints.length>50)m.hints=m.hints.slice(-50);
+        rcMatterRenderHints();
       }
       if(!m.pausedCapture){
         const now=Date.now();

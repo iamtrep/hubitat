@@ -183,6 +183,7 @@ node tests/test-zwave-render.js         # routeChangesCell (Route Changes null -
 node tests/test-zwave-topology.js       # Z-Wave Topology card: route parser, matrix + route model, flags, RSSI text
 node tests/test-audit-rooms.js          # Devices-by-room derivation (Audit tab)
 node tests/test-matter-derivations.js   # Matter sub-tab helpers: name tables, CHIP line parser, grouping, dedup-append
+node tests/test-matter-fabrics.js       # Matter fabric view (mDNS records -> per-device fabrics, status) and pairing-failure hints
 node tests/test-obfuscator.js           # makeObf(), the UI-wide name aliaser
 node tests/test-zcl-decode.js           # Zigbee live-tail frame decoder (Radio Capture tab), ZDO routing
 
