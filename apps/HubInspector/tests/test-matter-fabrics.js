@@ -38,8 +38,11 @@ const harness = [
   extractBlock('function matterPairingHints('),
   extractBlock('function matterControllerHosts('),
   extractBlock('function matterEui64Mac('),
+  extractBlock('const MH_T='),
+  extractBlock('function matterHealth('),
+  extractBlock('function matterBorderRouters('),
   extractBlock('function matterFabricView('),
-  'module.exports = { matterPairingHints, matterFabricView, matterEui64Mac };'
+  'module.exports = { matterPairingHints, matterFabricView, matterEui64Mac, matterBorderRouters, matterHealth };'
 ].join('\n');
 const tmp = path.join(os.tmpdir(), 'hd_matter_fabrics_' + process.pid + '.js');
 fs.writeFileSync(tmp, harness);
@@ -231,6 +234,63 @@ t('ANSI colour codes are stripped before matching', () => {
 });
 t('unrelated lines and a bare No memory give nothing', () => {
   assert.deepStrictEqual(M.matterPairingHints(['[1.0] [1:2] [DMG] CHIP Error 0x0000000B: No memory', 'hello', '']), []);
+});
+t('border routers: readable TXT kept, mangled binary values dropped, networks listed once', () => {
+  const b = M.matterBorderRouters([
+    { name: 'HomePod Kitchen', server: 'hp.local.', ip4: ['192.0.2.225'], ip6: [], txt: { vn: 'Apple', mn: 'BorderRouter', nn: 'MyHome1', xp: '\r)F\uFFFD\uFFFD\u0018H' } },
+    { name: 'Apple TV', server: 'tv.local.', ip4: [], ip6: ['fd00::1'], txt: { vn: 'Apple', mn: 'BorderRouter', nn: 'MyHome1' } },
+    { name: 'Nest Hub', server: 'n.local.', ip4: [], ip6: [], txt: { vn: 'Google', nn: '\uFFFDbad' } }]);
+  assert.deepStrictEqual(b.routers.map(r => [r.name, r.vendor, r.network, r.ip]),
+    [['Apple TV', 'Apple', 'MyHome1', 'fd00::1'], ['HomePod Kitchen', 'Apple', 'MyHome1', '192.0.2.225'], ['Nest Hub', 'Google', '', null]]);
+  assert.deepStrictEqual(b.networks, ['MyHome1']);
+  assert.deepStrictEqual(M.matterBorderRouters(null), { routers: [], networks: [] });
+});
+t('hint text names the device for a known node, links it, and escapes the rest', () => {
+  const f = new Function('RC', 'h', 'dlink', extractBlock('function rcMatterHintText(') + '; return rcMatterHintText;');
+  const esc = x => String(x).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  const link = (id, name) => '<a href="/device/edit/' + id + '">' + esc(name) + '</a>';
+  const RC = { matter: { deviceByNode: new Map([[3176, { id: 578, name: 'Plug <Fence>' }]]) } };
+  const fn = f(RC, esc, link);
+  assert.strictEqual(fn({ node: '3176', text: 'Node 3176 stopped reporting.' }),
+    '<a href="/device/edit/578">Plug &lt;Fence></a> (node 3176) stopped reporting.');
+  assert.strictEqual(fn({ node: '31', text: 'Node 3176 stopped & more' }), 'Node 3176 stopped &amp; more');
+  assert.strictEqual(fn({ node: null, text: 'a < b' }), 'a &lt; b');
+});
+// matterHealth is a port of the host's Matter log analyser; it matched that analyser on its
+// fixtures and four real captures. These cases pin each rule.
+const LIVE = (n, ms) => '[1166:1268] Refresh LivenessCheckTime for ' + ms + ' milliseconds with SubscriptionId = 0x1 Peer = 01:' + n;
+const SUBEST = n => '[1166:1268] Subscription established in 45ms with SubscriptionID = 0x2 MinInterval = 0s MaxInterval = 60s Peer = 01:' + n;
+t('matterHealth: a device with steady liveness is OK', () => {
+  const r = M.matterHealth([LIVE('00000000000000AA', 60000), 'x', 'y']);
+  assert.deepStrictEqual(r.peers.map(p => [p.nodeId, p.verdict, p.livenessS]), [['170', 'OK', 60]]);
+});
+t('matterHealth: 3 subscriptions is churn (WARN); stale liveness counted in lines', () => {
+  const r = M.matterHealth([SUBEST('00000000000000AA'), SUBEST('00000000000000AA'), SUBEST('00000000000000AA')]);
+  assert.deepStrictEqual(r.peers[0].signals.map(s => s.id), ['subscription_churn']);
+  assert.strictEqual(r.peers[0].verdict, 'WARN');
+  const filler = Array.from({ length: 10 }, (_, i) => 'line ' + i);
+  const s = M.matterHealth([LIVE('00000000000000BB', 2000), ...filler, LIVE('00000000000000CC', 2000)]);
+  assert.deepStrictEqual(s.peers.map(p => [p.nodeId, p.signals.map(x => x.id)]), [['187', ['liveness_stale']], ['204', []]]);
+});
+t('matterHealth: with timestamps, liveness is judged in seconds, not lines', () => {
+  const at = (t, x) => '[' + t + '.000] ' + x;
+  const filler = Array.from({ length: 1000 }, (_, i) => at(1797684000, 'busy ' + i));
+  const fresh = M.matterHealth([at(1797684000, LIVE('0D', 344000)), ...filler, at(1797684278, 'end')]);
+  assert.deepStrictEqual(fresh.peers[0].signals, []);
+  const late = M.matterHealth([at(1797684000, LIVE('0D', 344000)), at(1797684700, 'end')]);
+  assert.deepStrictEqual(late.peers[0].signals.map(s => s.id), ['liveness_stale']);
+});
+t('matterHealth: a report under an unknown subscription is BROKEN for the sending node', () => {
+  const r = M.matterHealth([
+    '[1166:1043] >>> [E:100r S:7 M:5] (S) Msg RX from 1:0000000000000C6A [3D3C] to 000000000001B669 --- Type 0001:05 (IM:ReportData) (B:70)',
+    '[1166:1043] Received report with invalid subscriptionId 123']);
+  assert.deepStrictEqual(r.peers.map(p => [p.nodeId, p.verdict]), [['3178', 'BROKEN']]);
+});
+t('matterHealth: 3 nodes stale together is mass silence; address lookups counted', () => {
+  const filler = Array.from({ length: 10 }, (_, i) => 'line ' + i);
+  const r = M.matterHealth([LIVE('0A', 1000), LIVE('0B', 1000), LIVE('0C', 1000), ...filler, '[1:2] Failed to get device address.']);
+  assert.strictEqual(r.fabric.mass_silence, true);
+  assert.strictEqual(r.fabric.address_lookup_fail, 1);
 });
 // Lines below are as the hub logged them (2.5.3.155), addresses replaced.
 t('wrong setup code: PASE failure with 0xAC', () => {

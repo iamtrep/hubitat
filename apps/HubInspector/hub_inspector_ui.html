@@ -5848,6 +5848,126 @@ function matterEui64Mac(addr){
   return [b[0],b[1],b[2],b[5],b[6],b[7]].join(':');
 }
 
+// Matter device health from a captured Matter log: a port of the host's log analyser (rules,
+// thresholds and their spec citations there). Per node: OK, WARN or BROKEN from these signals:
+//   subscription_drift (HI)  reports carry a subscription id the hub no longer has
+//   session_defunct (HI)     the secure session went defunct and nothing later shows it recovered
+//   ack_churn (LO)           >=80% of >=10 reports carry no data, liveness under 300 s (ICDs exempt)
+//   duplicate_storm (MED)    one message (exchange, counter) received 5+ times: MRP retries exhausted
+//   subscription_churn (MED) the subscription was established 3+ times
+//   liveness_stale (LO)      no liveness refresh for 2x the interval: in seconds from the hub's line
+//                            timestamps (the analyser counts lines, which flags busy logs falsely),
+//                            in lines only for a log without timestamps
+// Fabric-wide: address_lookup_fail (count), mass_silence (3+ nodes liveness-stale).
+// Returns {peers:[{node, nodeId, verdict, signals:[{id,severity,count}], livenessS, reports,
+// reportsWithData}], fabric:{address_lookup_fail, mass_silence}}.
+const MH_T={ACK_MIN:10,ACK_RATIO:0.8,ACK_MAX_LIVE_S:300,DUP_MIN:5,SUB_CHURN_MIN:3,STALE_F:2.0,MASS_MIN:3};
+function matterHealth(lines){
+  const MSG=/\[(\d+:\d+)\]\s*[<>]{3}\s*\[E:(\d+)[ri]?\s+S:(\d+)\s+M:(\d+)(?:\s+\(Ack:\d+\))?\]\s*\([A-Z]\)\s*Msg\s+(RX|TX)\s+from\s+([0-9A-Fa-f:]+)(?:\s+\[[0-9A-Fa-f]+\])?\s+to\s+([0-9A-Fa-f:]+).*?Type\s+[0-9A-Fa-f]{4}:[0-9A-Fa-f]{2}\s*\(([^)]+)\)/;
+  const LIVE=/Refresh LivenessCheckTime for (\d+) milliseconds with SubscriptionId = (0x[0-9a-fA-F]+) Peer = [0-9a-fA-F]+:([0-9A-Fa-f]+)/;
+  const INVAL=/Received report with invalid subscriptionId (\d+)/;
+  const DUP=/duplicate message with MessageCounter:(\d+) on exchange (\d+)/;
+  const SUBEST=/Subscription established in (\d+)ms.*?SubscriptionID = (0x[0-9a-fA-F]+).*?MaxInterval = (\d+)\s*s.*?Peer = [0-9a-fA-F]+:([0-9A-Fa-f]+)/;
+  const RETX=/\[E:(\d+)[ri]?\s+S:(\d+)\s+M:\d+\].*?Msg Retransmission to ([0-9A-Fa-f:]+)\s+failure\s+\(max retries:(\d+)\)/;
+  const DEF_MARK=/MarkAsDefunct\s+Type:\d+\s+LSID:(\d+)/, DEF_STATE=/LSID:(\d+)\]:\s*State change\s*'kActive'\s*-->\s*'kDefunct'/;
+  const LOOKUP=/Failed to get device address\.?/;
+  const FOUND=/Found an existing secure session to \[[0-9a-fA-F]+:([0-9A-Fa-f]+)\]/, REC_STATE=/LSID:(\d+)\]:\s*State change\s*'kDefunct'\s*-->\s*'kActive'/;
+  const norm=raw=>{const m=/(?:0*1?:?)?0*([0-9A-Fa-f]{1,16})$/.exec(raw||'');if(!m)return null;const n=m[1].toLowerCase().padStart(16,'0');return n==='0'.repeat(16)?null:n};
+  const L=(lines||[]).map(x=>stripAnsi(String(x)));
+  const epochAt=i=>{const m=/^\s*\[(\d{9,}\.\d+)\]/.exec(L[i]);return m?Number(m[1]):null};
+  const ev=[];const msgIdx=[];
+  L.forEach((l,i)=>{if(MSG.test(l))msgIdx.push(i)});
+  msgIdx.forEach((i,k)=>{
+    const m=MSG.exec(L[i]);const end=k+1<msgIdx.length?msgIdx[k+1]:L.length;
+    let sub=null,rev=null,has=false;
+    for(let j=i;j<end;j++){const b=L[j];
+      if(!sub){const x=/SubscriptionId\s*=\s*(0x[0-9a-fA-F]+)/.exec(b);if(x)sub=x[1]}
+      if(rev==null){const x=/InteractionModelRevision\s*=\s*(\d+)/.exec(b);if(x)rev=Number(x[1])}
+      if(!has&&b.includes('AttributeReportIBs'))has=true}
+    ev.push({kind:'MSG',line:i+1,peer:norm(m[5]==='RX'?m[6]:m[7]),f:{tn:m[8],exch:Number(m[2]),sess:Number(m[3]),mc:Number(m[4]),sub,rev,has}});
+  });
+  let cur=null;
+  L.forEach((l,i)=>{
+    let m=MSG.exec(l);
+    if(m){cur=norm(m[5]==='RX'?m[6]:m[7]);return}
+    if((m=LIVE.exec(l)))ev.push({kind:'LIVE',line:i+1,peer:norm(m[3]),f:{sub:m[2],ms:Number(m[1]),epoch:epochAt(i)}});
+    if((m=INVAL.exec(l))&&cur)ev.push({kind:'INVAL',line:i+1,peer:cur,f:{}});
+    if((m=DUP.exec(l))){
+      for(let j=i+1;j<Math.min(i+6,L.length);j++){const h2=MSG.exec(L[j]);
+        if(h2&&Number(h2[2])===Number(m[2])){ev.push({kind:'DUP',line:i+1,peer:norm(h2[5]==='RX'?h2[6]:h2[7]),f:{exch:Number(m[2]),mc:Number(m[1])}});break}}
+    }
+    if((m=SUBEST.exec(l)))ev.push({kind:'SUBEST',line:i+1,peer:norm(m[4]),f:{sub:m[2]}});
+    if((m=RETX.exec(l)))ev.push({kind:'RETXFAIL',line:i+1,peer:norm(m[3]),f:{}});
+    if((m=DEF_MARK.exec(l))||(m=DEF_STATE.exec(l)))ev.push({kind:'DEFUNCT',line:i+1,peer:null,f:{lsid:Number(m[1])}});
+    if(LOOKUP.test(l))ev.push({kind:'LOOKUP_FAIL',line:i+1,peer:null,f:{}});
+    if((m=FOUND.exec(l)))ev.push({kind:'RECOVER',line:i+1,peer:norm(m[1]),f:{}});
+    else if((m=REC_STATE.exec(l)))ev.push({kind:'RECOVER',line:i+1,peer:null,f:{lsid:Number(m[1])}});
+  });
+  const sessPeer=new Map();
+  ev.forEach(e=>{if(e.kind==='MSG'&&e.peer&&!sessPeer.has(e.f.sess))sessPeer.set(e.f.sess,e.peer)});
+  ev.forEach(e=>{if((e.kind==='DEFUNCT'||e.kind==='RECOVER')&&!e.peer&&e.f.lsid!=null)e.peer=sessPeer.get(e.f.lsid)||null});
+  ev.sort((a,b)=>a.line-b.line);
+  let lastEpoch=null;for(let i=L.length-1;i>=0&&lastEpoch==null;i--)lastEpoch=epochAt(i);
+  const fab={lookups:0,last:0};const P=new Map();
+  const ps=n=>{if(!P.has(n))P.set(n,{node:n,live:null,lastLive:0,lastLiveEpoch:null,reports:0,withData:0,inval:[],defunct:[],recover:[],dup:[],subest:[],msg:[],liveEv:[]});return P.get(n)};
+  ev.forEach(e=>{
+    fab.last=Math.max(fab.last,e.line);
+    if(e.kind==='LOOKUP_FAIL'){fab.lookups++;return}
+    if(!e.peer)return;
+    const s=ps(e.peer);
+    if(e.kind==='MSG'){s.msg.push(e);if(e.f.tn==='IM:ReportData'){s.reports++;if(e.f.has)s.withData++}}
+    else if(e.kind==='LIVE'){s.liveEv.push(e);s.live=Math.trunc(e.f.ms/1000);s.lastLive=e.line;s.lastLiveEpoch=e.f.epoch}
+    else if(e.kind==='INVAL')s.inval.push(e);
+    else if(e.kind==='DUP')s.dup.push(e);
+    else if(e.kind==='SUBEST')s.subest.push(e);
+    else if(e.kind==='DEFUNCT')s.defunct.push(e);
+    else if(e.kind==='RECOVER')s.recover.push(e);
+  });
+  const T=MH_T;
+  const stale=s=>{
+    if(!s.liveEv.length||s.live==null)return false;
+    if(s.lastLiveEpoch!=null&&lastEpoch!=null)return lastEpoch-s.lastLiveEpoch>T.STALE_F*s.live;
+    return s.lastLive+Math.trunc(T.STALE_F*s.live)<fab.last;
+  };
+  const peers=[...P.values()].map(s=>{
+    const sig=[];
+    if(s.inval.length)sig.push({id:'subscription_drift',severity:'HI',count:s.inval.length});
+    if(s.defunct.length){
+      const last=s.defunct[s.defunct.length-1].line;
+      const rec=[...s.liveEv,...s.subest,...s.recover,...s.msg].some(e=>{
+        if(e.line<=last)return false;
+        if(e.kind!=='MSG')return true;
+        if((e.f.tn||'').startsWith('SecureChannel:'))return false;
+        return e.f.has||e.f.rev!=null;
+      });
+      if(!rec)sig.push({id:'session_defunct',severity:'HI',count:s.defunct.length});
+    }
+    if(!(s.live!=null&&s.live>=T.ACK_MAX_LIVE_S)&&s.reports>=T.ACK_MIN&&(s.reports-s.withData)/s.reports>=T.ACK_RATIO)
+      sig.push({id:'ack_churn',severity:'LO',count:s.reports-s.withData});
+    const tri=new Map();s.dup.forEach(e=>{const k=e.f.exch+'/'+e.f.mc;tri.set(k,(tri.get(k)||0)+1)});
+    const storms=[...tri].filter(([,c])=>c>=T.DUP_MIN).map(([k])=>k);
+    if(storms.length)sig.push({id:'duplicate_storm',severity:'MED',count:s.dup.filter(e=>storms.includes(e.f.exch+'/'+e.f.mc)).length});
+    if(s.subest.length>=T.SUB_CHURN_MIN)sig.push({id:'subscription_churn',severity:'MED',count:s.subest.length});
+    if(stale(s))sig.push({id:'liveness_stale',severity:'LO',count:1});
+    const verdict=sig.some(x=>x.severity==='HI')?'BROKEN':sig.length?'WARN':'OK';
+    let nodeId=null;try{nodeId=BigInt('0x'+s.node).toString()}catch(e){}
+    return{node:s.node,nodeId,verdict,signals:sig,livenessS:s.live,reports:s.reports,reportsWithData:s.withData};
+  }).sort((a,b)=>({BROKEN:0,WARN:1,OK:2}[a.verdict]-{BROKEN:0,WARN:1,OK:2}[b.verdict])||a.node.slice(-4).localeCompare(b.node.slice(-4)));
+  const staleCount=[...P.values()].filter(stale).length;
+  return{peers,fabric:{address_lookup_fail:fab.lookups,mass_silence:staleCount>=T.MASS_MIN}};
+}
+
+// Thread border routers from their _meshcop._udp records (Thread MeshCoP TXT: vn vendor, mn model,
+// nn network name). The binary keys (xp extended PAN id, sb state bitmap) reach the app mangled, so
+// they are not used. Returns {routers:[{name, vendor, model, network, ip}], networks:[names]}.
+function matterBorderRouters(list){
+  const clean=v=>typeof v==='string'&&/^[\x20-\x7E\u00A0-\uFFFF]+$/.test(v)&&!/\uFFFD/.test(v)?v:'';
+  const routers=(list||[]).map(r=>{const t=r.txt||{};return{
+    name:r.name||r.server||'',vendor:clean(t.vn),model:clean(t.mn),network:clean(t.nn),
+    ip:(r.ip4||[])[0]||(r.ip6||[])[0]||null}}).sort((a,b)=>a.name.localeCompare(b.name));
+  return{routers,networks:[...new Set(routers.map(r=>r.network).filter(Boolean))].sort()};
+}
+
 // Matter fabric view from a /api/matter/scan payload. Operational mDNS records are named
 // "<compressed fabric id>-<node id>" (16 hex digits each); one device's records share `server`.
 // Joins them with Matter Details and the hub's Matter devices; all derivation lives here, the app
@@ -6070,7 +6190,11 @@ function matterRenderScan(r){
   if(v.unknownNodes.length)o+='<div class="alert a-warn" style="margin-top:8px">\u26A0 On this hub\'s fabric but not in Matter Details: '
     +v.unknownNodes.map(n=>'node '+mono(n.nodeId)+(n.ip?' at '+mono(n.ip):'')+(n.fabrics.length>1?' (also on '+h(n.fabrics.filter(c=>c!==v.fabrics[0].cfid).map(c=>matterFabricName(v,c)).join(', '))+')':'')).join('; ')
     +'. The device still holds this hub\'s fabric but has no hub device: a pairing that did not finish, or a device removed from the hub without being reset. Pairing it again into this hub can be refused until it is removed from the device (another controller, or a factory reset).</div>';
-  o+='<div id="matterFabDevTbl" style="margin-top:12px"></div><div id="matterFabTbl" style="margin-top:12px"></div>';
+  const br=matterBorderRouters(r.borderRouters);
+  const threadDevs=v.devices.filter(d=>d.thread===true).length;
+  if(!br.routers.length)o+='<div class="alert a-warn" style="margin-top:8px">\u26A0 No Thread border router found. Thread Matter devices are reached, and paired, only through one (an Apple TV or HomePod, a Google Nest hub, a SmartThings hub, …)'+(threadDevs?'; '+threadDevs+' of this hub\'s devices are on Thread':'')+'.</div>';
+  else if(br.networks.length>1)o+='<div class="alert a-info" style="margin-top:8px">The border routers announce '+br.networks.length+' Thread networks ('+br.networks.map(h).join(', ')+'). Each Thread device is on one of them, and is reached through that network\'s border routers only.</div>';
+  o+='<div id="matterFabDevTbl" style="margin-top:12px"></div><div id="matterFabTbl" style="margin-top:12px"></div><div id="matterBrTbl" style="margin-top:12px"></div>';
   o+='<div class="muted" style="font-size:12px;margin-top:6px">From the hub\'s mDNS search. A device that lost power and came back can stay missing from it until the hub restarts, so "not seen" does not prove a device is off. A device does not tell the hub the names of its other controllers: name each fabric once and the name is kept.</div>';
   out.innerHTML=o;
   tbl('matterFabDevTbl',[
@@ -6095,6 +6219,13 @@ function matterRenderScan(r){
     {l:'Hosts with a record on it',f:'hosts',ff:f=>f.hosts.join(', '),
       r:f=>f.hosts.length?'<span title="Each of these hosts has its own record on this fabric, so it is a member of it. A record does not say which member controls the fabric.">'+h(f.hosts.join(', '))+'</span>':'-'}
   ],v.fabrics,{sc:2,sd:'desc',collapse:50,collapseLabel:'Fabrics Seen'});
+  if(br.routers.length)tbl('matterBrTbl',[
+    {l:'Thread Border Router',f:'name'},
+    {l:'Vendor',f:'vendor'},
+    {l:'Model',f:'model'},
+    {l:'Thread network',f:'network'},
+    {l:'Address',f:'ip',r:x=>x.ip?mono(x.ip):'-'}
+  ],br.routers,{sc:0,collapse:20,collapseLabel:'Thread Border Routers'});
   const ft=document.getElementById('matterFabTbl');
   if(ft)ft.onclick=async e=>{
     const cf=e.target&&e.target.getAttribute&&e.target.getAttribute('data-mfab-save');if(!cf)return;
@@ -6159,11 +6290,13 @@ function renderMatterSubTab(){
       <div style="margin-top:6px;font-size:12px;opacity:.7">Reads the hub's Matter log every 2 seconds. Works on the local network only, not through the Hubitat cloud link.</div>
     </div>
     <div id="rc-m-hints"></div>
+    <div class="card" style="margin-bottom:12px"><div class="card-h">Matter Device Health <button class="btn btn-p" id="rc-m-health-btn" style="padding:3px 10px;margin-left:8px">Analyse the capture</button> <span class="muted" id="rc-m-health-info" style="font-size:12px"></span></div><div class="card-b" id="rc-m-health"><span class="muted">Rates each Matter device from the captured log: subscriptions, sessions, retries and liveness. Capture for a while (an hour shows more than a minute), then analyse.</span></div></div>
     ${rcMatterFilterCard()}
     <div id="rc-m-live"></div>
     <div id="rc-m-aggregates"></div>
   `;
   document.getElementById('rc-m-start').addEventListener('click',rcMatterStart);
+  document.getElementById('rc-m-health-btn').addEventListener('click',rcMatterRenderHealth);
   document.getElementById('rc-m-stop').addEventListener('click',rcMatterStop);
   document.getElementById('rc-m-dl').addEventListener('click',rcMatterDownload);
   document.getElementById('rc-m-pause').addEventListener('click',rcMatterPause);
@@ -6198,12 +6331,51 @@ function renderMatterSubTab(){
 
 // Explained pairing failures, above the tail. Lines from the backlog the first poll ingests are
 // included, so a failure from before the capture started is explained too.
+// A hint's text with its node named as the hub's device, linked, when the capture's device map
+// (Matter Details, read at Start) knows the node.
+function rcMatterHintText(x){
+  const map=RC.matter&&RC.matter.deviceByNode;
+  const dev=x.node!=null&&map?map.get(Number(x.node)):null;
+  if(!dev)return h(x.text);
+  return h(x.text).replace(new RegExp('\\b[Nn]ode '+x.node+'\\b'),()=>dlink(dev.id,dev.name)+' (node '+x.node+')');
+}
+const MH_TEXT={
+  subscription_drift:'Reports arrive under a subscription the hub no longer has: hub and device disagree, and updates can be lost.',
+  session_defunct:'The hub\'s secure session to the device went dead and did not come back during the capture.',
+  ack_churn:'Most reports carry no data, at a short interval: the device keeps its subscription alive but sends nothing.',
+  duplicate_storm:'The same message arrived 5 times or more: acknowledgements are being lost on the network.',
+  subscription_churn:'The subscription was set up again 3 times or more: it keeps dropping.',
+  liveness_stale:'No update for more than twice the interval the device agreed to, by the end of the capture.'
+};
+async function rcMatterRenderHealth(){
+  const el=document.getElementById('rc-m-health'),info=document.getElementById('rc-m-health-info');if(!el)return;
+  const m=RC.matter;const lines=m.buf?m.buf.frames.map(f=>f.line):[];
+  if(!lines.length){el.innerHTML='<span class="muted">Nothing captured yet: start the capture first.</span>';return}
+  if(!(m.deviceByNode&&m.deviceByNode.size))await rcMatterFetchDeviceMap();
+  const t0=performance.now();const r=matterHealth(lines);
+  if(info)info.textContent=lines.length.toLocaleString()+' lines, '+Math.round(performance.now()-t0)+' ms';
+  const map=m.deviceByNode||new Map();
+  let o='';
+  if(r.fabric.mass_silence)o+='<div class="alert a-crit">\u26A0 Three or more Matter devices went quiet together: look for a network or Thread border router outage rather than the devices.</div>';
+  if(r.fabric.address_lookup_fail)o+='<div class="muted" style="font-size:12px;margin-bottom:6px">The hub failed to look up a device\'s address '+r.fabric.address_lookup_fail+' time(s); the log does not say which device.</div>';
+  if(!r.peers.length){el.innerHTML=o+'<span class="muted">No Matter device traffic in the capture yet.</span>';return}
+  el.innerHTML=o+'<div id="rc-m-health-tbl"></div>';
+  const rows=r.peers.map(p=>{const d=map.get(Number(p.nodeId));return Object.assign({},p,{dev:d||null,name:d?d.name:'Node '+p.nodeId,rank:{BROKEN:0,WARN:1,OK:2}[p.verdict]})});
+  tbl('rc-m-health-tbl',[
+    {l:'Device',f:'name',r:x=>x.dev?dlink(x.dev.id,x.dev.name):h(x.name)},
+    {l:'Node',f:'nodeId',r:x=>h(x.nodeId||'')},
+    {l:'Health',f:'verdict',t:'n',sf:'rank',r:x=>'<span class="badge '+(x.verdict==='BROKEN'?'b-crit':x.verdict==='WARN'?'b-warn':'b-ok')+'">'+(x.verdict==='BROKEN'?'Broken':x.verdict==='WARN'?'Warning':'OK')+'</span>'},
+    {l:'Findings',f:'signals',ff:x=>x.signals.map(s=>s.id).join(' '),r:x=>x.signals.length?x.signals.map(s=>h(MH_TEXT[s.id]||s.id)+(s.count>1?' ('+s.count+')':'')).join('<br>'):'-'},
+    {l:'Reports (with data)',f:'reports',t:'n',r:x=>x.reports+' ('+x.reportsWithData+')'},
+    {l:'Liveness interval',f:'livenessS',t:'n',r:x=>x.livenessS!=null?x.livenessS+' s':'-'}
+  ],rows,{sc:2,sd:'asc',collapse:50,collapseLabel:'Matter Device Health'});
+}
 function rcMatterRenderHints(){
   const el=document.getElementById('rc-m-hints');if(!el)return;
   const hs=RC.matter.hints||[];
   if(!hs.length){el.innerHTML='';return}
   el.innerHTML='<div class="card" style="margin-bottom:12px"><div class="card-h">Problems in the Matter log ('+hs.length+')</div><div class="card-b">'
-    +hs.slice(-10).reverse().map(x=>'<div style="margin-bottom:10px"><div><b>'+(x.epoch?h(new Date(x.epoch).toLocaleString()):'')+'</b>'+(x.count>1?' <span class="badge b-warn">\u00d7'+x.count+'</span>':'')+' '+h(x.text)+'</div>'
+    +hs.slice(-10).reverse().map(x=>'<div style="margin-bottom:10px"><div><b>'+(x.epoch?h(new Date(x.epoch).toLocaleString()):'')+'</b>'+(x.count>1?' <span class="badge b-warn">\u00d7'+x.count+'</span>':'')+' '+rcMatterHintText(x)+'</div>'
       +'<div class="muted" style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;word-break:break-all">'+h(x.line)+'</div></div>').join('')
     +'</div></div>';
 }
@@ -6378,8 +6550,8 @@ function rcMatterPoll(){
 // already-painted rows pick up the names without waiting for the next 1 Hz tick.
 function rcMatterFetchDeviceMap(){
   const m = RC.matter;
-  if(!RC.hubIp) return;
-  fetch('http://' + RC.hubIp + '/hub/matterDetails/json', {credentials:'include'})
+  if(!RC.hubIp) return Promise.resolve();
+  return fetch('http://' + RC.hubIp + '/hub/matterDetails/json', {credentials:'include'})
     .then(r => r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)))
     .then(j => {
       const map = new Map();

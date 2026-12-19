@@ -32,6 +32,9 @@ import java.util.concurrent.atomic.AtomicInteger
 // search of a type waits its whole timeout; later ones return what the hub holds, at once.
 @Field static final String MDNS_MATTER_OPERATIONAL = "_matter._tcp"
 @Field static final String MDNS_MATTER_COMMISSIONABLE = "_matterc._udp"
+// Thread border routers announce themselves here (Thread MeshCoP); a Thread device can only be
+// reached, and paired, through one.
+@Field static final String MDNS_THREAD_BORDER_ROUTER = "_meshcop._udp"
 @Field static final int    MATTER_MDNS_TIMEOUT_MS = 5000
 // Hosts that can run Matter controllers and say what they are (Hubitat hubs, Home Assistant, Apple
 // devices; an Apple home hub announces its own record on the Apple Home fabric): a fabric's record
@@ -1031,6 +1034,9 @@ Map apiMatterScan() {
     List<Map> commissionable = matterMdnsBrowse(MDNS_MATTER_COMMISSIONABLE)
     if (commissionable == null) { errors << "mDNS search for ${MDNS_MATTER_COMMISSIONABLE} failed".toString(); commissionable = [] }
     commissionable = commissionable.collect { Map r -> r + [lastSeen: now()] }
+    List<Map> borderRouters = matterMdnsBrowse(MDNS_THREAD_BORDER_ROUTER)
+    if (borderRouters == null) errors << "mDNS search for ${MDNS_THREAD_BORDER_ROUTER} failed".toString()
+    borderRouters = matterRecent(MDNS_THREAD_BORDER_ROUTER, borderRouters)
     List<Map> controllerHosts = []
     MDNS_MATTER_CONTROLLER_HOSTS.each { String type ->
         List<Map> found = matterMdnsBrowse(type)
@@ -1047,7 +1053,7 @@ Map apiMatterScan() {
                                     ipAddresses: (details.ipAddresses ?: []),
                                     devices: (details.devices ?: [])] : null,
         matterDevices: matterDevices, operational: operational, commissionable: commissionable,
-        controllerHosts: controllerHosts,
+        controllerHosts: controllerHosts, borderRouters: borderRouters,
         seen: seen, fabricNames: (state.matterFabricNames ?: [:])])
 }
 

@@ -1143,7 +1143,7 @@ elif not ms.get("success"):
 else:
     ok(f"Scan completed in {ms.get('elapsedMs')}ms: {len(ms.get('operational') or [])} operational, "
        f"{len(ms.get('commissionable') or [])} commissionable records")
-    for k in ("at", "errors", "ourFabric", "details", "matterDevices", "operational", "commissionable", "controllerHosts", "seen", "fabricNames"):
+    for k in ("at", "errors", "ourFabric", "details", "matterDevices", "operational", "commissionable", "controllerHosts", "borderRouters", "seen", "fabricNames"):
         if k not in ms:
             fail(f"Missing key '{k}'")
     if ms.get("errors"):
