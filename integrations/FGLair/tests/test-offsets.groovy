@@ -51,10 +51,27 @@ assert src.exists() : "source not found: ${src}"
 
 CompilerConfiguration cc = new CompilerConfiguration()
 cc.scriptBaseClass = StubDriver.name
-GroovyShell shell = new GroovyShell(this.class.classLoader, new Binding(), cc)
+// The driver is compiled once; each case loads those bytes into its own class loader, so every
+// case starts with fresh statics (RECENT_WRITES), as a recompile would give, at a fraction of the cost.
+@groovy.transform.CompileStatic
+class BytesLoader extends ClassLoader {
+    Map<String, byte[]> bytes
+    BytesLoader(ClassLoader parent, Map<String, byte[]> bytes) { super(parent); this.bytes = bytes }
+    protected synchronized Class loadClass(String n, boolean resolve) {
+        byte[] b = bytes[n]
+        if (b == null) return super.loadClass(n, resolve)
+        Class c = findLoadedClass(n)
+        return c != null ? c : defineClass(n, b, 0, b.length)
+    }
+}
+def unit = new org.codehaus.groovy.control.CompilationUnit(cc, null, new GroovyClassLoader(this.class.classLoader))
+unit.addSource('FujitsuMiniSplit.groovy', src.text)
+unit.compile(org.codehaus.groovy.control.Phases.CLASS_GENERATION)
+Map<String, byte[]> compiled = unit.classes.collectEntries { [(it.name): it.bytes] }
+def newDriver = { new BytesLoader(this.class.classLoader, compiled).loadClass('FujitsuMiniSplit').newInstance() }
 
 def fresh = { Map prefs = [:] ->
-    def d = shell.parse(src.text)
+    def d = newDriver()
     d.run()
     d.settings.putAll([txtEnable: false] + prefs)
     d.installed()
@@ -72,6 +89,12 @@ int pass = 0, fail = 0
 def check = { String name, boolean cond ->
     if (cond) { pass++; println "  [PASS] ${name}" } else { fail++; println "  [FAIL] ${name}" }
 }
+
+println "harness: each case gets its own statics"
+def staticWrites = { drv -> drv.class.getDeclaredField('RECENT_WRITES').with { setAccessible(true); get(null) } }
+def iso1 = fresh(), iso2 = fresh()
+staticWrites(iso1).put('probe', new java.util.concurrent.ConcurrentHashMap())
+check "a RECENT_WRITES entry written by one case is not seen by the next", !iso1.class.is(iso2.class) && staticWrites(iso2).isEmpty()
 
 println "No offset"
 def d = fresh()

@@ -46,12 +46,31 @@ class H {
     Object methodMissing(String n, Object args) { s.invokeMethod(n, args) }
 }
 
+// The app is compiled once; each case loads those bytes into its own class loader, so every case
+// starts with fresh statics, as a recompile would give, at a fraction of the cost.
+@groovy.transform.CompileStatic
+class BytesLoader extends ClassLoader {
+    Map<String, byte[]> bytes
+    BytesLoader(ClassLoader parent, Map<String, byte[]> bytes) { super(parent); this.bytes = bytes }
+    protected synchronized Class loadClass(String n, boolean resolve) {
+        byte[] b = bytes[n]
+        if (b == null) return super.loadClass(n, resolve)
+        Class c = findLoadedClass(n)
+        return c != null ? c : defineClass(n, b, 0, b.length)
+    }
+}
+unit = new org.codehaus.groovy.control.CompilationUnit()
+unit.addSource('HvacSeasonManager.groovy', src)
+unit.compile(org.codehaus.groovy.control.Phases.CLASS_GENERATION)
+compiled = unit.classes.collectEntries { [(it.name): it.bytes] }
+Script newApp() { (Script) new BytesLoader(this.class.classLoader, compiled).loadClass('HvacSeasonManager').newInstance() }
+
 T0 = Date.parse("yyyy-MM-dd HH:mm", "2026-03-20 12:00", TimeZone.getTimeZone('America/Toronto')).time
 DAY = 86400000L
 
 // A fresh app instance. Overrides: settings, state entries, today, now, scale.
 H mk(Map o = [:]) {
-    Script s = new GroovyShell().parse(src)
+    Script s = newApp()
     RecState st = new RecState(log: [])
     st.putAll([version: codeVersion, season: 'winter'] + ((o.state ?: [:]) as Map))
     st.log.clear()

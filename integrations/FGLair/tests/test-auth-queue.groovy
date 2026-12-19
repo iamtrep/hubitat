@@ -48,11 +48,30 @@ CompilerConfiguration cc = new CompilerConfiguration()
 cc.scriptBaseClass = StubApp.name
 // The hub's ChildDeviceWrapper isn't on the classpath here; an empty class stands in.
 String text = src.text.replace('import com.hubitat.app.ChildDeviceWrapper', '') + '\nclass ChildDeviceWrapper {}\n'
-GroovyShell shell = new GroovyShell(this.class.classLoader, new Binding(), cc)
+
+// The app is compiled once; each case loads those bytes into its own class loader, so every case
+// starts with fresh statics (POLL, REQ, SECRET_CACHE), as a recompile would give, at a fraction
+// of the cost.
+@groovy.transform.CompileStatic
+class BytesLoader extends ClassLoader {
+    Map<String, byte[]> bytes
+    BytesLoader(ClassLoader parent, Map<String, byte[]> bytes) { super(parent); this.bytes = bytes }
+    protected synchronized Class loadClass(String n, boolean resolve) {
+        byte[] b = bytes[n]
+        if (b == null) return super.loadClass(n, resolve)
+        Class c = findLoadedClass(n)
+        return c != null ? c : defineClass(n, b, 0, b.length)
+    }
+}
+def unit = new org.codehaus.groovy.control.CompilationUnit(cc, null, new GroovyClassLoader(this.class.classLoader))
+unit.addSource('FGLairManager.groovy', text)
+unit.compile(org.codehaus.groovy.control.Phases.CLASS_GENERATION)
+Map<String, byte[]> compiled = unit.classes.collectEntries { [(it.name): it.bytes] }
+def newApp = { new BytesLoader(this.class.classLoader, compiled).loadClass('FGLairManager').newInstance() }
 
 // A signed-in manager with two unit children that record what they are told.
 def fresh = {
-    def a = shell.parse(text)
+    def a = newApp()
     a.run()
     a.state.accessToken = "tok"
     a.state.refreshToken = "ref"
@@ -79,6 +98,12 @@ int pass = 0, fail = 0
 def check = { String name, boolean cond ->
     if (cond) { pass++; println "  [PASS] ${name}" } else { fail++; println "  [FAIL] ${name}" }
 }
+
+println "harness: each case gets its own statics"
+def staticPoll = { app -> app.class.getDeclaredField('POLL').with { setAccessible(true); get(null) } }
+def iso1 = newApp(), iso2 = newApp()
+staticPoll(iso1).put('probe', 1)
+check "a POLL entry written by one case is not seen by the next", !iso1.class.is(iso2.class) && staticPoll(iso2).isEmpty()
 
 println "401 chain: refreshes twice, halts on the third"
 def a = fresh()
