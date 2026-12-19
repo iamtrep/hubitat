@@ -1044,6 +1044,7 @@ Map apiMatterScan() {
     return jsonResponse([success: true, at: now(), elapsedMs: elapsed, errors: errors,
         ourFabric: details?.fabricId,
         details: details != null ? [enabled: details.enabled, networkState: details.networkState,
+                                    ipAddresses: (details.ipAddresses ?: []),
                                     devices: (details.devices ?: [])] : null,
         matterDevices: matterDevices, operational: operational, commissionable: commissionable,
         controllerHosts: controllerHosts,

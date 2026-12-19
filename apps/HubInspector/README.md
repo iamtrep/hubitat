@@ -423,6 +423,7 @@ Enabled / installed flags, network state, fabric ID, device count, and per-inter
   - *Not seen by the hub's mDNS search*. A device that lost power and came back can stay missing from the search until the hub restarts, so this is not proof that the device is off.
 - **Fabrics Seen**: every fabric on the network, with how many of this hub's devices are on it. A device does not tell the hub who its other controllers are, so name each fabric once (**Save**); names are kept by the app. **Hosts with a record on it** helps: it lists the Hubitat hubs, Home Assistant servers and Apple devices that have their own record on the fabric, so are members of it. Membership is not control: a HomePod on a fabric is usually Apple Home's controller, but a hub's Matter bridge added to Apple Home is a member of Apple's fabric too. Cloud and phone-app controllers (Google, Alexa, vendor apps, Apple's second fabric for iCloud Keychain) have no record on the network.
 - A warning lists Matter devices the hub has but its Matter controller does not (absent from Matter Details).
+- A warning lists nodes announcing on this hub's fabric that match no device in Matter Details: a pairing that did not finish, or a device removed from the hub without being reset. Such a device can refuse to pair into this hub again until this hub is removed from it. Only nodes that announce themselves can be found this way.
 
 ### Hub Mesh
 

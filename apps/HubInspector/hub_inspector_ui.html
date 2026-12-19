@@ -5882,9 +5882,25 @@ function matterFabricView(s){
   });
   const listed=new Set(det.map(d=>String(d.id)));
   const missing=(s.matterDevices||[]).filter(d=>!listed.has(String(d.id)));
+  // Nodes announcing on this hub's fabric that match no device in Matter Details: the controller
+  // still holds them (a re-paired device that never got its hub device, a device removed from the
+  // hub that kept the fabric). The hub's own controller record is left out: the hub's search
+  // returns it with no host and no address, and a record that does carry the hub's address is its too.
+  const knownNodes=new Set(det.map(d=>d.nodeId!=null?hex16(d.nodeId):null).filter(Boolean));
+  const hubAddrs=new Set(((s.details&&s.details.ipAddresses)||[]).map(a=>String(a&&a.address||a).toLowerCase()));
+  const unknownNodes=[];
+  recs.forEach(x=>{
+    if(x.p.cfid!==our||knownNodes.has(x.p.node))return;
+    if(!x.r.server&&!(x.r.ip4||[]).length&&!(x.r.ip6||[]).length)return;
+    if([...(x.r.ip4||[]),...(x.r.ip6||[])].some(a=>hubAddrs.has(String(a).toLowerCase())))return;
+    if(unknownNodes.some(u=>u.node===x.p.node))return;
+    const fabs=x.r.server?[...new Set((byServer[x.r.server]||[]).map(y=>y.p.cfid))]:[our];
+    unknownNodes.push({node:x.p.node,nodeId:BigInt('0x'+x.p.node).toString(),server:x.r.server||null,
+      ip:[...(x.r.ip4||[]),...(x.r.ip6||[])][0]||null,fabrics:fabs,lastSeen:x.r.lastSeen||null});
+  });
   const fabricList=Object.values(fabrics).map(f=>Object.assign(f,{name:names[f.cfid]||'',ours:f.cfid===our}))
     .sort((a,b)=>(b.ours-a.ours)||(b.hubDevices-a.hubDevices)||a.cfid.localeCompare(b.cfid));
-  return {devices,missing,fabrics:fabricList};
+  return {devices,missing,unknownNodes,fabrics:fabricList};
 }
 
 // Extract a Matter exchange ID from a line body if present. Patterns observed on
@@ -6025,6 +6041,9 @@ function matterRenderScan(r){
   if(r.errors&&r.errors.length)o+='<div class="alert a-warn" style="margin-top:8px">\u26A0 '+h(r.errors.join('; '))+'</div>';
   if(v.missing.length)o+='<div class="alert a-warn" style="margin-top:8px">\u26A0 Not in Matter Details: '+v.missing.map(d=>dlink(d.id,d.name)).join(', ')
     +'. The hub has these as Matter devices, but its Matter controller does not list them.</div>';
+  if(v.unknownNodes.length)o+='<div class="alert a-warn" style="margin-top:8px">\u26A0 On this hub\'s fabric but not in Matter Details: '
+    +v.unknownNodes.map(n=>'node '+mono(n.nodeId)+(n.ip?' at '+mono(n.ip):'')+(n.fabrics.length>1?' (also on '+h(n.fabrics.filter(c=>c!==v.fabrics[0].cfid).map(c=>matterFabricName(v,c)).join(', '))+')':'')).join('; ')
+    +'. The device still holds this hub\'s fabric but has no hub device: a pairing that did not finish, or a device removed from the hub without being reset. Pairing it again into this hub can be refused until it is removed from the device (another controller, or a factory reset).</div>';
   o+='<div id="matterFabDevTbl" style="margin-top:12px"></div><div id="matterFabTbl" style="margin-top:12px"></div>';
   o+='<div class="muted" style="font-size:12px;margin-top:6px">From the hub\'s mDNS search. A device that lost power and came back can stay missing from it until the hub restarts, so "not seen" does not prove a device is off. A device does not tell the hub the names of its other controllers: name each fabric once and the name is kept.</div>';
   out.innerHTML=o;

@@ -156,6 +156,22 @@ t('no fabric gets a name the user did not give', () => {
   assert(v.fabrics.every(f => f.ours || f.name === '' || f.cfid === APPLE));
   assert(!('likely' in v.fabrics[1]) && !('controllers' in v.fabrics[1]));
 });
+t('unknown nodes: on our fabric, no device in Matter Details, hub\'s own record left out', () => {
+  const w = M.matterFabricView({ ourFabric: OUR,
+    details: { ipAddresses: [{ interface: 'eth0', address: 'fd00:db8::1' }], devices: [{ id: 1, name: 'A', online: true, nodeId: 5 }] },
+    operational: [
+      { name: OUR + '-' + hex(5), server: 'a.local.', ip4: ['192.0.2.5'], ip6: [], txt: {} },
+      { name: OUR + '-' + hex(0x1B669), server: 'hub.local.', ip4: [], ip6: ['FD00:DB8::1'], txt: {} },
+      { name: OUR + '-' + hex(0x1B66A), server: '', ip4: [], ip6: [], txt: { T: '2' } },
+      { name: OUR + '-' + hex(42), server: 'plug.local.', ip4: ['192.0.2.42'], ip6: [], txt: {} },
+      { name: APPLE + '-' + hex(7), server: 'plug.local.', ip4: ['192.0.2.42'], ip6: [], txt: {} },
+      { name: APPLE + '-' + hex(43), server: 'other.local.', ip4: [], ip6: [], txt: {} }
+    ] });
+  assert.strictEqual(w.unknownNodes.length, 1);
+  assert.strictEqual(w.unknownNodes[0].nodeId, '42');
+  assert.strictEqual(w.unknownNodes[0].ip, '192.0.2.42');
+  assert.deepStrictEqual(w.unknownNodes[0].fabrics, [OUR, APPLE]);
+});
 t('matterEui64Mac: EUI-64 to MAC, random interface ids give null', () => {
   assert.strictEqual(M.matterEui64Mac('fe80:0:0:0:0000:5eff:fe10:2030'), '02:00:5e:10:20:30');
   assert.strictEqual(M.matterEui64Mac('fd00:db8:1:2:ce:257b:23fb:d056'), null);
