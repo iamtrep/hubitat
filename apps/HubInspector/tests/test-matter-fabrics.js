@@ -232,6 +232,34 @@ t('ANSI colour codes are stripped before matching', () => {
 t('unrelated lines and a bare No memory give nothing', () => {
   assert.deepStrictEqual(M.matterPairingHints(['[1.0] [1:2] [DMG] CHIP Error 0x0000000B: No memory', 'hello', '']), []);
 });
+// Lines below are as the hub logged them (2.5.3.155), addresses replaced.
+t('wrong setup code: PASE failure with 0xAC', () => {
+  const h = M.matterPairingHints(['[1797682538.133] [968:1043] [SC] Failed during PASE session setup: src/crypto/CHIPCryptoPALOpenSSL.cpp:1059: CHIP Error 0x000000AC: Internal error']);
+  assert.deepStrictEqual(h.map(x => x.key), ['pase-wrong-code']);
+  assert(/refused the setup code/.test(h[0].text));
+});
+t('resubscribe delay: a long wait is explained in minutes or hours, a quick retry is not', () => {
+  const h = M.matterPairingHints([
+    '[1.0] [1:2] [DMG] Will try to resubscribe to 01:0000000000000C68 at retry index 9 after 4330715ms due to error src/app/ReadClient.cpp:1044: CHIP Error 0x00000032: Timeout',
+    '[1781266088.130] [2985:3039] [DMG] Will try to resubscribe to 01:0000000000000BC1 at retry index 0 after 0ms due to error src/app/ReadClient.cpp:1044: CHIP Error 0x00000032: Timeout']);
+  assert.strictEqual(h.length, 1);
+  assert.strictEqual(h[0].node, '3176');
+  assert(/1\.2 h/.test(h[0].text), h[0].text);
+});
+t('liveness timeout and failed operational discovery name the node', () => {
+  const h = M.matterPairingHints([
+    '[1781266088.129] [2985:3039] [DMG] Subscription Liveness timeout with SubscriptionID = 0xfbda868a, Peer = 01:0000000000000BC1',
+    '[1.0] [1166:1268] OperationalSessionSetup[1:0000000000000C68]: operational discovery failed: src/lib/address_resolve/AddressResolve_DefaultImpl.cpp:124: CHIP Error 0x00000032: Timeout']);
+  assert.deepStrictEqual(h.map(x => [x.key, x.node]), [['liveness', '3009'], ['unreachable', '3176']]);
+});
+t('routine lines give nothing', () => {
+  assert.deepStrictEqual(M.matterPairingHints([
+    '[1781260801.483] [2985:29149] [CTL] Failed to get device address.',
+    '[1.0] [1:2] [DMG] Refresh LivenessCheckTime for 2000 milliseconds with SubscriptionId = 0x1 Peer = 01:0000000000000C09',
+    '[1797682537.148] [968:12884] [CTL] Setup-code discovery timeout is 60 seconds',
+    '[1797681905.6] [968:1] [CTL] Failed to unpair the device.',
+    '[1797681339.804] [968:11227] [CTL] Failed to get commissionee device: src/controller/java/CHIPDeviceController-JNI.cpp:1536: CHIP Error 0x00000003: Incorrect state']), []);
+});
 
 console.log('\n  ' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);

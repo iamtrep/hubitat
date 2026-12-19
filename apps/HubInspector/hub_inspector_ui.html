@@ -5760,16 +5760,23 @@ function matterDedupAppend(prevTail, next, k){
   return { appended: next.slice(), lastTail };
 }
 
-// Pairing failures the hub's Matter log explains only in SDK terms. The texts come from the
-// Matter SDK the hub runs: the commissioner logs "Device returned status N on receiving the NOC"
-// for every AddNOC answer (N from NodeOperationalCertStatusEnum), then "Add NOC failed with error"
-// with the CHIP error the status converts to (TableFull -> 0x0B "No memory", FabricConflict ->
-// 0x7E "fabric already exists"). Returns one hit per matching line: {key, line, epoch, text}.
+// Matter problems the hub's log states only in SDK terms. The texts come from the Matter SDK the
+// hub runs: the commissioner logs "Device returned status N on receiving the NOC" for every AddNOC
+// answer (N from NodeOperationalCertStatusEnum), then "Add NOC failed with error" with the CHIP
+// error the status converts to (TableFull -> 0x0B "No memory", FabricConflict -> 0x7E "fabric
+// already exists"). A wrong setup code fails PASE with 0xAC on every try (20 tries in 30 s, then the
+// device closes its window). "Failed to get commissionee device" and "Failed to unpair the device"
+// follow every StopPairing without a session (a failure, a cancel, a timeout), so they explain
+// nothing. Subscription lines name the peer as <fabric index>:<node id hex>. Returns one hit per
+// matching line: {key, node, line, epoch, text}; node is the decimal node id or null.
 const MATTER_NOC_STATUS={1:'InvalidPublicKey',2:'InvalidNodeOpId',3:'InvalidNOC',4:'MissingCsr',5:'TableFull',
   6:'InvalidAdminSubject',9:'FabricConflict',10:'LabelConflict',11:'InvalidFabricIndex'};
 function matterPairingHints(lines){
   const FULL='The device has no free controller slot. Remove a controller it no longer needs (an old hub, an app you stopped using) from it, in the app of a controller still on it, then pair again.';
   const EXISTS='The device already belongs to this hub\'s Matter network. If it is already a device on this hub it needs no pairing; otherwise remove this hub from it in another controller\'s app (Apple Home: the accessory\'s Connected Services) and pair again.';
+  const WRONG='The device refused the setup code: it is wrong, or belongs to an earlier pairing window. After 20 wrong tries the device closes its window. Get a new code (put the device in pairing mode again, or share it again from a controller) and pair with that.';
+  const nodeOf=hex=>{try{return BigInt('0x'+hex).toString()}catch(e){return null}};
+  const mins=ms=>ms>=3600000?(ms/3600000).toFixed(1).replace(/\.0$/,'')+' h':Math.round(ms/60000)+' min';
   const out=[];
   for(const raw of lines||[]){
     const ln=stripAnsi(raw);
@@ -5788,7 +5795,26 @@ function matterPairingHints(lines){
       continue;
     }
     if(/Trying to add a NOC for a fabric that already exists|CHIP Error 0x0000007E/i.test(ln)){
-      out.push({key:'noc-status-9',line:ln,epoch,text:EXISTS});
+      out.push({key:'noc-status-9',line:ln,epoch,text:EXISTS});continue;
+    }
+    if(/Failed during PASE session setup.*CHIP Error 0x000000AC/i.test(ln)){
+      out.push({key:'pase-wrong-code',node:null,line:ln,epoch,text:WRONG});continue;
+    }
+    m=/Will try to resubscribe to \d+:([0-9A-F]{16}) at retry index \d+ after (\d+)ms/i.exec(ln);
+    if(m){
+      const ms=Number(m[2]),node=nodeOf(m[1]);
+      if(ms>=60000)out.push({key:'resubscribe-wait',node,line:ln,epoch,text:'The hub lost node '+node+' and will not try to reconnect for '+mins(ms)+': the device shows offline until then, even if it is back. Re-pairing is not needed.'});
+      continue;
+    }
+    m=/Subscription Liveness timeout with SubscriptionID = \S+, Peer = \d+:([0-9A-F]{16})/i.exec(ln);
+    if(m){
+      const node=nodeOf(m[1]);
+      out.push({key:'liveness',node,line:ln,epoch,text:'Node '+node+' stopped reporting to the hub (no update within the interval it agreed to). The hub tries to reconnect; if this repeats, the device is losing power or network.'});continue;
+    }
+    m=/OperationalSessionSetup\[\d+:([0-9A-F]{16})\]: operational discovery failed/i.exec(ln);
+    if(m){
+      const node=nodeOf(m[1]);
+      out.push({key:'unreachable',node,line:ln,epoch,text:'The hub cannot find node '+node+' on the network: the device is off, out of range, or not announcing itself. Scan Matter fabrics (Network tab) shows whether it announces on any fabric.'});
     }
   }
   return out;
@@ -6176,8 +6202,8 @@ function rcMatterRenderHints(){
   const el=document.getElementById('rc-m-hints');if(!el)return;
   const hs=RC.matter.hints||[];
   if(!hs.length){el.innerHTML='';return}
-  el.innerHTML='<div class="card" style="margin-bottom:12px"><div class="card-h">Pairing problems in the Matter log ('+hs.length+')</div><div class="card-b">'
-    +hs.slice(-10).reverse().map(x=>'<div style="margin-bottom:10px"><div><b>'+(x.epoch?h(new Date(x.epoch).toLocaleString()):'')+'</b> '+h(x.text)+'</div>'
+  el.innerHTML='<div class="card" style="margin-bottom:12px"><div class="card-h">Problems in the Matter log ('+hs.length+')</div><div class="card-b">'
+    +hs.slice(-10).reverse().map(x=>'<div style="margin-bottom:10px"><div><b>'+(x.epoch?h(new Date(x.epoch).toLocaleString()):'')+'</b>'+(x.count>1?' <span class="badge b-warn">\u00d7'+x.count+'</span>':'')+' '+h(x.text)+'</div>'
       +'<div class="muted" style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;word-break:break-all">'+h(x.line)+'</div></div>').join('')
     +'</div></div>';
 }
@@ -6302,8 +6328,19 @@ function rcMatterPoll(){
       }
       const hints=matterPairingHints(r.appended);
       if(hints.length){
-        const have=new Set(m.hints.map(x=>x.line));
-        hints.forEach(x=>{if(!have.has(x.line)){m.hints.push(x);have.add(x.line)}});
+        // One entry per problem and node; a repeat more than 1 s after the last raises its count
+        // (a wrong code fails 20 times, 1.5 s apart; one AddNOC failure logs 6 lines in 25 ms).
+        hints.forEach(x=>{
+          const k=x.key+'|'+(x.node||'');
+          const i=m.hints.findIndex(y=>y.group===k);
+          let count=1;
+          if(i>=0){
+            const y=m.hints.splice(i,1)[0];
+            if(y.line===x.line){m.hints.push(y);return}
+            count=(y.count||1)+(x.epoch!=null&&y.epoch!=null&&x.epoch-y.epoch<=1000?0:1);
+          }
+          x.group=k;x.count=count;m.hints.push(x);
+        });
         if(m.hints.length>50)m.hints=m.hints.slice(-50);
         rcMatterRenderHints();
       }
