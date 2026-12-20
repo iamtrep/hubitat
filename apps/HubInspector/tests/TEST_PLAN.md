@@ -10,9 +10,9 @@ Status as of 2026-11-13, from the files in this folder (no test was run for this
 | Phase | Title | Status |
 |---|---|---|
 | A | Refresh existing API test | ✅ shipped (`2b40427`): `test-hub-inspector-api.sh` |
-| B | Audit-HTML structure validator | ⏳ not built, and to re-scope: the report is now rendered in the SPA (see the note under Phase B) |
-| C | Snapshot capture + diff validator | ⏳ not built, and to re-scope: the diff is now computed in the SPA (see the note under Phase C) |
-| D | SPA pure-JS unit tests | 🔶 partly shipped as Node tests: 12 `test-*.js` files run functions extracted from `hub_inspector_ui.html`. The browser page (`tests/spa/`) was not built, and the renderer targets (charts, tab routing, snapshot-diff renderer) are outstanding |
+| B | Audit-HTML structure validator | ✅ shipped as a Node test in the Phase D way: `test-audit-html.js` runs `buildAuditHtml` on made-up audit data |
+| C | Snapshot capture + diff validator | 🔶 the diff is covered: `test-snapshot-diff.js` runs `computeSnapshotDiff` and `renderDiff` on two snapshots. Capture and retention (targets 1, 2 and 6) are not |
+| D | SPA pure-JS unit tests | ✅ shipped as Node tests: the `test-*.js` files run functions extracted from `hub_inspector_ui.html`, the renderers included (`test-renderers.js`: tab routing, bar chart, resource history chart). The browser page (`tests/spa/`) was not built |
 
 Beyond the phases, the folder holds 6 `test-*.groovy` extraction tests and `test_classification.py`; see [Running the tests](#running-the-tests).
 
@@ -212,6 +212,7 @@ python3 tests/test_classification.py         # device classification
 > **Phase D progress:** the SPA derivations relocated from Groovy during the v5.57.0 refactor each
 > landed with extraction-based pure-JS coverage (`test-radio-derivations.js`, `test-network-derivations.js`,
 > and the `zeroBaseline` case in `test-diffStats.js`). The broader renderer coverage in Phase D's
-> coverage-targets list (charts, tab routing, snapshot-diff renderer) is still outstanding.
+> coverage-targets list (charts, tab routing, snapshot-diff renderer) came on 2026-12-20 with
+> `test-renderers.js` and `test-snapshot-diff.js`.
 
 All test scripts auto-discover the Hub Inspector installed-app instance via `/hub2/appsList`; pass an explicit instance ID as the second arg if discovery fails.

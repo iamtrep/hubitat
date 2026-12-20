@@ -4356,7 +4356,7 @@ function renderDiff(d,elId){
     if(cc.libraries){
       (cc.libraries.added||[]).forEach(l=>o+='<div class="diff-item diff-add">+ Library: '+h(l.namespace+'/'+l.name)+(l.version?' v'+l.version:'')+'</div>');
       (cc.libraries.removed||[]).forEach(l=>o+='<div class="diff-item diff-rem">- Library: '+h(l.namespace+'/'+l.name)+(l.version?' v'+l.version:'')+'</div>');
-      (cc.libraries.versionChanged||[]).forEach(l=>o+='<div class="diff-item diff-chg">~ Library: '+h(l.namespace+'/'+l.name)+' v'+l.from+' → v'+l.to+'</div>');
+      (cc.libraries.versionChanged||[]).forEach(l=>o+='<div class="diff-item diff-chg">~ Library: '+h(l.namespace+'/'+l.name)+' v'+h(l.from)+' → v'+h(l.to)+'</div>');
     }
     if(cc.hubVariables){
       (cc.hubVariables.added||[]).forEach(v=>o+='<div class="diff-item diff-add">+ Hub Variable: '+h(v.name)+(v.type?' ('+h(v.type)+')':'')+'</div>');
@@ -7024,6 +7024,7 @@ function rcMatterHandleTailClick(e){
 // ===== TAB MANAGEMENT =====
 const R={dashboard:rDashboard,devices:rDevices,apps:rApps,code:rCode,network:rNetwork,health:rHealth,performance:rPerf,config:rConfig,snapshots:rSnap,'radio-capture':rRadioCapture};
 function go(t){
+  if(!R[t])t='dashboard';  // a tab name saved by another version
   curTab=t;
   localStorage.setItem('hub_diag_tab', t);
   document.querySelectorAll('.tab').forEach(e=>e.classList.toggle('active',e.dataset.tab===t));
@@ -7325,10 +7326,10 @@ function buildAuditHtml(data) {
       o += `<tr><td>${dlink(d.id, d.label || d.name)}</td>`;
       o += `<td>${z.nodeId || ''}</td>`;
       o += `<td><span style="color:${stateColor}">${h(z.nodeState || '')}</span></td>`;
-      o += `<td>${z.status || ''}</td>`;
+      o += `<td>${h(z.status || '')}</td>`;
       o += `<td>${h(z.interviewStage || '')}</td>`;
-      o += `<td>${z.rtt || '<span class="muted">—</span>'}</td>`;
-      o += `<td>${z.rssi || '<span class="muted">—</span>'}</td>`;
+      o += `<td>${z.rtt ? h(z.rtt) : '<span class="muted">—</span>'}</td>`;
+      o += `<td>${z.rssi ? h(z.rssi) : '<span class="muted">—</span>'}</td>`;
       o += '<td class="muted">—</td>';   // Z-Wave JS per is not a failure count
       o += `<td>${stats.commandsTX || 0}</td>`;
       o += `<td>${stats.commandsRX || 0}</td>`;
