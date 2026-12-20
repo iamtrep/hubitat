@@ -18,23 +18,16 @@ A single-page reimagining of the Hubitat hub UI, organized around five **verbs**
 ## Files
 
 - `verb_nav_prototype.html` — the entire UI (HTML + CSS + JS, no build step)
-- `serve.py` — local proxy that serves the HTML and forwards `/hub*`, `/device/*`, `/installedapp/*`, `/driver/*`, `/app/*`, `/logs/*`, and the `/logsocket` WebSocket to the hub, bypassing CORS
 
 ## Running it
 
-### Option A — local with the proxy (recommended for development)
+(The local dev proxy `serve.py` was removed.)
 
-```bash
-python3 serve.py [hub_ip] [port]   # defaults: 192.0.2.10, 8000
-```
-
-Then open <http://localhost:8000/verb_nav_prototype.html>.
-
-### Option B — served from the hub
+### Running from the hub
 
 Upload `verb_nav_prototype.html` to the hub's File Manager. Open it at `http://<hub-ip>/local/verb_nav_prototype.html`. Same-origin requests, no proxy needed.
 
-The page detects which mode it's in (`detectHubBase()` at the top of the script) and uses relative paths when served from the hub or from a LAN IP, and the configured hub IP otherwise. The IP is editable via the gear icon and persisted in `localStorage`.
+`detectHubBase()` at the top of the script uses relative paths when served from the hub or from a LAN IP, and the configured hub IP otherwise. The IP is editable via the gear icon and persisted in `localStorage`.
 
 ## Hub API surface used
 

@@ -7,7 +7,7 @@ SPDX-License-Identifier: MIT
 
 ## Context
 
-VerbNav is an old single-page UI prototype at `apps/VerbNav/verb_nav_prototype.html` (one ~70 KB / 1340-line file plus a `serve.py` proxy). Since it was last touched, the focus has shifted to Hub Inspector and several smaller apps. The five-verb information architecture (**Connect / Automate / Monitor / Maintain / Extend**) is still considered valid, but the prototype's surface needs to be re-baselined against what now exists in the repo so we can see what's still useful, what's been superseded, and which features are missing.
+VerbNav is an old single-page UI prototype at `apps/VerbNav/verb_nav_prototype.html` (one ~70 KB / 1340-line file; its `serve.py` dev proxy has since been removed). Since it was last touched, the focus has shifted to Hub Inspector and several smaller apps. The five-verb information architecture (**Connect / Automate / Monitor / Maintain / Extend**) is still considered valid, but the prototype's surface needs to be re-baselined against what now exists in the repo so we can see what's still useful, what's been superseded, and which features are missing.
 
 This document is the assessment. It does **not** propose code changes — it's an inventory + gap matrix to inform a follow-up plan.
 
@@ -35,8 +35,8 @@ The prototype is more complete than memory suggested — close to feature-done a
 - Hub-IP modal persisted in `localStorage`; `detectHubBase()` uses relative URLs when served from `/local/` or a LAN IP (L255–262).
 
 ### Hosting / serving
-- `serve.py` — local proxy + WebSocket relay for `/logsocket`. Forwards `/hub*`, `/device/*`, `/installedapp/*`, `/logs/*`, `/driver/*`, `/app/*`. Open proxy, single-hub, no auth pass-through.
-- Alternative: drop the HTML in File Manager and load via `/local/verb_nav_prototype.html` (same-origin, no proxy). No OAuth, no version-sync.
+- `serve.py` (local proxy + WebSocket relay) was removed.
+- Drop the HTML in File Manager and load via `/local/verb_nav_prototype.html` (same-origin, no proxy). No OAuth, no version-sync.
 
 ---
 
