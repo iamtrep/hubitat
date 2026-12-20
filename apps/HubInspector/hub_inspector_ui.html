@@ -1517,6 +1517,7 @@ const HELP={
   'rc.zjSrc':{t:'Src',d:'The source label Z-Wave JS gave the log line: the part of Z-Wave JS that wrote it.',doc:'radio-capture-tab'},
   'rc.zjDir':{t:'Dir',d:'TX (») for a message from the hub to its Z-Wave radio, RX («) for one from the radio to the hub.',doc:'radio-capture-tab'},
   'rc.zjKind':{t:'Kind',d:'REQ, RES and ACK are the radio\'s request, response and acknowledgement frames; bytes is a raw serial frame; state is any other line, such as the send queue going idle or busy.',doc:'radio-capture-tab'},
+  'zw.fwUpdates':{t:'Device firmware updates',d:'Asks the hub\'s Z-Wave firmware updater which firmware the Z-Wave JS firmware service offers for each node. The service matches a device on its manufacturer, product and current firmware version, not its hardware version, so a version made for another hardware revision can be offered; the changelog usually says which hardware a version is for. Older versions are counted, not listed. Hub Inspector only reads the offers; updates run from the hub\'s Z-Wave Details page.',doc:'network-tab'},
   'rc.zwTalkers':{t:'Top talkers (Z-Wave)',d:'The nodes with the most messages in the window: RX received from the node, TX sent to it. On Z-Wave JS a node counts only for messages logged with its node tag; the controller\'s own traffic is not counted.',doc:'radio-capture-tab'},
   'rc.zwSig':{t:'Received signal',d:'The signal strength of messages received from each node, in dBm, weakest average first. Closer to 0 is stronger. On Z/IP the first hop is used; on Z-Wave JS the RSSI the controller logged for each received message.',doc:'radio-capture-tab'},
   'rc.zwTxJs':{t:'Transmissions (Z-Wave JS)',d:'From the controller\'s transmit report for each message sent to a node: how many, how many failed, how long the transmission took, how many went at 9.6 kbit/s (the slowest rate) or through repeaters, and the extra routing attempts. A report is tied to its node through the callback id of the request; the log socket drops lines, so some reports cannot be tied to a node.',doc:'radio-capture-tab'},
@@ -3414,6 +3415,10 @@ async function rNetwork(){const P='p-network';loading(P);try{
       o+=ni('Route Changes',m.totalRouteChanges,null,false,'zw.routeChanges');
       if(m.avgRssi!=null)o+=ni('Avg RSSI',m.avgRssi<0?m.avgRssi+' dBm':m.avgRssi+' dB',m.avgRssi>=0?'':m.avgRssi<-80?'var(--crit)':m.avgRssi<-60?'var(--warn)':'var(--ok)',false,'zw.avgRssi');
       o+='</div><div id="zwMeshTbl" style="margin-top:8px"></div></div>'}
+    // Device firmware updates (Z-Wave JS): only on request, it asks an online service per node.
+    if(zwFwSupported(z,d.hubFirmware))
+      o+='<div style="margin-top:12px"><button type="button" class="btn btn-p btn-s" id="btnZwFw">Check for firmware updates</button>'+helpBtn('zw.fwUpdates')
+        +' <span class="muted" style="font-size:12px" id="zwFwInfo">Asks the hub, which asks the Z-Wave JS firmware service, once per node. Local network only.</span><div id="zwFw" style="margin-top:8px"></div></div>';
     // Problem nodes
     const probNodes=zwProblemNodes(z.mesh&&z.mesh.nodes);
     if(probNodes.length){
@@ -3628,6 +3633,8 @@ async function rNetwork(){const P='p-network';loading(P);try{
       finally{btn.disabled=false;btn.textContent='Run channel scan';}
     };
   }
+  const btnFw=document.getElementById('btnZwFw');
+  if(btnFw)btnFw.onclick=()=>zwFwCheck(btnFw,d);
   // Render Z-Wave mesh table
   if(d.zwave&&d.zwave.mesh&&d.zwave.mesh.nodes&&d.zwave.mesh.nodes.length)
     tbl('zwMeshTbl',[
@@ -4371,6 +4378,77 @@ function renderDiff(d,elId){
     }
   }
   el.innerHTML=o;
+}
+
+// ===== Z-WAVE DEVICE FIRMWARE UPDATES =====
+// The hub's firmware updater (Z-Wave JS) offers updates from the Z-Wave JS firmware service:
+// /hub/zwave/deviceFirmware/available?nodeId=n → {success, updates:[{updateId, version, channel,
+// changelog, downgrade, region, targets}]} or {success:false, message}. The service matches a
+// device on manufacturer, product type and id and firmware version only, never hardware version,
+// so an offer can be for another hardware revision; batchCandidates gives the node's.
+// Read-only here: Hub Inspector never starts an update; the hub's Z-Wave Details page does.
+// Online discovery (the Z-Wave JS firmware database) came with 2.5.1.138 (release notes); the
+// 2.5.0 updater takes uploaded files only. An unknown firmware shows the button; a 404 explains.
+const ZW_FW_DISCOVERY_MIN_FW='2.5.1.138';
+function zwFwSupported(z,fw){
+  if(!z||!z.zwaveJS||!(z.nodeCount>0))return false;
+  return !fw||zwFwCmp(fw,ZW_FW_DISCOVERY_MIN_FW)>=0;
+}
+function zwFwRows(devices,results,names){
+  return devices.map(dv=>{
+    const r=results[dv.nodeId]||{};const ups=(r.updates||[]).filter(u=>u&&u.version);
+    const newer=ups.filter(u=>u.downgrade===false).sort((a,b)=>zwFwCmp(b.normalizedVersion||b.version,a.normalizedVersion||a.version));
+    const nm=(names&&names[dv.nodeId])||{};
+    return{nodeId:dv.nodeId,name:nm.name||dv.label||('Node '+dv.nodeId),deviceId:nm.deviceId||null,
+      error:r.success===false?(r.message||'Check failed'):null,
+      newest:newer[0]||null,newerCount:newer.length,older:ups.filter(u=>u.downgrade!==false).length,
+      hardwareVersion:r.hardwareVersion!=null?r.hardwareVersion:null};
+  }).sort((a,b)=>(b.newest?1:0)-(a.newest?1:0)||(b.error?1:0)-(a.error?1:0)||a.nodeId-b.nodeId);
+}
+// Compares "1.40.0" and "1.8.0-beta" style versions numerically; a prerelease sorts before its release.
+function zwFwCmp(a,b){
+  const p=v=>{const m=String(v||'').split('-');return{n:m[0].split('.').map(x=>parseInt(x,10)||0),pre:m.length>1}};
+  const x=p(a),y=p(b);
+  for(let i=0;i<Math.max(x.n.length,y.n.length);i++){const d=(x.n[i]||0)-(y.n[i]||0);if(d)return d}
+  return (x.pre?0:1)-(y.pre?0:1);
+}
+async function zwFwCheck(btn,d){
+  const out=document.getElementById('zwFw'),info=document.getElementById('zwFwInfo');
+  let ip=RC.hubIp;
+  if(!ip){try{const dd=await api('dashboard');ip=dd&&dd.hub&&dd.hub.ip;RC.hubIp=ip}catch(e){}}
+  if(!ip){info.textContent='Hub IP unknown.';return}
+  const get=async path=>{const r=await fetch('http://'+ip+path,{credentials:'include'});if(r.status===404)throw Object.assign(new Error('this hub\'s firmware has no online firmware check (it needs '+ZW_FW_DISCOVERY_MIN_FW+' or later)'),{fw:true});if(!r.ok)throw new Error('HTTP '+r.status);return r.json()};
+  btn.disabled=true;btn.textContent='Checking…';out.innerHTML='';
+  try{
+    const list=await get('/hub/zwave/deviceFirmware/devices');
+    if(!list||list.success===false||list.available===false){info.textContent='The hub\'s firmware updater is not available here'+(list&&list.message?': '+list.message:'.');return}
+    const devs=list.devices||[],results={};let done=0;
+    const names={};((d.zwave&&d.zwave.mesh&&d.zwave.mesh.nodes)||[]).forEach(n=>{if(n.nodeId!=null)names[n.nodeId]={name:n.name,deviceId:n.deviceId}});
+    const one=async dv=>{
+      try{results[dv.nodeId]=await get('/hub/zwave/deviceFirmware/available?nodeId='+dv.nodeId)}
+      catch(e){if(e.fw)throw e;results[dv.nodeId]={success:false,message:e.message}}
+      const r=results[dv.nodeId];
+      if(r&&(r.updates||[]).some(u=>u.downgrade===false)){
+        try{const c=await get('/hub/zwave/deviceFirmware/batchCandidates?nodeId='+dv.nodeId);if(c&&c.fingerprint)r.hardwareVersion=c.fingerprint.hardwareVersion}catch(e){}
+      }
+      info.textContent='Checked '+(++done)+' of '+devs.length+' nodes…';
+    };
+    // Two at a time: each check waits on an internet request made by the hub.
+    const q=devs.slice();await Promise.all([0,1].map(async()=>{while(q.length)await one(q.shift())}));
+    const rows=zwFwRows(devs,results,names);
+    const n=rows.filter(r=>r.newest).length,errs=rows.filter(r=>r.error).length;
+    info.textContent=(n?n+' of '+rows.length+' nodes have a newer firmware version':'No newer firmware for the '+rows.length+' nodes')+(errs?'; '+errs+' could not be checked':'')+' · '+new Date().toLocaleTimeString();
+    tbl('zwFw',[
+      {l:'Device',f:'name',r:r=>r.deviceId?dlink(r.deviceId,r.name):h(Obf.nm(r.name))},
+      {l:'Node',f:'nodeId',t:'n'},
+      {l:'Newer version',f:'newest',ff:r=>r.newest?'2':r.error?'1':'0',r:r=>r.error?'<span class="muted">'+h(r.error)+'</span>':r.newest?'<b>'+h(r.newest.version)+'</b>'+(r.newest.channel&&r.newest.channel!=='stable'?' <span class="badge b-warn">'+h(r.newest.channel)+'</span>':'')+(r.newerCount>1?' <span class="muted">(+'+(r.newerCount-1)+' more)</span>':''):'<span class="muted">none</span>'},
+      {l:'Older versions offered',f:'older',t:'n',r:r=>r.error?'—':String(r.older)},
+      {l:'Hardware version',f:'hardwareVersion',t:'n',r:r=>r.hardwareVersion!=null?h(r.hardwareVersion):'—'},
+      {l:'Changelog',f:'newest',ff:r=>r.newest&&r.newest.changelog||'',r:r=>r.newest&&r.newest.changelog?'<details><summary>Read</summary><div style="white-space:pre-wrap;font-size:12px;max-width:640px">'+h(r.newest.changelog)+'</div></details>':'—'}
+    ],rows,{sc:2,sd:'desc',filter:false});
+    if(n)out.insertAdjacentHTML('beforeend','<div class="alert a-warn" style="margin-top:8px">The firmware service does not check hardware versions: read the changelog for the hardware a version is for before updating. Updates run from the hub\'s <a href="/hub/zwaveInfo" target="_blank" rel="noopener" style="color:var(--link)">Z-Wave Details</a> page.</div>');
+  }catch(e){info.textContent='Check failed: '+e.message+(e.fw?'':' (it works only on the hub\'s local network, signed in to the hub)')}
+  finally{btn.disabled=false;btn.textContent='Check for firmware updates'}
 }
 
 // ===== TAB: CONFIG =====
