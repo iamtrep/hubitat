@@ -1517,6 +1517,12 @@ const HELP={
   'rc.zjSrc':{t:'Src',d:'The source label Z-Wave JS gave the log line: the part of Z-Wave JS that wrote it.',doc:'radio-capture-tab'},
   'rc.zjDir':{t:'Dir',d:'TX (») for a message from the hub to its Z-Wave radio, RX («) for one from the radio to the hub.',doc:'radio-capture-tab'},
   'rc.zjKind':{t:'Kind',d:'REQ, RES and ACK are the radio\'s request, response and acknowledgement frames; bytes is a raw serial frame; state is any other line, such as the send queue going idle or busy.',doc:'radio-capture-tab'},
+  'rc.zwTalkers':{t:'Top talkers (Z-Wave)',d:'The nodes with the most messages in the window: RX received from the node, TX sent to it. On Z-Wave JS a node counts only for messages logged with its node tag; the controller\'s own traffic is not counted.',doc:'radio-capture-tab'},
+  'rc.zwSig':{t:'Received signal',d:'The signal strength of messages received from each node, in dBm, weakest average first. Closer to 0 is stronger. On Z/IP the first hop is used; on Z-Wave JS the RSSI the controller logged for each received message.',doc:'radio-capture-tab'},
+  'rc.zwTxJs':{t:'Transmissions (Z-Wave JS)',d:'From the controller\'s transmit report for each message sent to a node: how many, how many failed, how long the transmission took, how many went at 9.6 kbit/s (the slowest rate) or through repeaters, and the extra routing attempts. A report is tied to its node through the callback id of the request; the log socket drops lines, so some reports cannot be tied to a node.',doc:'radio-capture-tab'},
+  'rc.zwTxZip':{t:'Transmissions (Z/IP)',d:'From the radio report that comes with each message: how long the transmission took, how many went at 9.6 kbit/s (the slowest rate) or through repeaters, and how many came after a route change.',doc:'radio-capture-tab'},
+  'rc.zwCc':{t:'Command classes received',d:'The command classes of the messages received from nodes, by the innermost one: a lock report inside an S2 encapsulation counts as Door Lock, not Security 2.',doc:'radio-capture-tab'},
+  'rc.zwNoise':{t:'Background noise',d:'The radio noise the Z-Wave controller measures on each channel, in dBm, read every 30 seconds by Z-Wave JS. Lower (more negative) is quieter. Noise close to the signal of a node\'s messages makes them hard to receive.',doc:'radio-capture-tab'},
   'rc.mSev':{t:'Sev',d:'The log level of the line, from its colour in the hub\'s Matter log: E error, W warning, P progress, D detail.',doc:'radio-capture-tab'},
   'rc.mComp':{t:'Comp',d:'The Matter SDK module that wrote the line, such as DMG (data model), EM (message exchange), SC (secure channel) or CTL (controller).',doc:'radio-capture-tab'},
   'rc.mOp':{t:'Op',d:'The Matter interaction: Report, Read, Write, Subscribe, Invoke (a command), Status or TimedReq.',doc:'radio-capture-tab'},
@@ -4624,7 +4630,8 @@ const RC={
     filters:null,         // {q:[terms]} free-text tail filter (mirrors the Zigbee sub-tab)
     lastAggregateAt:0,    // throttle the kind-breakdown re-render to ~1 Hz during ingest
     stack:null,           // resolved at Start time from RC.zwaveStack — picks the per-stack row mapper
-    nodeById:null         // decimal nodeId → {deviceId,name}; built on load from dashboard zwaveMesh, backfills null-identity frames
+    nodeById:null,        // decimal nodeId → {deviceId,name}; built on load from dashboard zwaveMesh, backfills null-identity frames
+    aggSort:{top1:{sc:1,sd:'desc'},top5:{sc:1,sd:'desc'},sig:{sc:3,sd:'asc'},tx:{sc:4,sd:'desc'}}
   },
   matter:{                                       // sub-tab state — poll-based capture
     buf:null,                  // FrameBuffer (line-oriented, one push per CHIP line)
@@ -5266,6 +5273,7 @@ function renderZwaveSubTab(){
     <div id="rc-zw-live"></div>
     <div id="rc-zw-aggregates"></div>
   `;
+  document.getElementById('rc-zw-aggregates').addEventListener('click',rcZwHandleAggSortClick);
   document.getElementById('rc-zw-start').addEventListener('click',rcZwStart);
   document.getElementById('rc-zw-stop').addEventListener('click',rcZwStop);
   document.getElementById('rc-zw-dl').addEventListener('click',rcZwDownload);
@@ -5488,8 +5496,15 @@ function rcZwJsFrameToRow(text){
   const s=first.replace(/^\s+/,'');
   const g=s.charCodeAt(0);
   const dir=g===0x00BB?'TX':g===0x00AB?'RX':'';        // » outbound / « inbound (host↔controller)
-  const tags=first.match(/\[[^\]]+\]/g)||[];
-  const kind=tags.length?tags[0].slice(1,-1)           // REQ / RES / ACK
+  // A node's lines start with a [Node NNN] tag (decimal, zero-padded); the frame kind is the next tag.
+  const nodeTag=/^\[Node (\d+)\]$/;
+  const allTags=first.match(/\[[^\]]+\]/g)||[];
+  const nt=allTags.length?nodeTag.exec(allTags[0]):null;
+  const node=nt?+nt[1]:null;
+  const tags=nt?allTags.slice(1):allTags;
+  const ent=node!=null&&RC.zwave.nodeById?RC.zwave.nodeById[node]:null;
+  const kind=nt&&!/^\[(REQ|RES|ACK)\]$/.test(tags[0]||'')?'state'   // value change or note about a node
+    :tags.length?tags[0].slice(1,-1)                   // REQ / RES / ACK
     :/\(\d+ bytes\)/.test(first)?'bytes'               // raw serial data frame
     :'state';                                          // queue-idle/busy and other bare lines
   return{
@@ -5497,7 +5512,9 @@ function rcZwJsFrameToRow(text){
     src:f.sourceLabel||'',
     dir:dir,
     kind:kind,
-    _deviceId:(f.deviceId>0?f.deviceId:null),          // link only real Hubitat device ids (untested: none in sample)
+    node:node,
+    device:(ent&&ent.name)||'',
+    _deviceId:(f.deviceId>0?f.deviceId:(ent&&ent.deviceId)||null),   // the socket sends -999 even for node traffic
     summary:s.replace(/^[»«]\s*/,'').replace(/\s{2,}/g,'  '),
     multiline:msg.indexOf('\n')!==-1,
     _raw:text
@@ -5565,7 +5582,8 @@ function rcZwRenderTailHtml(rows, selectedRaw, stack){
       html+='<td style="'+tdT+'"><span class="badge">'+h(r.src)+'</span></td>';
       html+='<td style="'+tdT+';'+dirCls+'">'+h(r.dir||'')+'</td>';
       html+='<td style="'+tdT+'">'+h(r.kind||'')+'</td>';
-      html+='<td style="'+tdT+'">'+(r._deviceId?dlink(r._deviceId,String(r._deviceId)):'<span style="color:var(--muted,#888)">—</span>')+'</td>';
+      html+='<td style="'+tdT+'">'+(r._deviceId?dlink(r._deviceId,r.device||('Node '+r.node)):r.node!=null?h(r.device||'Node '+r.node):'<span style="color:var(--muted,#888)">—</span>')
+        +(r.node!=null&&r.device?' <span style="color:var(--muted,#888)">('+r.node+')</span>':'')+'</td>';
       html+='<td style="'+tdFlex+'">'+h(r.summary||'')+(r.multiline?' <span style="color:var(--muted,#888)">⋯</span>':'')+'</td>';
     }else{
       html+='<td style="'+tdT+'">'+h(r.time)+'</td>';
@@ -5597,21 +5615,111 @@ function rcZwHandleTailClick(e){
 // Kind-breakdown card (JS stack only): frame-type mix over the recent window. Legacy frames have no
 // Kind concept, so the card is empty for that stack. Reuses the generic aggregator + bar chart; the
 // breakdown reflects the full recording window, independent of the tail filter (matches Zigbee).
+// Per-node rollups of a Z-Wave capture window, for the aggregate cards. lines: raw socket lines.
+// Z/IP: every frame carries the radio's transmit report (time, speed, repeaters, per-hop RSSI).
+// Z-Wave JS: the node shows only as a [Node NNN] tag in zwave-js's log text. A received message
+// carries its RSSI and command classes; a sent one its callback id, and the transmit report that
+// follows ("« [REQ] [SendDataBridge] … transmit status") names that callback id, not the node.
+// The socket is lossy, so a report whose request was not seen counts as unattributed.
+const RC_ZW_KBIT={'9.6':'9.6k','40':'40k','100':'100k'};
+function rcZwSummarize(lines,stack){
+  const nodes=new Map(),ccs={},noise={};let unattributed=0;
+  const nodeOf=n=>{let e=nodes.get(n);if(!e){e={node:n,rx:0,tx:0,rssi:[],rep:{n:0,fail:0,ms:[],slow:0,routed:0,retries:0,routeChg:0}};nodes.set(n,e)}return e};
+  const report=(e,r)=>{const q=e.rep;q.n++;if(r.fail)q.fail++;if(r.ms!=null)q.ms.push(r.ms);if(r.speed==='9.6k')q.slow++;if(r.routed)q.routed++;
+    if(r.retries)q.retries+=r.retries;if(r.routeChg)q.routeChg++};
+  if(stack==='legacy'){
+    lines.forEach(l=>{const r=rcZwLegacyFrameToRow(l);if(!r||!r.node||isNaN(+r.node))return;const e=nodeOf(+r.node);
+      if(r.dir==='TX')e.tx++;else e.rx++;
+      if(r.rssiVal!=null)e.rssi.push(r.rssiVal);
+      report(e,{ms:r.txMs,speed:r.speed,routed:!!r.repeaters,routeChg:r.routeChanged})});
+  }else if(stack==='js'){
+    const cbNode=new Map();
+    lines.forEach(l=>{let f;try{f=JSON.parse(l)}catch(e){return}
+      const m=(f&&f.plainTextMessage)||'';const first=m.split('\n')[0].trim();
+      let g=/^([»«])\s*\[Node (\d+)\] \[(?:REQ|RES)\] \[(\w+)\]/.exec(first);
+      if(g){const e=nodeOf(+g[2]);
+        if(g[1]==='«'){e.rx++;const r=/(?:^|\n)[\s│]*RSSI:\s*(-?\d+) dBm/.exec(m);if(r)e.rssi.push(+r[1]);
+          const cc=[...m.matchAll(/└─\[([A-Za-z0-9]+?)CC[A-Za-z0-9]*\]/g)].pop();if(cc)ccs[cc[1]]=(ccs[cc[1]]||0)+1}
+        else{e.tx++;const c=/callback id:\s*(\d+)/.exec(m);if(c)cbNode.set(c[1],+g[2])}
+        return}
+      if(/^«\s*\[(?:REQ|RES)\] \[SendData\w*\]/.test(first)&&/transmit status:/.test(m)){
+        const c=/callback id:\s*(\d+)/.exec(m),n=c?cbNode.get(c[1]):undefined;
+        if(n==null){unattributed++;return}
+        const st=/transmit status:\s*([A-Za-z]+)(?:, took (\d+) ms)?/.exec(m)||[];
+        const rep=/repeater node IDs:\s*([\d, ]+)/.exec(m),att=/routing attempts:\s*(\d+)/.exec(m),sp=/route speed:[^,\n]*,\s*([\d.]+) kbit/.exec(m);
+        report(nodeOf(n),{fail:st[1]&&st[1]!=='OK',ms:st[2]!=null?+st[2]:null,speed:sp?(RC_ZW_KBIT[sp[1]]||sp[1]+'k'):'',
+          routed:!!(rep&&rep[1].trim()),retries:att?Math.max(0,+att[1]-1):0,routeChg:/route failed here:/.test(m)});
+        return}
+      if(/^«\s*\[RES\] \[GetBackgroundRSSI\]/.test(first))
+        for(const c of m.matchAll(/channel (\d+):\s*(-?\d+) dBm/g)){const k=+c[1],v=+c[2];const e=noise[k]||(noise[k]=[]);e.push(v)}
+    });
+  }
+  const stats=a=>a.length?{n:a.length,min:Math.min(...a),max:Math.max(...a),avg:Math.round(a.reduce((x,y)=>x+y,0)/a.length)}:null;
+  return{
+    nodes:[...nodes.values()].map(e=>({node:e.node,rx:e.rx,tx:e.tx,frames:e.rx+e.tx,rssi:stats(e.rssi),
+      rep:e.rep.n?{n:e.rep.n,fail:e.rep.fail,ms:stats(e.rep.ms),slow:e.rep.slow,routed:e.rep.routed,retries:e.rep.retries,routeChg:e.rep.routeChg}:null})),
+    ccs:Object.entries(ccs).map(([k,v])=>({k,v})).sort((a,b)=>b.v-a.v),
+    noise:Object.entries(noise).map(([k,a])=>Object.assign({channel:+k,last:a[a.length-1]},stats(a))).sort((a,b)=>a.channel-b.channel),
+    unattributed
+  };
+}
+
+function rcZwHandleAggSortClick(e){
+  const th=e.target.closest('th[data-c]');if(!th)return;
+  const wrap=th.closest('[id^="rc-zw-"]');if(!wrap)return;
+  const key={'rc-zw-top1':'top1','rc-zw-top5':'top5','rc-zw-sig':'sig','rc-zw-tx':'tx'}[wrap.id];if(!key)return;
+  const s=RC.zwave.aggSort[key],ci=+th.dataset.c;
+  if(s.sc===ci)s.sd=s.sd==='asc'?'desc':'asc';else{s.sc=ci;s.sd='desc'}
+}
+
 function rcZwRenderAggregates(){
   const z=RC.zwave;
   const container=document.getElementById('rc-zw-aggregates');
   if(!container)return;
   const stk=z.stack||RC.zwaveStack;
-  if(stk!=='js'||!z.buf||z.buf.count()===0){container.innerHTML='';return}
-  const win=z.buf.window(5*60*1000);
-  const rows=win.frames.map(fr=>rcZwJsFrameToRow(fr.line)).filter(Boolean);
-  const kinds=rcZbAggregateBy(rows,r=>r.kind||null);
-  if(!kinds.length){container.innerHTML='';return}
-  const truncNote=win.fullCoverage?'':'<div style="font-size:12px;color:var(--warn);margin-bottom:4px">Window truncated to last '+Math.round((Date.now()-win.coverFrom)/1000)+' s of buffer.</div>';
-  container.innerHTML='<div class="card" style="margin-top:12px"><h3 style="margin-top:0">Kind breakdown '
-    +'<span style="font-weight:normal;font-size:12px;opacity:.7">— frame types over the last 5 min</span></h3>'
-    +truncNote+'<div id="rc-zw-kinds"></div></div>';
-  renderBarChart(kinds.map(k=>({label:k.k,value:k.v})),'rc-zw-kinds',{labelWidth:70});
+  if((stk!=='js'&&stk!=='legacy')||!z.buf||z.buf.count()===0){container.innerHTML='';return}
+  const win1=z.buf.window(60*1000),win5=z.buf.window(5*60*1000);
+  const lines5=win5.frames.map(fr=>fr.line);
+  const s1=rcZwSummarize(win1.frames.map(fr=>fr.line),stk),s5=rcZwSummarize(lines5,stk);
+  const kinds=stk==='js'?rcZbAggregateBy(lines5.map(rcZwJsFrameToRow).filter(Boolean),r=>r.kind||null):[];
+  const trunc=w=>w.fullCoverage?'':'<div style="font-size:12px;color:var(--warn);margin-bottom:4px">Window truncated to last '+Math.round((Date.now()-w.coverFrom)/1000)+' s of buffer.</div>';
+  const nm=n=>{const e=z.nodeById&&z.nodeById[n];return{name:(e&&e.name)||('Node '+n),deviceId:(e&&e.deviceId)||null}};
+  const devCol={l:'Device',f:'name',r:r=>(r.deviceId?dlink(r.deviceId,r.name):h(r.name))+' <span class="muted">('+r.node+')</span>'};
+  const top=s=>s.nodes.filter(n=>n.frames).sort((a,b)=>b.frames-a.frames).slice(0,10).map(n=>Object.assign({},n,nm(n.node)));
+  const sig=s5.nodes.filter(n=>n.rssi).map(n=>Object.assign({frames:n.rssi.n,min:n.rssi.min,avg:n.rssi.avg,max:n.rssi.max},nm(n.node),{node:n.node})).sort((a,b)=>a.avg-b.avg).slice(0,10);
+  const tx=s5.nodes.filter(n=>n.rep).map(n=>Object.assign({reports:n.rep.n,fail:stk==='js'?n.rep.fail:null,avg:n.rep.ms?n.rep.ms.avg:null,max:n.rep.ms?n.rep.ms.max:null,
+    slow:n.rep.slow,routed:n.rep.routed,trouble:stk==='js'?n.rep.retries:n.rep.routeChg},nm(n.node),{node:n.node})).sort((a,b)=>(b.max||0)-(a.max||0)).slice(0,10);
+  const sub=t=>'<span style="font-weight:normal;font-size:12px;opacity:.7">'+t+'</span>';
+  let o='<div class="card" style="margin-top:12px"><h3 style="margin-top:0">Aggregates</h3>'
+    +'<div style="display:grid;grid-template-columns:1fr 1fr'+(kinds.length?' 1fr':'')+';gap:16px">'
+    +'<div><h4>Top talkers (1 min)'+helpBtn('rc.zwTalkers')+'</h4>'+trunc(win1)+'<div id="rc-zw-top1"></div></div>'
+    +'<div><h4>Top talkers (5 min)'+helpBtn('rc.zwTalkers')+'</h4>'+trunc(win5)+'<div id="rc-zw-top5"></div></div>'
+    +(kinds.length?'<div><h4>Kind breakdown (5 min)'+helpBtn('rc.zjKind')+'</h4><div id="rc-zw-kinds"></div></div>':'')
+    +'</div></div>';
+  if(sig.length||tx.length)o+='<div class="card" style="margin-top:12px"><h3 style="margin-top:0">Links (last 5 min) '+sub('— weakest signal and slowest transmissions first')+'</h3>'
+    +'<div style="display:grid;grid-template-columns:1fr 2fr;gap:16px">'
+    +'<div><h4 style="margin-top:0">Received signal (dBm)'+helpBtn('rc.zwSig')+'</h4><div id="rc-zw-sig"></div></div>'
+    +'<div><h4 style="margin-top:0">Transmissions'+helpBtn(stk==='js'?'rc.zwTxJs':'rc.zwTxZip')+'</h4>'
+    +(s5.unattributed?'<div class="muted" style="font-size:12px;margin-bottom:4px">'+s5.unattributed+' transmit report'+(s5.unattributed===1?'':'s')+' not matched to a node (the request line was not received).</div>':'')
+    +'<div id="rc-zw-tx"></div></div></div></div>';
+  if(s5.ccs.length||s5.noise.length)o+='<div class="card" style="margin-top:12px"><div style="display:grid;grid-template-columns:2fr 1fr;gap:16px">'
+    +'<div><h4 style="margin-top:0">Command classes received (5 min)'+helpBtn('rc.zwCc')+'</h4><div id="rc-zw-cc">'+(s5.ccs.length?'':'<span class="muted" style="font-size:12px">no device messages</span>')+'</div></div>'
+    +'<div><h4 style="margin-top:0">Background noise (dBm)'+helpBtn('rc.zwNoise')+'</h4><div id="rc-zw-noise">'+(s5.noise.length?'':'<span class="muted" style="font-size:12px">no reading in this window</span>')+'</div></div>'
+    +'</div></div>';
+  container.innerHTML=o;
+  const S=z.aggSort,ms=v=>v==null?'—':v;
+  const talkCols=[devCol,{l:'Frames',f:'frames',t:'n'},{l:'RX',f:'rx',t:'n'},{l:'TX',f:'tx',t:'n'}];
+  tbl('rc-zw-top1',talkCols,top(s1),{filter:false,sc:S.top1.sc,sd:S.top1.sd});
+  tbl('rc-zw-top5',talkCols,top(s5),{filter:false,sc:S.top5.sc,sd:S.top5.sd});
+  if(kinds.length)renderBarChart(kinds.map(k=>({label:k.k,value:k.v})),'rc-zw-kinds',{labelWidth:70});
+  if(sig.length)tbl('rc-zw-sig',[devCol,{l:'Frames',f:'frames',t:'n'},{l:'Min',f:'min',t:'n'},{l:'Avg',f:'avg',t:'n'},{l:'Max',f:'max',t:'n'}],sig,{filter:false,sc:S.sig.sc,sd:S.sig.sd});
+  else if(document.getElementById('rc-zw-sig'))document.getElementById('rc-zw-sig').innerHTML='<span class="muted" style="font-size:12px">no received signal readings</span>';
+  if(tx.length)tbl('rc-zw-tx',[devCol,{l:'Reports',f:'reports',t:'n'},{l:'Failed',f:'fail',t:'n',r:r=>r.fail==null?'—':r.fail?'<b style="color:var(--crit)">'+r.fail+'</b>':'0'},
+    {l:'Avg ms',f:'avg',t:'n',r:r=>ms(r.avg)},{l:'Max ms',f:'max',t:'n',r:r=>ms(r.max)},{l:'9.6k',f:'slow',t:'n'},{l:'Via repeaters',f:'routed',t:'n'},
+    {l:stk==='js'?'Retries':'Route changes',f:'trouble',t:'n'}],tx,{filter:false,sc:S.tx.sc,sd:S.tx.sd});
+  else if(document.getElementById('rc-zw-tx'))document.getElementById('rc-zw-tx').innerHTML='<span class="muted" style="font-size:12px">no transmit reports</span>';
+  if(s5.ccs.length)renderBarChart(s5.ccs.slice(0,12).map(c=>({label:c.k,value:c.v})),'rc-zw-cc',{labelWidth:140});
+  if(s5.noise.length)tbl('rc-zw-noise',[{l:'Channel',f:'channel',t:'n'},{l:'Last',f:'last',t:'n'},{l:'Avg',f:'avg',t:'n'},{l:'Max',f:'max',t:'n'}],s5.noise,{filter:false,sc:0,sd:'asc'});
 }
 
 // ===== RADIO CAPTURE: MATTER SUB-TAB =====
