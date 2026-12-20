@@ -1496,6 +1496,34 @@ const HELP={
   'al.deletedApp':{t:'Cloud calls to a deleted app',d:'Something still calls the cloud URL of an app that no longer exists on the hub (calls this hour or last). Find what uses that URL and update or remove it.',doc:'network-alerts-hardcoded'},
   'al.zwRadio':{t:'Z-Wave radio firmware update',d:'The hub reports a firmware update for its Z-Wave radio chip.',doc:'network-alerts-hardcoded'},
   'al.appUpdate':{t:'App update required',d:'The dashboard is newer than the Hub Inspector app code on the hub. Re-import the app code (or update through HPM) so both are the same version.',doc:'alerts--warnings-reference'},
+  // Apps tab
+  'ap.source':{t:'Source',d:'Where the app comes from. Built-in: an app Hubitat ships. Platform: an app the hub runs for itself. Community: code someone wrote, installed through Hubitat Package Manager or pasted into Apps Code.',doc:'apps-tab'},
+  'ap.menu':{t:'Menu',d:'The section of the hub\'s Apps menu the app is listed under: Automations, Integrations or Apps (firmware 2.5.0 and later).',doc:'apps-tab'},
+  'ap.role':{t:'Parent and child apps',d:'A parent app creates and manages child apps; Parent (N) shows how many it has. A child app belongs to the parent named in its row.',doc:'apps-tab'},
+  // Radio Capture tail columns
+  'rc.zbDni':{t:'DNI (Zigbee)',d:'The device\'s 16-bit Zigbee network address, shown as 0xHHHH: the address the hub sends to and receives from.',doc:'radio-capture-tab'},
+  'rc.zbEp':{t:'EP (endpoint)',d:'The endpoint on the device that sent the message. A device with several functions gives each its own endpoint.',doc:'radio-capture-tab'},
+  'rc.zbLqi':{t:'LQI (this message)',d:'The link quality of the message\'s last hop, from 0 to 255, as the hub\'s radio measured it. Higher is better.',doc:'radio-capture-tab'},
+  'rc.zbRssi':{t:'RSSI (this message)',d:'The signal strength of the message\'s last hop, in dBm. Closer to 0 is stronger.',doc:'radio-capture-tab'},
+  'rc.zbCluster':{t:'Cluster',d:'The Zigbee cluster the message belongs to: a group of related attributes and commands, such as On/Off (0x0006) or Temperature Measurement (0x0402).',doc:'radio-capture-tab'},
+  'rc.zbCmd':{t:'Command',d:'The Zigbee command, by name (Report Attributes, On). ←hub marks a message from the device to the hub, →dev one from the hub to the device; (mfr) marks a manufacturer-specific command.',doc:'radio-capture-tab'},
+  'rc.zbDecoded':{t:'Decoded',d:'The message\'s content in readable form: reported or read attributes as Name=value, a Default Response as Command→STATUS. Values are as sent, without unit scaling. Hover for attribute ids and data types.',doc:'radio-capture-tab'},
+  'rc.zwDir':{t:'Dir',d:'RX: a message the hub received from the node. TX: a message the hub sent to it.',doc:'radio-capture-tab'},
+  'rc.zwSpeed':{t:'Speed',d:'The data rate of this message: 100k, 40k or 9.6k kbps. 9.6k is the slowest, used as a fallback.',doc:'radio-capture-tab'},
+  'rc.zwRssi':{t:'RSSI (this message)',d:'The signal strength in dBm of each hop of this message, separated by / when it went through repeaters. Closer to 0 is stronger.',th:'Red below −80 dBm, orange below −60 dBm.',doc:'radio-capture-tab'},
+  'rc.zwTx':{t:'Tx',d:'How long the hub took to transmit this message, in milliseconds.',doc:'radio-capture-tab'},
+  'rc.zwRoute':{t:'Route',d:'The repeater nodes the message went through, by hex node id; — for a direct message. ⟳ marks a message whose route changed.',doc:'radio-capture-tab'},
+  'rc.zwSeq':{t:'Seq',d:'The hub\'s sequence number for this message.',doc:'radio-capture-tab'},
+  'rc.zjSrc':{t:'Src',d:'The source label Z-Wave JS gave the log line: the part of Z-Wave JS that wrote it.',doc:'radio-capture-tab'},
+  'rc.zjDir':{t:'Dir',d:'TX (») for a message from the hub to its Z-Wave radio, RX («) for one from the radio to the hub.',doc:'radio-capture-tab'},
+  'rc.zjKind':{t:'Kind',d:'REQ, RES and ACK are the radio\'s request, response and acknowledgement frames; bytes is a raw serial frame; state is any other line, such as the send queue going idle or busy.',doc:'radio-capture-tab'},
+  'rc.mSev':{t:'Sev',d:'The log level of the line, from its colour in the hub\'s Matter log: E error, W warning, P progress, D detail.',doc:'radio-capture-tab'},
+  'rc.mComp':{t:'Comp',d:'The Matter SDK module that wrote the line, such as DMG (data model), EM (message exchange), SC (secure channel) or CTL (controller).',doc:'radio-capture-tab'},
+  'rc.mOp':{t:'Op',d:'The Matter interaction: Report, Read, Write, Subscribe, Invoke (a command), Status or TimedReq.',doc:'radio-capture-tab'},
+  'rc.mExch':{t:'Exchange',d:'The Matter exchange id. A request and its answers share one, so their rows group together.',doc:'radio-capture-tab'},
+  'rc.mEp':{t:'Endpoint',d:'The endpoint on the device the message is about. A device with several functions gives each its own endpoint; 0 is the device itself.',doc:'radio-capture-tab'},
+  'rc.mCluster':{t:'Cluster',d:'The Matter cluster: a group of related attributes and commands, such as On/Off or Temperature Measurement.',doc:'radio-capture-tab'},
+  'rc.mAttr':{t:'Attr/Cmd',d:'The attribute reported, read or written, or the command invoked. A report of several attributes shows one row per attribute.',doc:'radio-capture-tab'},
   'al.hubMessage':{t:'Hub message',d:'A notification from the hub itself, as shown in the hub\'s own interface. Hub Inspector relays it as is.',doc:'hub-messages'}
 };
 // The hub's own alert flags: Hub Inspector relays them; the hub decides when to raise them.
@@ -1509,12 +1537,17 @@ const HELP={
  ['localBackupFailed','The hub reports that its last local backup failed.'],['cloudBackupFailed','The hub reports that its last cloud backup failed.'],
  ['weakZigbee','The hub reports a weak Zigbee channel.'],['platformUpdateAvailable','The hub reports a platform (firmware) update.']
 ].forEach(([k,d])=>{HELP['pa.'+k]={t:'Hub alert',d:d+' This flag comes from the hub itself; Hub Inspector shows it as is and does not set its threshold.',doc:'platform-alerts-binary-flags-from-the-hub--no-configurable-threshold'}});
-function helpBtn(k){const e=k&&HELP[k];return e?'<button type="button" class="hlp" data-help="'+h(k)+'" aria-label="'+h('What is '+e.t+'?')+'">ⓘ</button>':''}
+// Entries built at render time from hub data (a Troubleshooting Center finding's own text).
+const HELP_DYN={};let helpDynN=0;
+function helpEntry(k){return k?(HELP[k]||HELP_DYN[k]||null):null}
+function helpBtn(k){const e=helpEntry(k);return e?'<button type="button" class="hlp" data-help="'+h(k)+'" aria-label="'+h('What is '+e.t+'?')+'">ⓘ</button>':''}
 function helpHtml(k){
-  const e=HELP[k];if(!e)return'';
+  const e=helpEntry(k);if(!e)return'';
   const th=typeof e.th==='function'?e.th():e.th;
   let o='<div class="hlp-t">'+h(e.t)+'</div><div>'+h(e.d)+'</div>';
   if(th)o+='<div class="hlp-th">'+h(th)+'</div>';
+  if(e.recs&&e.recs.length)o+='<div><b>What to do</b></div><ul style="margin:4px 0 8px 18px;padding:0">'+e.recs.map(r=>'<li>'+h(r)+'</li>').join('')+'</ul>';
+  if(e.src)o+='<div class="muted" style="font-size:12px">'+h(e.src)+'</div>';
   if(e.js||e.zip){
     if(HELP_ZWJS===true&&e.js)o+='<div>'+h(e.js)+'</div>';
     else if(HELP_ZWJS===false&&e.zip)o+='<div>'+h(e.zip)+'</div>';
@@ -1530,7 +1563,7 @@ const HLP={el:null,btn:null};
 function helpClose(){if(!HLP.el)return;HLP.el.remove();HLP.el=null;const b=HLP.btn;HLP.btn=null;if(b&&document.contains(b))b.focus({preventScroll:true})}
 function helpOpen(btn){
   helpClose();
-  const p=document.createElement('div');p.className='hlp-pop';p.setAttribute('role','dialog');p.setAttribute('aria-label',(HELP[btn.dataset.help]||{}).t||'Help');p.tabIndex=-1;
+  const p=document.createElement('div');p.className='hlp-pop';p.setAttribute('role','dialog');p.setAttribute('aria-label',(helpEntry(btn.dataset.help)||{}).t||'Help');p.tabIndex=-1;
   p.innerHTML='<button type="button" class="hlp-x" aria-label="Close">×</button>'+helpHtml(btn.dataset.help);
   document.body.appendChild(p);HLP.el=p;HLP.btn=btn;
   const r=btn.getBoundingClientRect(),vw=document.documentElement.clientWidth,vh=window.innerHeight,pw=p.offsetWidth,ph=p.offsetHeight;
@@ -1595,6 +1628,11 @@ function relTitle(f,rows){const nm=relName(f,rows);
   if(f.appId!=null&&f.name)return{text:Obf.nm(f.name),meta:f.type==='missingDevices'?f.metric:'',tip:Obf.enabled||f.title===f.name?'':f.title};
   if(Obf.enabled&&f.deviceId!=null&&nm&&f.title!==f.name)return{text:Obf.nm(nm),meta:f.metric,tip:''};
   return{text:Obf.nm(f.title),tip:''}}
+// The hub sends no explanation with a silent-device finding; the rest carry their own.
+const REL_EXPL={silentDevice:'The hub has heard nothing from this device for longer than the check-in threshold: 24 hours unless changed in the Troubleshooting Center\'s monitoring settings. Devices marked as reporting only when commanded are not checked.'};
+function relHelp(f){const k='rel:'+(++helpDynN);
+  HELP_DYN[k]={t:relLabel(f.type),d:Obf.scrub(f.expl||REL_EXPL[f.type]||'The hub\'s Troubleshooting Center raised this finding.'),recs:(f.recs||[]).map(r=>Obf.scrub(r)),src:'From the hub\'s Troubleshooting Center.',doc:'health-tab'};
+  return helpBtn(k)}
 function relSub(f){return f.hrs!=null?'last heard '+fago(Date.now()-f.hrs*3600000):f.sub}
 const REL_RCF={zigbee:'rc-zb-f-q',zwave:'rc-zw-f-q',matter:'rc-m-f-q'};
 let relFilled=null;   // the one filter relGo filled last: {el,v}
@@ -1623,7 +1661,7 @@ function relSummary(rel){
   const all=[...L(rel.findings),...L(rel.generalFindings),...L(rel.appFindings)].map(f=>{
     const sev=f.severity==='critical'?'critical':'warning',t=f.findingType||'other';
     if(sev==='critical')critical++;else warning++;byType[t]=(byType[t]||0)+1;
-    return{severity:sev,type:t,title:f.title||f.deviceName||f.appName||relLabel(t),sub:f.subtitle||f.protocol||'',hrs:f.hoursSilent,metric:relMetric(f),deviceId:f.deviceId,appId:f.appId,name:f.deviceName||f.appName||'',proto:f.protocol||f.subtitle||''}});
+    return{severity:sev,type:t,title:f.title||f.deviceName||f.appName||relLabel(t),sub:f.subtitle||f.protocol||'',hrs:f.hoursSilent,metric:relMetric(f),expl:f.explanation||'',recs:Array.isArray(f.recommendations)?f.recommendations.filter(x=>typeof x==='string'):[],deviceId:f.deviceId,appId:f.appId,name:f.deviceName||f.appName||'',proto:f.protocol||f.subtitle||''}});
   all.sort((a,b)=>(a.severity==='critical'?0:1)-(b.severity==='critical'?0:1));
   return{available:true,critical,warning,total:all.length,byType,top:all.slice(0,10),monitored:rel.monitoredDeviceCount,generatedAt:rel.generatedAtMs}}
 let relQ=[];   // Hub Inspector link targets of the rendered card, indexed by data-rg
@@ -1637,7 +1675,7 @@ function relCard(rs,rows){
   o+='<div class="muted" style="margin:8px 0">'+(ty.length>1||rs.total>1?h(ty.map(t=>relLabel(t)+': '+rs.byType[t]).join(' \u00b7 '))+'. ':'')+'These are the hub\u2019s own findings and are not counted in Alerts.</div>';
   o+='<div role="list" aria-label="Troubleshooting Center findings">';
   rs.top.forEach(f=>{const c=f.severity==='critical',t=relTitle(f,rows),sb=[t.meta,relSub(f)].filter(Boolean).join(' \u00b7 '),an=Obf.nm(relName(f,rows))||Obf.scrub(f.title);
-    o+='<div role="listitem" class="alert rel-row a-'+(c?'crit':'warn')+'">'+(c?'\u26D4':'\u26A0')+' <b>'+h(relLabel(f.type))+':</b> <span'+(t.tip?' title="'+h(t.tip)+'"':'')+'>'+h(t.text)+'</span>'+(sb?' <span class="muted">('+h(Obf.scrub(sb))+')</span>':'')
+    o+='<div role="listitem" class="alert rel-row a-'+(c?'crit':'warn')+'">'+(c?'\u26D4':'\u26A0')+' <b>'+h(relLabel(f.type))+relHelp(f)+':</b> <span'+(t.tip?' title="'+h(t.tip)+'"':'')+'>'+h(t.text)+'</span>'+(sb?' <span class="muted">('+h(Obf.scrub(sb))+')</span>':'')
       +' '+relLinks(f).map(x=>{const al=' aria-label="'+h(x.label+': '+an)+'"';return x.go?'<a href="#" class="live-only"'+al+' data-rg="'+(relQ.push({g:x.go,f})-1)+'">'+x.label+'</a>':'<a href="'+x.href+'" target="_blank" rel="noopener"'+al+'>'+x.label+' \u2197</a>'}).join(' \u00b7 ')+'</div>'});
   o+='</div>';if(rs.total>rs.top.length)o+='<div class="muted">and '+(rs.total-rs.top.length)+' more on the hub\u2019s page</div>';
   if(rs.generatedAt)o+='<div class="muted" style="font-size:12px;margin-top:6px">Scanned '+fdt(rs.generatedAt)+' ('+fago(rs.generatedAt)+')</div>';
@@ -3081,9 +3119,9 @@ async function rApps(){const P='p-apps';loading(P);try{
   // Counted from the table rows so every tile adds up to what the table lists.
   const vis=(d.allApps||[]).filter(a=>!a.hidden&&!a.setting);
   if(vis.length){const n=f=>vis.filter(f).length;
-    o+=mc('Apps',alistlink(vis.length));o+=mc('Built-in',n(a=>a.source==='builtin'));o+=mc('Platform',n(a=>a.source==='platform'));o+=mc('Community',n(a=>a.source==='community'));
-    o+=mc('Parent',n(a=>a.childCount>0));o+=mc('Child',n(a=>a.level>0))}
-  else{o+=mc('Apps',alistlink(s.totalApps));o+=mc('Built-in',s.builtInApps);o+=mc('Community',s.userApps);o+=mc('Parent',s.parentApps);o+=mc('Child',s.childApps)}
+    o+=mc('Apps',alistlink(vis.length));o+=mc('Built-in',n(a=>a.source==='builtin'),'','ap.source');o+=mc('Platform',n(a=>a.source==='platform'),'','ap.source');o+=mc('Community',n(a=>a.source==='community'),'','ap.source');
+    o+=mc('Parent',n(a=>a.childCount>0),'','ap.role');o+=mc('Child',n(a=>a.level>0),'','ap.role')}
+  else{o+=mc('Apps',alistlink(s.totalApps));o+=mc('Built-in',s.builtInApps,'','ap.source');o+=mc('Community',s.userApps,'','ap.source');o+=mc('Parent',s.parentApps,'','ap.role');o+=mc('Child',s.childApps,'','ap.role')}
   o+='</div></div></div>';
   // Installed Apps table
   if(vis.length){
@@ -3102,13 +3140,13 @@ async function rApps(){const P='p-apps';loading(P);try{
       return'';
     };
     const vis=d.allApps.filter(a=>!a.hidden&&!a.setting);
-    const menuCol=d.hasMenuData?[{l:'Menu',f:'menu',r:r=>menuPill(r.menu)}]:[];
+    const menuCol=d.hasMenuData?[{l:'Menu',k:'ap.menu',f:'menu',r:r=>menuPill(r.menu)}]:[];
     tbl('appsTbl',[
       {l:'App',   f:'name',  r:r=>appLink(r)},
       {l:'Type',  f:'type',  r:r=>r.typeId?'<a href="/app/editor/'+r.typeId+'" target="_blank">'+h(r.type)+'</a>':h(r.type)},
-      {l:'Source',f:'source',r:r=>srcBadge(r.source,true)},
+      {l:'Source',k:'ap.source',f:'source',r:r=>srcBadge(r.source,true)},
       ...menuCol,
-      {l:'Role',  f:'level', r:r=>roleStr(r)},
+      {l:'Role',k:'ap.role',  f:'level', r:r=>roleStr(r)},
       {l:'Status',f:'disabled',r:r=>r.disabled?'<span class="badge b-crit">Disabled</span>':''}
     ],vis,{sc:1,filter:true})}
 }catch(e){err(P,e,rApps)}}
@@ -3867,7 +3905,7 @@ async function rPerf(){if(_perfInFlight)return;_perfInFlight=true;const P='p-per
     tbl('appStatsTbl',[
       {l:'Name',  f:'name',  r:r=>r.id?appLink(r):h(Obf.nm(r.name))},
       {l:'Type',f:'type'},
-      {l:'Source',f:'source',r:r=>srcBadge(r.source,false)},
+      {l:'Source',k:'ap.source',f:'source',r:r=>srcBadge(r.source,false)},
       {l:'Total (ms)',k:'pf.total',f:'total',t:'n'},
       {l:'% Busy',k:'pf.pct',f:'pct',t:'n',r:r=>r.pct!=null?r.pct.toFixed(1)+'%':''},
       {l:'% Total',k:'pf.pctTotal',f:'pctTotal',t:'n',r:r=>r.pctTotal!=null?r.pctTotal.toFixed(3)+'%':''},
@@ -5133,7 +5171,8 @@ function rcZbRenderTailHtml(rows, selectedRaw){
   const td='padding:5px 10px;font-size:12px;border-top:1px solid rgba(255,255,255,0.05);vertical-align:top';
   const tdMono=td+';font-family:ui-monospace,SFMono-Regular,Menlo,monospace';
   let html='<table style="width:100%;border-collapse:collapse"><thead><tr>';
-  ['Time','Name','DNI','EP','LQI','RSSI','Cluster','Command','Decoded'].forEach(l=>html+='<th style="'+th+'">'+l+'</th>');
+  [['Time'],['Name'],['DNI','rc.zbDni'],['EP','rc.zbEp'],['LQI','rc.zbLqi'],['RSSI','rc.zbRssi'],['Cluster','rc.zbCluster'],['Command','rc.zbCmd'],['Decoded','rc.zbDecoded']]
+    .forEach(([l,k])=>html+='<th style="'+th+'">'+l+helpBtn(k)+'</th>');
   html+='</tr></thead><tbody>';
   rows.forEach((r,idx)=>{
     const sel=r._raw===selectedRaw;
@@ -5494,11 +5533,11 @@ function rcZwRenderTailHtml(rows, selectedRaw, stack){
   const tdFlex=tdMono+';width:100%;max-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap'; // absorb slack + ellipsis
   const legacy=stack==='legacy';
   const js=stack==='js';
-  const cols=legacy?['Time','Node','Device','Dir','Speed','RSSI','Tx','Route','Seq']
-    :js?['Time','Src','Dir','Kind','Node/Device','Summary']
-    :['Time','Raw'];
+  const cols=legacy?[['Time'],['Node'],['Device'],['Dir','rc.zwDir'],['Speed','rc.zwSpeed'],['RSSI','rc.zwRssi'],['Tx','rc.zwTx'],['Route','rc.zwRoute'],['Seq','rc.zwSeq']]
+    :js?[['Time'],['Src','rc.zjSrc'],['Dir','rc.zjDir'],['Kind','rc.zjKind'],['Node/Device'],['Summary']]
+    :[['Time'],['Raw']];
   let html='<table style="width:100%;border-collapse:collapse"><thead><tr>';
-  cols.forEach(l=>html+='<th style="'+th+'">'+l+'</th>');
+  cols.forEach(([l,k])=>html+='<th style="'+th+'">'+l+helpBtn(k)+'</th>');
   html+='</tr></thead><tbody>';
   rows.forEach((r,idx)=>{
     const sel=r._raw===selectedRaw;
@@ -6797,7 +6836,8 @@ function rcMatterRenderStructuredHtml(rows, selectedRowKey){
   const td='padding:5px 10px;font-size:12px;border-top:1px solid rgba(255,255,255,0.05);vertical-align:top';
   const tdMono=td+';font-family:ui-monospace,SFMono-Regular,Menlo,monospace';
   let html='<table style="width:100%;border-collapse:collapse"><thead><tr>';
-  ['Time','Sev','Comp','Op','Device','Exchange','Endpoint','Cluster','Attr/Cmd','Summary'].forEach(l=>html+='<th style="'+th+'">'+l+'</th>');
+  [['Time'],['Sev','rc.mSev'],['Comp','rc.mComp'],['Op','rc.mOp'],['Device'],['Exchange','rc.mExch'],['Endpoint','rc.mEp'],['Cluster','rc.mCluster'],['Attr/Cmd','rc.mAttr'],['Summary']]
+    .forEach(([l,k])=>html+='<th style="'+th+'">'+l+helpBtn(k)+'</th>');
   html+='</tr></thead><tbody>';
   function sevBadge(s){
     if(s==='E')return '<span class="badge b-crit" style="font-size:10px">E</span>';

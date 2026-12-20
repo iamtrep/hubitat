@@ -23,11 +23,11 @@ function extractFn(name) {
   return src.slice(start, i);
 }
 const cst = n => { const m = src.match(new RegExp('const ' + n + '=\\{[^;]*\\};')); assert(m, n + ' const not found'); return m[0]; };
-const REL_T = ['REL_T', 'REL_GO', 'REL_TG'].map(cst).join('\n');
+const REL_T = ['REL_T', 'REL_GO', 'REL_TG', 'REL_EXPL'].map(cst).join('\n');
 const tmp = path.join(os.tmpdir(), 'hd_rel_' + process.pid + '.js');
-fs.writeFileSync(tmp, 'let relQ=[];const Obf={enabled:false,nm:s=>Obf.enabled?"alias-"+String(s).length:s,scrub:s=>s};\n' +
-  'const h=s=>String(s??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");const hp=(p,l)=>"[HP "+p+"]";const mc=(l,v)=>"["+l+"="+v+"]";const fdt=x=>"T"+x;\n' + REL_T + '\n' + ['relLabel', 'relLinks', 'relName', 'relTitle', 'relSub', 'relMetric', 'relSummary', 'relCard', 'fago'].map(extractFn).join('\n') + '\nmodule.exports = { relSummary, relLabel, relLinks, relName, relTitle, relSub, relCard, Obf, REL_GO, REL_TG };');
-const { relSummary, relLabel, relLinks, relName, relTitle, relSub, relCard, Obf, REL_GO, REL_TG } = require(tmp);
+fs.writeFileSync(tmp, 'let relQ=[];const HELP_DYN={};let helpDynN=0;const helpBtn=k=>"";const Obf={enabled:false,nm:s=>Obf.enabled?"alias-"+String(s).length:s,scrub:s=>s};\n' +
+  'const h=s=>String(s??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");const hp=(p,l)=>"[HP "+p+"]";const mc=(l,v)=>"["+l+"="+v+"]";const fdt=x=>"T"+x;\n' + REL_T + '\n' + ['relHelp', 'relLabel', 'relLinks', 'relName', 'relTitle', 'relSub', 'relMetric', 'relSummary', 'relCard', 'fago'].map(extractFn).join('\n') + '\nmodule.exports = { relSummary, relLabel, relLinks, relName, relTitle, relSub, relCard, Obf, REL_GO, REL_TG, HELP_DYN };');
+const { HELP_DYN, relSummary, relLabel, relLinks, relName, relTitle, relSub, relCard, Obf, REL_GO, REL_TG } = require(tmp);
 process.on('exit', () => { try { fs.unlinkSync(tmp); } catch (e) {} });
 
 let pass = 0, fail = 0;
@@ -216,6 +216,20 @@ t('Zigbee traffic and nearby-network findings: labels and targets', () => {
   assert.deepStrictEqual(goOf({ type: 'hubZigbeeTraffic' }).map(x => x[1] + '/' + x[4]), ['radio-capture/zigbee', 'network/']);
   assert.ok(relLinks({ type: 'hubZigbeeTraffic' }).some(x => x.href === '/alerts'));
   assert.deepStrictEqual(goOf({ type: 'zigbeePossibleInterference' }).map(x => x[2]), ['nc-zigbee']);
+});
+
+t('finding help: the hub\'s explanation and recommendations, or the silent-device text', () => {
+  const r = relSummary({ findings: [{ findingType: 'silentDevice', deviceId: 1, deviceName: 'A', severity: 'warning', hoursSilent: 30, recommendations: ['Wake the device.'] }],
+    generalFindings: [{ findingType: 'lowBattery', deviceId: 2, title: 'B', severity: 'warning', explanation: 'The reported battery level is below your threshold.', recommendations: ['Replace the battery.', 7] }] });
+  Object.keys(HELP_DYN).forEach(k => delete HELP_DYN[k]);
+  relCard(r, []);
+  const e = Object.values(HELP_DYN);
+  assert.strictEqual(e.length, 2);
+  const bat = e.find(x => x.t === 'Low battery'), sil = e.find(x => x.t === 'Silent device');
+  assert.strictEqual(bat.d, 'The reported battery level is below your threshold.');
+  assert.deepStrictEqual(bat.recs, ['Replace the battery.']);
+  assert(/longer than the check-in threshold/.test(sil.d) && sil.recs[0] === 'Wake the device.');
+  assert(/Troubleshooting Center/.test(sil.src) && sil.doc === 'health-tab');
 });
 
 console.log(`\n${pass}/${pass + fail} passed${fail ? `, ${fail} failed` : ''}`);

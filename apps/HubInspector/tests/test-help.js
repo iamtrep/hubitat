@@ -29,10 +29,10 @@ const block = src.slice(a, b);
 const hFn = src.match(/function h\(s\)\{[^\n]*\}/)[0];
 const thLine = src.match(/let TH=\{[^\n]*\};/)[0];
 const harness = hFn + '\n' + thLine + '\nfunction ftemp(c){return c+" °C"}\n' + block +
-  '\nmodule.exports={HELP,helpBtn,helpHtml,setStack:v=>{HELP_ZWJS=v},TH};';
+  '\nmodule.exports={HELP,HELP_DYN,helpBtn,helpHtml,setStack:v=>{HELP_ZWJS=v},TH};';
 const tmp = path.join(os.tmpdir(), 'hd_help_' + process.pid + '.js');
 fs.writeFileSync(tmp, harness);
-const { HELP, helpBtn, helpHtml, setStack, TH } = require(tmp);
+const { HELP, HELP_DYN, helpBtn, helpHtml, setStack, TH } = require(tmp);
 process.on('exit', () => { try { fs.unlinkSync(tmp); } catch (e) {} });
 
 let pass = 0;
@@ -61,7 +61,7 @@ t('every key used in the page has an entry', () => {
   for (const m of src.matchAll(/help:'([^']+)'/g)) used.add(m[1]);
   // Any key-shaped literal outside the dictionary (ni / mc / resTile arguments).
   const outside = src.slice(0, a) + src.slice(b);
-  for (const m of outside.matchAll(/'((?:net|zb|zw|zt|zj|mt|hm|al|pf|dv)\.[A-Za-z]+)'/g)) used.add(m[1]);
+  for (const m of outside.matchAll(/'((?:net|zb|zw|zt|zj|mt|hm|al|pf|dv|ap|rc)\.[A-Za-z]+)'/g)) used.add(m[1]);
   assert(used.size > 40, 'expected many help keys, found ' + used.size);
   const missing = [...used].filter(k => !HELP[k]);
   assert.deepStrictEqual(missing, []);
@@ -96,6 +96,30 @@ t('network-tab tables give every jargon column a key', () => {
       assert(m[2], id + ': column "' + m[1] + '" has no help key');
     }
   });
+});
+
+t('radio capture tails give every jargon column a key', () => {
+  const PLAIN = new Set(['Time', 'Name', 'Node', 'Device', 'Node/Device', 'Summary', 'Raw']);
+  const heads = [...src.matchAll(/\[\['Time'\][^\n]*/g)].map(m => m[0]);
+  assert(heads.length >= 4, 'expected the Zigbee, Z/IP, Z-Wave JS and Matter headers, found ' + heads.length);
+  heads.forEach(line => {
+    for (const m of line.matchAll(/\['([^']+)'(?:,'([^']+)')?\]/g)) {
+      if (PLAIN.has(m[1])) continue;
+      assert(m[2], 'column "' + m[1] + '" has no help key');
+      assert(HELP[m[2]], m[2] + ': no entry');
+    }
+  });
+});
+
+t('a Troubleshooting Center finding shows the hub\'s own text, escaped', () => {
+  HELP_DYN['rel:t'] = { t: 'Low battery', d: 'Below <b>your</b> threshold.', recs: ['Replace the battery.', '<i>x</i>'], src: 'From the hub\'s Troubleshooting Center.', doc: 'health-tab' };
+  const b = helpBtn('rel:t');
+  assert(/data-help="rel:t"/.test(b) && /What is Low battery\?/.test(b), b);
+  const o = helpHtml('rel:t');
+  assert(/<li>Replace the battery\.<\/li>/.test(o) && /From the hub/.test(o), o);
+  assert(!/<b>your|<i>x/.test(o), 'hub text must be escaped');
+  delete HELP_DYN['rel:t'];
+  assert.strictEqual(helpBtn('rel:t'), '');
 });
 
 t('helpBtn: unknown or empty key gives nothing', () => {
