@@ -5791,7 +5791,58 @@ function matterDedupAppend(prevTail, next, k){
 // device closes its window). "Failed to get commissionee device" and "Failed to unpair the device"
 // follow every StopPairing without a session (a failure, a cancel, a timeout), so they explain
 // nothing. Subscription lines name the peer as <fabric index>:<node id hex>. Returns one hit per
-// matching line: {key, node, line, epoch, text}; node is the decimal node id or null.
+// matching line: {key, node, line, epoch, text}; node is the decimal node id or null. The
+// 'liveness' and 'subscribed' hits carry no text: matterLivenessTriage turns them into problems.
+// A liveness timeout alone is not a problem. The SDK's ReadClient logs it, schedules a resubscribe
+// ("Will try to resubscribe … at retry index 0 after 0ms") and logs "Subscription established"
+// when the device answers, so a device that blinked reconnects in seconds. matterLivenessTriage
+// keeps state across polls (st, reset with the capture) and reports only:
+//   liveness          no reconnect within MATTER_LIVENESS_GRACE_MS of hub time after the timeout
+//   liveness-repeat   MATTER_LIVENESS_REPEAT timeouts of one node within MATTER_LIVENESS_REPEAT_MS
+//   liveness-group    MATTER_LIVENESS_GROUP nodes timing out within MATTER_LIVENESS_GROUP_MS: one
+//                     network event (a border router or access point restarting, a power cut)
+// hubNow is the hub's clock in ms (log timestamps are the hub's). Other hits pass through.
+const MATTER_LIVENESS_GRACE_MS=5*60000, MATTER_LIVENESS_REPEAT=3, MATTER_LIVENESS_REPEAT_MS=3600000,
+  MATTER_LIVENESS_GROUP=3, MATTER_LIVENESS_GROUP_MS=60000;
+function matterLivenessTriage(st, hits, hubNow){
+  st.pending=st.pending||new Map(); st.history=st.history||new Map(); st.recent=st.recent||[];
+  const out=[];
+  for(const x of hits){
+    if(x.key==='subscribed'){st.pending.delete(x.node);continue}
+    if(x.key!=='liveness'){out.push(x);continue}
+    const t=x.epoch!=null?x.epoch:hubNow;
+    if(!st.pending.has(x.node))st.pending.set(x.node,{line:x.line,epoch:t});
+    const hist=(st.history.get(x.node)||[]).filter(e=>t-e<MATTER_LIVENESS_REPEAT_MS);hist.push(t);
+    st.history.set(x.node,hist);
+    if(hist.length>=MATTER_LIVENESS_REPEAT)out.push({key:'liveness-repeat',node:x.node,line:x.line,epoch:t,
+      text:'Node '+x.node+' stopped reporting '+hist.length+' times in the last hour. The device keeps losing power or network, even if it reconnects each time.'});
+    st.recent=st.recent.filter(r=>t-r.epoch<MATTER_LIVENESS_GROUP_MS);st.recent.push({node:x.node,epoch:t});
+    const nodes=new Set(st.recent.map(r=>r.node));
+    if(nodes.size>=MATTER_LIVENESS_GROUP&&!(st.groupAt!=null&&t-st.groupAt<MATTER_LIVENESS_GROUP_MS)){
+      st.groupAt=t;
+      out.push({key:'liveness-group',node:null,line:x.line,epoch:t,
+        text:nodes.size+' Matter devices stopped reporting within a minute: most likely one network event (a Thread border router or Wi-Fi access point restarting, or a power cut), not '+nodes.size+' faulty devices. Devices still offline after 5 minutes are listed on their own.'});
+    }
+  }
+  for(const [node,p] of st.pending){
+    if(hubNow-p.epoch<MATTER_LIVENESS_GRACE_MS)continue;
+    st.pending.delete(node);
+    out.push({key:'liveness',node,line:p.line,epoch:p.epoch,
+      text:'Node '+node+' stopped reporting to the hub and has not reconnected within 5 minutes: the device is off, out of range or off the network. The hub keeps retrying.'});
+  }
+  return out;
+}
+// The hub's clock now, from the newest log timestamp seen plus the time since it was seen.
+function rcMatterHubNow(m, lines){
+  for(const ln of lines){
+    const ts=/^(?:\x1b\[[0-9;]*m)*\[(\d+)\.(\d+)\]/.exec(ln);
+    if(!ts)continue;
+    const e=Number(ts[1])*1000+Number(ts[2].slice(0,3).padEnd(3,'0'));
+    if(!m.hubClock||e>=m.hubClock.epoch)m.hubClock={epoch:e,at:Date.now()};
+  }
+  return m.hubClock?m.hubClock.epoch+(Date.now()-m.hubClock.at):Date.now();
+}
+
 const MATTER_NOC_STATUS={1:'InvalidPublicKey',2:'InvalidNodeOpId',3:'InvalidNOC',4:'MissingCsr',5:'TableFull',
   6:'InvalidAdminSubject',9:'FabricConflict',10:'LabelConflict',11:'InvalidFabricIndex'};
 function matterPairingHints(lines){
@@ -5832,8 +5883,10 @@ function matterPairingHints(lines){
     m=/Subscription Liveness timeout with SubscriptionID = \S+, Peer = \d+:([0-9A-F]{16})/i.exec(ln);
     if(m){
       const node=nodeOf(m[1]);
-      out.push({key:'liveness',node,line:ln,epoch,text:'Node '+node+' stopped reporting to the hub (no update within the interval it agreed to). The hub tries to reconnect; if this repeats, the device is losing power or network.'});continue;
+      out.push({key:'liveness',node,line:ln,epoch});continue;
     }
+    m=/Subscription established in \d+ms.*?Peer = \d+:([0-9A-F]{16})/i.exec(ln);
+    if(m){out.push({key:'subscribed',node:nodeOf(m[1]),line:ln,epoch});continue}
     m=/OperationalSessionSetup\[\d+:([0-9A-F]{16})\]: operational discovery failed/i.exec(ln);
     if(m){
       const node=nodeOf(m[1]);
@@ -6458,7 +6511,7 @@ function rcMatterStart(){
   m.firstPollDone=false;
   m.lastErr=null;
   m.components=[];
-  m.hints=[];rcMatterRenderHints();
+  m.hints=[];m.liveness={};m.hubClock=null;rcMatterRenderHints();
   m.deviceByNode = new Map();
   rcMatterFetchDeviceMap();
   document.getElementById('rc-m-pause').textContent='Pause capture';
@@ -6479,7 +6532,7 @@ function rcMatterPause(){
 }
 
 function rcMatterClear(){
-  const m=RC.matter;if(m.buf)m.buf.clear();m.displayBuf=[];rcResetRate(m);m.lastTail=[];m.components=[];m.hints=[];m.deviceByNode=new Map();m.rotations=0;m.firstPollDone=false;m.lastErr=null;
+  const m=RC.matter;if(m.buf)m.buf.clear();m.displayBuf=[];rcResetRate(m);m.lastTail=[];m.components=[];m.hints=[];m.liveness={};m.hubClock=null;m.deviceByNode=new Map();m.rotations=0;m.firstPollDone=false;m.lastErr=null;
   rcMatterRenderHints();rcMatterRenderAggregates();
   rcMatterUpdateMetrics();rcMatterRenderTail({repin:true});
 }
@@ -6551,7 +6604,8 @@ function rcMatterPoll(){
         // treat as a full-buffer rotation (improbable at 2 s vs ~2 h buffer).
         m.rotations++;
       }
-      const hints=matterPairingHints(r.appended);
+      const hints=matterLivenessTriage(m.liveness||(m.liveness={}),matterPairingHints(r.appended),rcMatterHubNow(m,r.appended));
+      if(hints.some(x=>x.node!=null&&!m.deviceByNode.has(Number(x.node))))rcMatterRefreshDeviceMap();
       if(hints.length){
         // One entry per problem and node; a repeat more than 1 s after the last raises its count
         // (a wrong code fails 20 times, 1.5 s apart; one AddNOC failure logs 6 lines in 25 ms).
@@ -6601,6 +6655,13 @@ function rcMatterPoll(){
 // so the Structured renderer can resolve peer NodeIDs to Hubitat device labels. Failures are
 // silent — the table just shows the bare NodeID hex. Triggers a re-render on success so
 // already-painted rows pick up the names without waiting for the next 1 Hz tick.
+// A hint naming a node the map lacks (a device paired during the capture) refetches the map, at
+// most once a minute.
+function rcMatterRefreshDeviceMap(){
+  const m=RC.matter,now=Date.now();
+  if(m._mapFetchAt&&now-m._mapFetchAt<60000)return;
+  m._mapFetchAt=now;rcMatterFetchDeviceMap();
+}
 function rcMatterFetchDeviceMap(){
   const m = RC.matter;
   if(!RC.hubIp) return Promise.resolve();
@@ -6615,6 +6676,7 @@ function rcMatterFetchDeviceMap(){
       }
       m.deviceByNode = map;
       if(m.state === 'polling') rcMatterRenderTail({});
+      rcMatterRenderHints();
     })
     .catch(err => { console.warn('rcMatterFetchDeviceMap failed:', err.message); });
 }

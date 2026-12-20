@@ -36,6 +36,8 @@ const harness = [
   extractBlock('function stripAnsi('),
   extractBlock('const MATTER_NOC_STATUS='),
   extractBlock('function matterPairingHints('),
+  src.slice(src.indexOf('const MATTER_LIVENESS_GRACE_MS='), src.indexOf('function matterLivenessTriage(')),
+  extractBlock('function matterLivenessTriage('),
   extractBlock('function matterControllerHosts('),
   extractBlock('function matterEui64Mac('),
   extractBlock('const MH_T='),
@@ -43,7 +45,7 @@ const harness = [
   extractBlock('function matterBorderRouters('),
   extractBlock('function matterFabricView('),
   extractBlock('const MATTER_RADIO_BASIS='),
-  'module.exports = { MATTER_RADIO_BASIS, matterPairingHints, matterFabricView, matterEui64Mac, matterBorderRouters, matterHealth };'
+  'module.exports = { MATTER_RADIO_BASIS, matterPairingHints, matterLivenessTriage, matterFabricView, matterEui64Mac, matterBorderRouters, matterHealth };'
 ].join('\n');
 const tmp = path.join(os.tmpdir(), 'hd_matter_fabrics_' + process.pid + '.js');
 fs.writeFileSync(tmp, harness);
@@ -367,6 +369,50 @@ t('routine lines give nothing', () => {
     '[1797682537.148] [968:12884] [CTL] Setup-code discovery timeout is 60 seconds',
     '[1797681905.6] [968:1] [CTL] Failed to unpair the device.',
     '[1797681339.804] [968:11227] [CTL] Failed to get commissionee device: src/controller/java/CHIPDeviceController-JNI.cpp:1536: CHIP Error 0x00000003: Incorrect state']), []);
+});
+
+// ---- Liveness triage (HI-8) -----------------------------------------------------------------
+// Line shapes as the hub logs them (2.5.3.155-157); node 0BC1 = 3009, 0BC2 = 3010, 0BC3 = 3011.
+const T0 = 1797700000;
+const tmo = (s, n) => '[' + (T0 + s) + '.100] [1:2] [DMG] Subscription Liveness timeout with SubscriptionID = 0xfbda868a, Peer = 01:0000000000000' + n;
+const est = (s, n) => '[' + (T0 + s) + '.200] [1:2] [DMG] Subscription established in 444ms with SubscriptionID = 0xe1a471b6 MinInterval = 0s MaxInterval = 65535s Peer = 01:0000000000000' + n;
+const tri = (st, lines, nowS) => M.matterLivenessTriage(st, M.matterPairingHints(lines), (T0 + nowS) * 1000);
+t('liveness: a timeout followed by a reconnect reports nothing, then or later', () => {
+  const st = {};
+  assert.deepStrictEqual(tri(st, [tmo(0, 'BC1'), est(3, 'BC1')], 3), []);
+  assert.deepStrictEqual(tri(st, [], 3600), []);
+});
+t('liveness: no reconnect within 5 minutes of hub time is one problem naming the node', () => {
+  const st = {};
+  assert.deepStrictEqual(tri(st, [tmo(0, 'BC1')], 1), []);
+  assert.deepStrictEqual(tri(st, [], 299), []);
+  const h = tri(st, [], 301);
+  assert.deepStrictEqual(h.map(x => [x.key, x.node, x.epoch]), [['liveness', '3009', (T0 * 1000) + 100]]);
+  assert(/not reconnected within 5 minutes/.test(h[0].text));
+  assert.deepStrictEqual(tri(st, [], 900), [], 'reported once');
+});
+t('liveness: a backlog read late judges by the hub clock, not by arrival', () => {
+  const h = tri({}, [tmo(0, 'BC1'), est(2, 'BC1'), tmo(10, 'BC2')], 3600);
+  assert.deepStrictEqual(h.map(x => [x.key, x.node]), [['liveness', '3010']]);
+});
+t('liveness: the third timeout of one node within an hour warns even when each reconnects', () => {
+  const st = {};
+  assert.deepStrictEqual(tri(st, [tmo(0, 'BC1'), est(2, 'BC1'), tmo(1200, 'BC1'), est(1202, 'BC1')], 1202), []);
+  const h = tri(st, [tmo(2400, 'BC1'), est(2402, 'BC1')], 2402);
+  assert.deepStrictEqual(h.map(x => [x.key, x.node]), [['liveness-repeat', '3009']]);
+  assert(/3 times in the last hour/.test(h[0].text));
+  assert.deepStrictEqual(tri({}, [tmo(0, 'BC1'), tmo(1800, 'BC1'), tmo(3700, 'BC1'), est(3701, 'BC1')], 3701), [], 'two within the hour');
+});
+t('liveness: three nodes within a minute are one network event, reported once', () => {
+  const st = {};
+  const h = tri(st, [tmo(0, 'BC1'), tmo(20, 'BC2'), tmo(40, 'BC3'), est(45, 'BC1'), est(45, 'BC2'), est(45, 'BC3')], 45);
+  assert.deepStrictEqual(h.map(x => [x.key, x.node]), [['liveness-group', null]]);
+  assert(/^3 Matter devices stopped reporting within a minute/.test(h[0].text));
+  assert.deepStrictEqual(tri({}, [tmo(0, 'BC1'), tmo(30, 'BC2'), tmo(90, 'BC3')], 95).filter(x => x.key === 'liveness-group'), [], 'spread over 90 s');
+});
+t('liveness: other problems pass through untouched', () => {
+  const h = tri({}, ['[1.0] [1166:1268] OperationalSessionSetup[1:0000000000000C68]: operational discovery failed: src/lib/address_resolve/AddressResolve_DefaultImpl.cpp:124: CHIP Error 0x00000032: Timeout'], 1);
+  assert.deepStrictEqual(h.map(x => [x.key, x.node]), [['unreachable', '3176']]);
 });
 
 console.log('\n  ' + pass + ' passed, ' + fail + ' failed');
