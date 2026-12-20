@@ -1374,6 +1374,17 @@ function buildRecordingFile(buf, meta){
   return lines.join('\n')+'\n';
 }
 
+// A copy blocks the page while the browser copies (about 1.4 s for 10 MB in Chrome) and
+// failed outright at 50 MB, so larger buffers go through Download.
+const COPY_MAX_CHARS=10*1024*1024;
+function copyRecording(btn, buf, metaFn){
+  if(!buf||buf.count()===0)return;
+  if(buf.bytes>COPY_MAX_CHARS){flashButton(btn,'✗ Too large, use Download');return}
+  const text=buildRecordingFile(buf, metaFn());
+  if(text.length>COPY_MAX_CHARS){flashButton(btn,'✗ Too large, use Download');return}
+  copyText(btn, text);
+}
+
 function downloadRecording(buf, meta, filenameProtocol){
   const text=buildRecordingFile(buf, meta);
   const hub=(meta.hubName||'hub').replace(/[^A-Za-z0-9._-]+/g,'-');
@@ -4641,6 +4652,7 @@ function renderZigbeeSubTab(){
         <button id="rc-zb-pause" disabled>Pause capture</button>
         <button id="rc-zb-stop" disabled>Stop capture</button>
         <button id="rc-zb-dl" disabled title="Download the current buffer">Download</button>
+        <button id="rc-zb-copy" disabled title="Copy the current buffer to the clipboard, in the same format as Download">Copy to Clipboard</button>
         <button id="rc-zb-clear" disabled>Clear buffer</button>
         <span style="margin-left:auto">Recording cap:
           <select id="rc-zb-cap">
@@ -4664,6 +4676,7 @@ function renderZigbeeSubTab(){
   document.getElementById('rc-zb-start').addEventListener('click',rcZbStart);
   document.getElementById('rc-zb-stop').addEventListener('click',rcZbStop);
   document.getElementById('rc-zb-dl').addEventListener('click',rcZbDownload);
+  document.getElementById('rc-zb-copy').addEventListener('click',e=>rcZbCopy(e.currentTarget));
   document.getElementById('rc-zb-pause').addEventListener('click',rcZbPause);
   document.getElementById('rc-zb-clear').addEventListener('click',rcZbClear);
   document.getElementById('rc-zb-cap').addEventListener('change',e=>{
@@ -4696,6 +4709,7 @@ function rcZbUpdateBadge(){
   document.getElementById('rc-zb-pause').disabled=idle;
   document.getElementById('rc-zb-clear').disabled=idle&&!z.buf;
   document.getElementById('rc-zb-dl').disabled=!hasFrames;
+  document.getElementById('rc-zb-copy').disabled=!hasFrames;
 }
 
 function rcZbStart(){
@@ -4740,6 +4754,8 @@ function rcZbCaptureMeta(){
     captureDurationS:z.buf&&z.buf.startedAt?Math.round((Date.now()-z.buf.startedAt)/1000):null
   };
 }
+
+function rcZbCopy(btn){copyRecording(btn,RC.zigbee.buf,rcZbCaptureMeta);}
 
 function rcZbDownload(){
   const z=RC.zigbee;if(!z.buf||z.buf.count()===0)return;
@@ -4790,6 +4806,7 @@ function rcZbUpdateMetrics(){
   const hasFrames=!!z.buf&&z.buf.count()>0;
   document.getElementById('rc-zb-clear').disabled=!z.buf||z.buf.count()===0;
   const dl=document.getElementById('rc-zb-dl');if(dl)dl.disabled=!hasFrames;
+  const cp=document.getElementById('rc-zb-copy');if(cp)cp.disabled=!hasFrames;
 }
 
 // DNI on zigbeeLogsocket is a 16-bit integer; render as 0xHHHH (4-digit zero-padded uppercase hex).
@@ -5187,6 +5204,7 @@ function renderZwaveSubTab(){
         <button id="rc-zw-pause" disabled>Pause capture</button>
         <button id="rc-zw-stop" disabled>Stop capture</button>
         <button id="rc-zw-dl" disabled title="Download the current buffer">Download</button>
+        <button id="rc-zw-copy" disabled title="Copy the current buffer to the clipboard, in the same format as Download">Copy to Clipboard</button>
         <button id="rc-zw-clear" disabled>Clear buffer</button>
         <span style="margin-left:auto">Recording cap:
           <select id="rc-zw-cap">
@@ -5212,6 +5230,7 @@ function renderZwaveSubTab(){
   document.getElementById('rc-zw-start').addEventListener('click',rcZwStart);
   document.getElementById('rc-zw-stop').addEventListener('click',rcZwStop);
   document.getElementById('rc-zw-dl').addEventListener('click',rcZwDownload);
+  document.getElementById('rc-zw-copy').addEventListener('click',e=>rcZwCopy(e.currentTarget));
   document.getElementById('rc-zw-pause').addEventListener('click',rcZwPause);
   document.getElementById('rc-zw-clear').addEventListener('click',rcZwClear);
   document.getElementById('rc-zw-cap').addEventListener('change',e=>{
@@ -5265,6 +5284,7 @@ function rcZwUpdateBadge(){
   document.getElementById('rc-zw-pause').disabled=idle;
   document.getElementById('rc-zw-clear').disabled=idle&&!z.buf;
   document.getElementById('rc-zw-dl').disabled=!hasFrames;
+  document.getElementById('rc-zw-copy').disabled=!hasFrames;
 }
 
 function rcZwStart(){
@@ -5310,6 +5330,8 @@ function rcZwCaptureMeta(){
     captureDurationS:z.buf&&z.buf.startedAt?Math.round((Date.now()-z.buf.startedAt)/1000):null
   };
 }
+
+function rcZwCopy(btn){copyRecording(btn,RC.zwave.buf,rcZwCaptureMeta);}
 
 function rcZwDownload(){
   const z=RC.zwave;if(!z.buf||z.buf.count()===0)return;
@@ -5359,6 +5381,7 @@ function rcZwUpdateMetrics(){
   const hasFrames=!!z.buf&&z.buf.count()>0;
   const cl=document.getElementById('rc-zw-clear');if(cl)cl.disabled=!z.buf||z.buf.count()===0;
   const dl=document.getElementById('rc-zw-dl');if(dl)dl.disabled=!hasFrames;
+  const cp=document.getElementById('rc-zw-copy');if(cp)cp.disabled=!hasFrames;
 }
 
 // Per-stack frame→row dispatch. The connect URL is identical for both stacks; only the row mapper differs.
@@ -6272,6 +6295,7 @@ function renderMatterSubTab(){
         <button id="rc-m-pause" disabled>Pause capture</button>
         <button id="rc-m-stop" disabled>Stop capture</button>
         <button id="rc-m-dl" disabled title="Download the current buffer">Download</button>
+        <button id="rc-m-copy" disabled title="Copy the current buffer to the clipboard, in the same format as Download">Copy to Clipboard</button>
         <button id="rc-m-clear" disabled>Clear buffer</button>
         <span style="margin-left:auto">Recording cap:
           <select id="rc-m-cap">
@@ -6323,6 +6347,7 @@ function renderMatterSubTab(){
   document.getElementById('rc-m-health-btn').addEventListener('click',rcMatterRenderHealth);
   document.getElementById('rc-m-stop').addEventListener('click',rcMatterStop);
   document.getElementById('rc-m-dl').addEventListener('click',rcMatterDownload);
+  document.getElementById('rc-m-copy').addEventListener('click',e=>rcMatterCopy(e.currentTarget));
   document.getElementById('rc-m-pause').addEventListener('click',rcMatterPause);
   document.getElementById('rc-m-clear').addEventListener('click',rcMatterClear);
   document.getElementById('rc-m-cap').addEventListener('change',e=>{
@@ -6417,6 +6442,7 @@ function rcMatterUpdateBadge(){
   document.getElementById('rc-m-pause').disabled=idle;
   document.getElementById('rc-m-clear').disabled=idle&&!m.buf;
   document.getElementById('rc-m-dl').disabled=!hasFrames;
+  document.getElementById('rc-m-copy').disabled=!hasFrames;
 }
 
 function rcMatterStart(){
@@ -6468,6 +6494,8 @@ function rcMatterCaptureMeta(){
   };
 }
 
+function rcMatterCopy(btn){copyRecording(btn,RC.matter.buf,rcMatterCaptureMeta);}
+
 function rcMatterDownload(){
   const m=RC.matter;if(!m.buf||m.buf.count()===0)return;
   const fn=downloadRecording(m.buf,rcMatterCaptureMeta(),'matter');
@@ -6486,6 +6514,7 @@ function rcMatterUpdateMetrics(){
   const hasFrames=!!m.buf&&m.buf.count()>0;
   const cl=document.getElementById('rc-m-clear');if(cl)cl.disabled=!m.buf||m.buf.count()===0;
   const dl=document.getElementById('rc-m-dl');if(dl)dl.disabled=!hasFrames;
+  const cp=document.getElementById('rc-m-copy');if(cp)cp.disabled=!hasFrames;
 }
 
 function rcMatterConnect(){
@@ -7399,13 +7428,32 @@ function _csvDownload(text, stem) {
   document.body.appendChild(a); a.click();
   setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 1000);
 }
-function _csvCopy(btn, text) {
-  const orig = btn ? btn.textContent : null;
-  const flash = msg => { if (btn) { btn.textContent = msg; setTimeout(() => { btn.textContent = orig; }, 1500); } };
+function flashButton(btn, msg) {
+  if (!btn) return;
+  const orig = btn.dataset.label || btn.textContent;
+  btn.dataset.label = orig;
+  btn.textContent = msg;
+  clearTimeout(btn._flashT);
+  btn._flashT = setTimeout(() => { btn.textContent = orig; delete btn.dataset.label; }, 1500);
+}
+function copyText(btn, text) {
+  const flash = msg => flashButton(btn, msg);
+  // navigator.clipboard is undefined on plain-HTTP pages (the LAN dashboard), so fall back to
+  // a hidden textarea + execCommand('copy'), which still works under the click's user activation.
+  const legacy = () => {
+    const t = document.createElement('textarea');
+    t.value = text; t.setAttribute('readonly', '');
+    t.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+    document.body.appendChild(t); t.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    t.remove();
+    flash(ok ? '✓ Copied' : '✗ Copy failed');
+  };
   if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(text).then(() => flash('✓ Copied')).catch(() => flash('✗ Copy failed'));
+    navigator.clipboard.writeText(text).then(() => flash('✓ Copied')).catch(legacy);
   } else {
-    flash('✗ Copy unsupported');
+    legacy();
   }
 }
 function buildInventoryCsv() {
@@ -7415,7 +7463,7 @@ function buildInventoryCsv() {
   return lines.join('\r\n');
 }
 function downloadInventoryCsv() { _csvDownload(buildInventoryCsv(), 'device-inventory'); }
-function copyInventoryCsv(btn) { _csvCopy(btn, buildInventoryCsv()); }
+function copyInventoryCsv(btn) { copyText(btn, buildInventoryCsv()); }
 // Per-device detail export. Apps/Dashboards are semicolon-joined app/dashboard IDs (stable join keys).
 function buildDeviceDetailCsv() {
   const rows = window._auditDeviceDetail || [];
@@ -7424,7 +7472,7 @@ function buildDeviceDetailCsv() {
   return lines.join('\r\n');
 }
 function downloadDeviceDetailCsv() { _csvDownload(buildDeviceDetailCsv(), 'device-detail'); }
-function copyDeviceDetailCsv(btn) { _csvCopy(btn, buildDeviceDetailCsv()); }
+function copyDeviceDetailCsv(btn) { copyText(btn, buildDeviceDetailCsv()); }
 
 // ===== STARTUP =====
 const _inAuditMode = new URLSearchParams(window.location.search).has('audit');
