@@ -57,8 +57,10 @@ maker_api:
 
 # AttributeLoggerChild reads the prior CSV before appending. The first
 # event after a fresh install/uninstall will logWarn "Could not read
-# existing data" because the file doesn't exist yet. Whitelist that
-# pattern so the implicit log guard doesn't fail on it.
+# existing data" because the file doesn't exist yet. The rig instance is made
+# on the child type with no parent, so each settings save warns that it could
+# not check the file name against the other loggers. Allow both patterns so the
+# implicit log guard doesn't fail on them.
 cases:
   - name: attribute-event-logged
     setup:
@@ -72,6 +74,7 @@ cases:
       - { pattern: "new data.*open", level: trace }
     allow_log_patterns:
       - "Could not read existing data"
+      - "Could not check the log file name against other loggers"
 
   - name: idempotent-reset
     setup:
@@ -83,5 +86,6 @@ cases:
       - { pattern: "new data.*close", level: trace }
     allow_log_patterns:
       - "Could not read existing data"
+      - "Could not check the log file name against other loggers"
 
 runtime_budget_seconds: 30

@@ -40,7 +40,7 @@ APP_INSTANCE_LABEL    = "test-attrlog-app"
 MAKER_API_LABEL       = "test-attrlog-maker"
 INPUT_DEVICE_LABELS   = ["test-attrlog-1"]
 OUTPUT_DEVICE_LABELS  = []
-CASES                 = [{'name': 'attribute-event-logged', 'setup': [{'settings': {'debugEnable': True, 'traceEnable': True}}, {'device': 'test-attrlog-1', 'command': 'close'}], 'setup_wait_seconds': 2, 'actions': [{'device': 'test-attrlog-1', 'command': 'open'}], 'wait_seconds': 3, 'assert_logs': [{'pattern': 'new data.*open', 'level': 'trace'}], 'allow_log_patterns': ['Could not read existing data']}, {'name': 'idempotent-reset', 'setup': [{'settings': {'debugEnable': True, 'traceEnable': True}}], 'actions': [{'device': 'test-attrlog-1', 'command': 'close'}], 'wait_seconds': 3, 'assert_logs': [{'pattern': 'new data.*close', 'level': 'trace'}], 'allow_log_patterns': ['Could not read existing data']}]
+CASES                 = [{'name': 'attribute-event-logged', 'setup': [{'settings': {'debugEnable': True, 'traceEnable': True}}, {'device': 'test-attrlog-1', 'command': 'close'}], 'setup_wait_seconds': 2, 'actions': [{'device': 'test-attrlog-1', 'command': 'open'}], 'wait_seconds': 3, 'assert_logs': [{'pattern': 'new data.*open', 'level': 'trace'}], 'allow_log_patterns': ['Could not read existing data', 'Could not check the log file name against other loggers']}, {'name': 'idempotent-reset', 'setup': [{'settings': {'debugEnable': True, 'traceEnable': True}}], 'actions': [{'device': 'test-attrlog-1', 'command': 'close'}], 'wait_seconds': 3, 'assert_logs': [{'pattern': 'new data.*close', 'level': 'trace'}], 'allow_log_patterns': ['Could not read existing data', 'Could not check the log file name against other loggers']}]
 RUNTIME_BUDGET_SECONDS = 30
 SLOW                  = False
 

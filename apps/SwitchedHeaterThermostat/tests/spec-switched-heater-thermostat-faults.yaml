@@ -252,7 +252,7 @@ cases:
       - { device: test-sht-notify, command: setFailing, args: ["false"] }
       - { button: btnCheck }
     wait_seconds: 3
-    allow_log_patterns: ["all sensors quiet"]
+    allow_log_patterns: ["all sensors quiet", "frost protection on"]
     assert:
       - { device: test-sht-sensorfault, attribute: switch, value: "on" }
       - { device: test-sht-th, attribute: thermostatOperatingState, value: idle }

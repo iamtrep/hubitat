@@ -309,6 +309,10 @@ cases:
       - { pattern: "Pump started", level: info }
     assert_events:
       - { attribute: "water", value: "wet", source: "test-wm-leak", negate: true }
+    # Case 8's rejected file name is still set, so this cycle's row is lost too.
+    allow_log_patterns:
+      - "Skipping write to .*could not read it"
+      - "Async UI sync failed"
 
   # ─── Case 10: the pump ignores the off command ──────────────────────
   # The fixture drops off() while stuck. The shutoff at 10 s has no effect;

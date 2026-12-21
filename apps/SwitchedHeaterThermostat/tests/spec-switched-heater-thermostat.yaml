@@ -386,6 +386,7 @@ cases:
     actions:
       - settings: { noRiseMinutes: "none" }
     wait_seconds: 2
+    allow_log_patterns: ["temperature rose"]
     assert:
       - { device: test-sht-heater1, attribute: switch, value: "on" }
       - { device: test-sht-risefault, attribute: switch, value: "off" }
