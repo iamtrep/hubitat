@@ -222,6 +222,8 @@ A LAN request to `/apps/api/{id}/…` for a missing app returns HTTP 404 `{"erro
   - It is the only per-node source of radio message counts on JS found so far: one call per node, about 20–28 KB (mostly `values[]`) and 0.5–0.8 s each on a C-7.
   - The admin Z-Wave Details page's "Msgs" column reads `zwaveDetails.nodes[].msgCount` on both stacks, so on JS it shows that count, not radio traffic; its "Refresh Z-Wave statistics" button calls `GET /hub/zwaveNodeDetailGet`, which did not change `msgCount` on JS (2026-10-08) *(source: admin bundles, 2.5.2.134; probed 2.5.2.134, C-7)*.
     - Other read-only endpoints in the 2.5.2.134 admin bundles (`/hub/zwave/getChildAndRouteInfoJson`: nodes + route connectors; `/hub/zwave2/nodeDetails?node=`: command-class catalog) carry no counts, and `/logs/json` `deviceStats` counts driver executions, which stay 0 for system-driver locks on JS.
+- **`GET /hub/zwave2/ccdebug/true` turns on extra command-class debug logging on the JS stack; `/hub/zwave2/ccdebug/false` turns it off.** Staff ask for it, plus the hub id and a description of the actions that miss reports, when chasing missed Z-Wave JS reports *(staff: [bcopeland](https://community.hubitat.com/t/165650/9))*.
+  - Not yet tried here: what it adds to the logs, whether it survives a reboot, and whether it answers on Z/IP.
 
 ## Troubleshooting Center (2.5.3)
 
