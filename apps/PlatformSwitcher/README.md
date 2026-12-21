@@ -22,6 +22,7 @@ It does not update other hubs, schedule anything, or delete stored builds (the C
 
 ## Requirements
 
+- Platform 2.5.3.130 or later: the list of stored builds comes from a request older builds do not have.
 - If Settings, Network limits hub access to listed addresses, the list must include the hub's own address. The Diagnostic Tool applies the list to requests from the hub itself after a restart, and the app reaches it at the hub's own address. The app says so when the tool refuses it.
 - A download needs disk space; while the hub reports low space, the app offers none.
 
@@ -32,8 +33,5 @@ It does not update other hubs, schedule anything, or delete stored builds (the C
 
 ## Install
 
-Apps Code, New App, Import: `https://raw.githubusercontent.com/iamtrep/hubitat/refs/heads/main/apps/PlatformSwitcher/PlatformSwitcher.groovy`. Then Apps, Add User App, Platform Switcher. One instance per hub.
-
-## Tests
-
-`groovy apps/PlatformSwitcher/tests/test-switcher-core.groovy` checks the version order, the version lines and the back catalogue offered for download, off the hub.
+1. Add `PlatformSwitcher.groovy` in **Apps Code**.
+2. In **Apps**, choose **Add user app** and pick **Platform Switcher**. One instance per hub.

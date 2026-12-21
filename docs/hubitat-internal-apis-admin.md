@@ -244,6 +244,7 @@ The tool's page (`/js/vue-updateTool.min.js`) makes these calls for its buttons 
 The main platform lists the same stored builds:
 
 - **`GET /hub/cloud/firmwareStorage`** answers `{busy, lowSpace, canUpdate, versions: [{version, valid, deletable, protectionReason}]}`. `versions` holds the builds `/api/versions` lists, plus the running one. `protectionReason` is `Currently running firmware`, `Retained rollback firmware` or null, and protected builds have `deletable: false` *(probed 2.5.3.155, C-7: the same four stored builds as `/api/versions` on the same hub)*.
+  - The hub's endpoint list lacks it on 2.5.2.139 and 2.5.3.124 and has it from 2.5.3.130 on; no build between those two was checked *(probed 2.5.2.139 to 2.5.3.158, endpoint lists)*.
   - The Settings update page reads it, disables its Update button unless `canUpdate` is true, and says "Disk space is low. Remove old firmware before updating." when `lowSpace` is true. It deletes builds with `POST /hub/cloud/deleteFirmwareVersions?confirmed=true` and a JSON array of versions as the body, and the answer has the same shape *(source: vue-hub2-software-update.min.js, 2.5.3.158)*.
 
 Downloading a release so it becomes restorable is a main-platform endpoint:
