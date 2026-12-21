@@ -18,7 +18,7 @@
 
 import groovy.transform.Field
 
-@Field static final String CODE_VERSION = "0.1.0"
+@Field static final String CODE_VERSION = "0.1.1"
 
 @Field static final String HUB_BASE = "http://127.0.0.1:8080"
 
@@ -35,6 +35,10 @@ import groovy.transform.Field
 @Field static final long UPDATE_LIMIT_MS = 30 * 60 * 1000L
 @Field static final long SWITCH_RESULT_LIMIT_MS = 30 * 60 * 1000L
 @Field static final int SWITCH_DELAY_S = 5
+@Field static final long CONFIRM_LIMIT_MS = 10 * 60 * 1000L
+@Field static final int SWITCH_WATCHDOG_S = 600
+// The first build whose platform answers /hub/cloud/firmwareStorage, which lists the stored builds.
+@Field static final String STORAGE_LIST_SINCE = "2.5.3.130"
 @Field static final String ROLLBACK_REASON = "Retained rollback firmware"
 
 definition(
@@ -86,7 +90,6 @@ private void resumeOp() {
         case "pollUpdate": runIn(5, "pollUpdate"); break
         case "switchQueued":
         case "updateQueued":
-            state.remove("pendingSwitch")
             finishOp(false, "Cancelled: the app settings were saved before the request went out.")
             break
         default: break
@@ -100,15 +103,23 @@ Map mainPage(Map params = null) {
     String running = location.hub.firmwareVersionString
     Map setup = hubGetJson(diagBase(), "/setupStatus", 5)
     Map op = state.op
-    Map storage = readStorage(op != null || setup?.inProgress == true)
-    Map offer = hubGetJson(HUB_BASE, "/hub/cloud/checkForUpdate", 30)
-    Map confirm = state.confirm
+    // No setupStatus answer: a Diagnostic Tool download may be running, so use the saved list.
+    boolean downloadMayRun = op != null || setup == null || setup.inProgress == true
+    Map storage = readStorage(downloadMayRun)
+    // No cloud check while an action runs: the page refreshes every 3 s then.
+    Map offer = op ? null : hubGetJson(HUB_BASE, "/hub/cloud/checkForUpdate", 10)
+    Map confirm = expireConfirm()
     boolean hubBusy = (storage?.busy == true) || (setup?.inProgress == true)
     boolean busy = op != null || hubBusy
     boolean lowSpace = storage?.lowSpace == true
     String latestPublic = state.latestPublic?.version
     List<Map> stored = ((storage?.versions ?: []) as List<Map>).findAll { it.valid != false }
     boolean betaOffered = offer?.status == "UPDATE_AVAILABLE" && offer?.beta == true
+    // A result about a stored build goes once the build is gone (deleted on Check for Updates, say).
+    String resultBuild = state.lastResult?.build as String
+    if (resultBuild && !downloadMayRun && storage != null && !stored.any { it.version == resultBuild }) {
+        state.remove("lastResult")
+    }
 
     dynamicPage(name: "mainPage", install: true, uninstall: true, refreshInterval: (op ? 3 : 0)) {
         section(sectionClass: "ps-overview") {
@@ -118,8 +129,13 @@ Map mainPage(Map params = null) {
         }
         if (confirm && !op) {
             section(sectionClass: "app-ui-links ps-confirm") {
-                paragraph rawHtml: true, confirmHtml(confirm, running, offer)
-                input "confirm_${confirm.token}", "button", width: 4,
+                paragraph rawHtml: true, confirmHtml(confirm, running)
+                boolean needsAck = confirm.kind == "switch" && isLineDowngrade(running, confirm.target as String)
+                if (needsAck) {
+                    input "ackLineChange", "bool", submitOnChange: true, defaultValue: false,
+                        title: "<span class='hub-text-warning font-semibold'>I have a backup and accept leaving the ${esc(lineOf(running))} line for ${esc(lineOf(confirm.target as String))}</span>"
+                }
+                input "confirm_${confirm.token}", "button", width: 4, disabled: needsAck && settings.ackLineChange != true,
                     title: "<i class='fa-regular fa-power-off mr-2' aria-hidden='true'></i>${confirm.kind == 'beta' ? 'Update' : 'Switch'} and restart",
                     inputClass: "app-ui-button app-ui-button-danger"
                 input "cancelConfirm", "button", width: 4,
@@ -135,7 +151,7 @@ Map mainPage(Map params = null) {
                 title: "<i class='fa-regular fa-cloud-arrow-down mr-2' aria-hidden='true'></i>Install latest public release",
                 inputClass: "app-ui-button app-ui-button-primary"
             input "checkPublic", "button", width: 4, disabled: busy || lowSpace,
-                title: "<i class='fa-regular fa-rotate-right mr-2' aria-hidden='true'></i>${latestPublic ? 'Check again' : 'Find latest public release'}",
+                title: "<i class='fa-regular fa-download mr-2' aria-hidden='true'></i>Download without switching",
                 inputClass: "app-ui-button app-ui-button-secondary"
         }
 
@@ -164,11 +180,11 @@ Map mainPage(Map params = null) {
             }
         }
 
-        List<String> lines = knownLines(HISTORY_LINES, ([running, latestPublic] + stored.collect { it.version as String }).findAll { it })
-        String currentLine = [lineOf(running), lineOf(latestPublic)].findAll { it }.max { a, b -> cmpVersion(a, b) }
-        List<String> back = backCatalogue(lines, currentLine)
+        String stableVersion = readStableVersion(downloadMayRun)
+        List<String> lines = knownLines(HISTORY_LINES, ([running, latestPublic, stableVersion] + stored.collect { it.version as String }).findAll { it })
+        List<String> back = backCatalogue(lines, lineOf(stableVersion))
         section(title: "<b>Older version lines</b>", sectionClass: "app-ui-links ps-back") {
-            paragraph rawHtml: true, backHtml(currentLine, lines)
+            paragraph rawHtml: true, backHtml(stableVersion)
             if (back) {
                 input "backLine", "enum", title: "Version line", options: back, width: 4, submitOnChange: false
                 input "downloadLine", "button", width: 4, disabled: busy || lowSpace,
@@ -197,6 +213,7 @@ void appButtonHandler(String btn) {
     logTrace "button ${btn}"
     if (btn == "cancelConfirm") {
         state.remove("confirm")
+        app.updateSetting("ackLineChange", [value: "false", type: "bool"])
         return
     }
     if (btn.startsWith("confirm_")) {
@@ -214,16 +231,17 @@ void appButtonHandler(String btn) {
     } else if (btn == "installPublic") {
         startPublicDownload(true)
     } else if (btn == "installBeta") {
-        Map offer = hubGetJson(HUB_BASE, "/hub/cloud/checkForUpdate", 30)
+        Map offer = hubGetJson(HUB_BASE, "/hub/cloud/checkForUpdate", 10)
         if (offer?.status == "UPDATE_AVAILABLE" && offer?.beta == true && offer.version) {
-            askConfirm("beta", offer.version as String)
+            askConfirm("beta", offer.version as String, "Install beta ${offer.version}")
         } else {
             setResult(false, "The hub no longer offers a beta update.")
         }
     } else if (btn == "downloadLine") {
         startLineDownload(settings.backLine as String)
     } else if (btn.startsWith("sw_")) {
-        askConfirm("switch", btn.substring(3).replace('_', '.'))
+        String v = btn.substring(3).replace('_', '.')
+        askConfirm("switch", v, "Switch to ${v}")
     }
 }
 
@@ -232,23 +250,39 @@ private String busyReason() {
     if (state.op) return "Another action is still running."
     // setupStatus first: reading firmwareStorage during a Diagnostic Tool download makes it fail.
     Map setup = hubGetJson(diagBase(), "/setupStatus", 5)
-    if (setup?.inProgress == true) return "The Diagnostic Tool is already downloading a build."
+    // No answer: a download may be running, and reading firmwareStorage now would end it.
+    if (setup == null) return diagFailure("did not answer", "connect timed out")
+    if (setup.inProgress == true) return "The Diagnostic Tool is already downloading a build."
     Map storage = readStorage(false)
     if (storage?.busy == true) return "The hub is busy with a platform update."
     return null
 }
 
-private void askConfirm(String kind, String target) {
+/** button: the label of the button that asked, so an expired question can name it. */
+private void askConfirm(String kind, String target, String button) {
     if (!target) return
-    state.confirm = [token: UUID.randomUUID().toString().take(8), kind: kind, target: target]
+    state.confirm = [token: UUID.randomUUID().toString().take(8), kind: kind, target: target, at: now(), button: button]
+    app.updateSetting("ackLineChange", [value: "false", type: "bool"])
+}
+
+/** The pending confirmation, or null once it is older than CONFIRM_LIMIT_MS (the builds may have moved on). */
+private Map expireConfirm() {
+    Map c = state.confirm
+    if (c && now() - ((c.at ?: 0L) as long) > CONFIRM_LIMIT_MS) {
+        state.remove("confirm")
+        setResult(false, "The question about ${c.target} was left open for more than ${(int) (CONFIRM_LIMIT_MS / 60000)} minutes and closed. " +
+            "Nothing changed; press \"${c.button ?: 'the button'}\" again if you still want it.")
+        return null
+    }
+    return c
 }
 
 /** The confirm click: record the pending switch, then send the request from a later execution. */
 private void confirmed(String token) {
-    Map c = state.confirm
+    Map c = expireConfirm()
     state.remove("confirm")
     if (!c || c.token != token) {
-        logWarn "stale confirm ignored"
+        if (c || !state.lastResult) setResult(false, "That confirmation is no longer valid; start again.")
         return
     }
     String refusal = busyReason()
@@ -257,6 +291,18 @@ private void confirmed(String token) {
         return
     }
     String running = location.hub.firmwareVersionString
+    if (c.kind == "switch") {
+        if (isLineDowngrade(running, c.target as String) && settings.ackLineChange != true) {
+            setResult(false, "Tick the backup box before switching to another version line.")
+            return
+        }
+        List<String> present = storedVersions()
+        if (!present.contains(c.target as String)) {
+            setResult(false, present ? "${c.target} is no longer stored on this hub." : diagFailure("did not list the stored builds", "connect timed out"))
+            return
+        }
+    }
+    app.updateSetting("ackLineChange", [value: "false", type: "bool"])
     String nonce = startOp(c.kind == "beta" ? "beta" : "switch", c.kind == "beta" ? "updateQueued" : "switchQueued",
         c.target as String, c.kind == "beta" ? "Starting the update to ${c.target}…" : "Switching to ${c.target}: the hub is restarting…")
     state.pendingSwitch = [from: running, to: c.target, kind: c.kind, at: now(), nonce: nonce]
@@ -341,12 +387,13 @@ private void publicFound(String version) {
     boolean install = state.op?.kind == "public"
     logInfo "latest public release: ${version}"
     if (!install) {
-        finishOp(true, "The latest public release is ${version}; it is stored on this hub.")
+        state.remove("op")
+        setResult(true, "The latest public release is ${version}; it is stored on this hub.", version)
     } else if (version == running) {
         finishOp(true, "This hub already runs the latest public release, ${version}.")
     } else {
         finishOp(true, null)
-        askConfirm("switch", version)
+        askConfirm("switch", version, "Install latest public release")
     }
 }
 
@@ -401,7 +448,8 @@ void pollStorage() {
 
 private void lineStored(Map op) {
     String found = storedVersions().findAll { lineOf(it) == op.target }.max { a, b -> cmpVersion(a, b) }
-    finishOp(true, found ? "${found} is stored; it is in the list below." : "The download finished.")
+    state.remove("op")
+    setResult(true, found ? "${found} is stored; it is in the list below." : "The download finished.", found)
 }
 
 // ── Switch and beta update: the requests that restart the hub ─────────────────────────────
@@ -411,6 +459,7 @@ void sendSwitch(Map data) {
     if (!opMatches(data?.nonce)) return
     Map op = state.op
     op.step = "switchSent"
+    runIn(SWITCH_WATCHDOG_S, "switchWatchdog", [data: [nonce: op.nonce]])
     asynchttpGet("switchCallback", [uri: diagBase(), path: "/api/switchVersion/hub-${op.target}",
                                     contentType: "application/json", timeout: 60], [nonce: op.nonce])
 }
@@ -421,16 +470,21 @@ void switchCallback(resp, Map data) {
         String err = resp.getErrorMessage() ?: ""
         // A refused connection never reached the tool; anything else is the hub going down mid-reply.
         if (err.contains("connect timed out") || err.contains("Connection refused")) {
-            state.remove("pendingSwitch")
             finishOp(false, diagFailure("refused the switch", err))
         }
         return
     }
     Map d = parseJsonSafe(resp.data as String)
     if (d?.success == false || d?.success == "false") {
-        state.remove("pendingSwitch")
         finishOp(false, "The Diagnostic Tool refused the switch: ${d?.message ?: d}")
     }
+}
+
+/** The switch went out but the hub never restarted; systemStart would have cleared the operation. */
+void switchWatchdog(Map data) {
+    if (!opMatches(data?.nonce) || state.op.step != "switchSent") return
+    finishOp(false, "The hub did not restart within ${(int) (SWITCH_WATCHDOG_S / 60)} minutes and still runs " +
+        "${location.hub.firmwareVersionString}. Check the Diagnostic Tool at http://${location.hub.localIP}:8081.")
 }
 
 void sendUpdate(Map data) {
@@ -439,7 +493,6 @@ void sendUpdate(Map data) {
     String q = "allHubs=false&purgeLogs=false&version=${URLEncoder.encode(op.target as String, 'UTF-8')}"
     Map d = hubGetJson(HUB_BASE, "/hub/cloud/updatePlatform?${q}", 30)
     if (!(d?.success == true || d?.success == "true")) {
-        state.remove("pendingSwitch")
         finishOp(false, "The hub did not accept the update: ${d?.message ?: 'no answer'}")
         return
     }
@@ -467,11 +520,9 @@ void pollUpdate() {
         op.started = true
         op.message = "Installing ${op.target}: the hub is restarting…"
     } else if (!op.started && now() - (op.sentAt as long) > UPDATE_START_LIMIT_MS) {
-        state.remove("pendingSwitch")
         finishOp(false, "The hub did not start the update (status ${status ?: 'unknown'}).")
         return
     } else if (status && status.contains("FAIL")) {
-        state.remove("pendingSwitch")
         finishOp(false, "The update failed (status ${status}).")
         return
     }
@@ -482,7 +533,10 @@ void pollUpdate() {
 void systemStartHandler(evt) {
     checkVersion()
     Map p = state.pendingSwitch
-    if (!p) return
+    if (!p) {
+        if (state.op) finishOp(false, "The hub restarted during the action; start it again.")
+        return
+    }
     String build = (evt.value ?: location.hub.firmwareVersionString) as String
     state.remove("pendingSwitch")
     state.remove("op")
@@ -510,11 +564,14 @@ private boolean opMatches(Object nonce) {
 
 private void finishOp(boolean ok, String message) {
     state.remove("op")
+    // Only a switch or an update sets it, and their success is reported from systemStart.
+    state.remove("pendingSwitch")
     if (message) setResult(ok, message)
 }
 
-private void setResult(boolean ok, String message) {
-    state.lastResult = [ok: ok, text: message, at: now()]
+/** build: the stored build the result is about, so the page drops it once that build is gone. */
+private void setResult(boolean ok, String message, String build = null) {
+    state.lastResult = [ok: ok, text: message, at: now(), build: build]
     if (ok) logInfo message else logWarn message
 }
 
@@ -533,7 +590,6 @@ private void expireOp() {
     long age = now() - (op.startedAt as long)
     long limit = op.kind in ["switch", "beta"] ? SWITCH_RESULT_LIMIT_MS : PUBLIC_DOWNLOAD_LIMIT_MS + 60000L
     if (age > limit) {
-        state.remove("pendingSwitch")
         finishOp(false, "The last action stopped reporting and was cleared.")
     }
 }
@@ -550,7 +606,7 @@ private String diagBase() {
 private String diagFailure(String what, String error) {
     String ip = location.hub.localIP
     if (error && (error.contains("connect timed out") || error.contains("Connection refused"))) {
-        return "The Diagnostic Tool (port 8081) refused a connection from this hub's own address, ${ip}. " +
+        return "The Diagnostic Tool (port 8081) did not answer at this hub's own address, ${ip}. " +
             "If Settings, Network limits hub access to listed addresses, add ${ip} to the list and restart the hub."
     }
     return "The Diagnostic Tool ${what}: ${error}"
@@ -585,6 +641,25 @@ private Map readStorage(boolean downloadMayRun) {
     Map storage = hubGetJson(HUB_BASE, "/hub/cloud/firmwareStorage")
     if (storage != null) state.storageCache = storage
     return storage
+}
+
+/**
+ * The Diagnostic Tool's latest stable release (stableVersion in /api/hubInfo), which sets the back catalogue.
+ * Read only when no download may run, since a hubInfo read during one is untested; otherwise the saved copy.
+ */
+private String readStableVersion(boolean downloadMayRun) {
+    if (!downloadMayRun) {
+        try {
+            httpPost([uri: diagBase(), path: "/api/hubInfo", contentType: "application/json", timeout: 5]) { resp ->
+                if (resp.data instanceof Map && resp.data.stableVersion) {
+                    state.stableVersion = [version: (resp.data.stableVersion as String).trim(), at: now()]
+                }
+            }
+        } catch (Exception e) {
+            logNet "hubInfo: ${e.message}"
+        }
+    }
+    return state.stableVersion?.version as String
 }
 
 /** Stored builds from the Diagnostic Tool, safe to poll while a build downloads. Includes the running build. */
@@ -633,6 +708,12 @@ static String lineOf(String build) {
     return p.size() >= 3 ? p[0..2].join(".") : null
 }
 
+/** A switch to an older version line, as opposed to an older build of the same line. */
+static boolean isLineDowngrade(String from, String to) {
+    String a = lineOf(from), b = lineOf(to)
+    return a != null && b != null && cmpVersion(b, a) < 0
+}
+
 static String lineDigits(String line) {
     return (line ?: "").replace(".", "")
 }
@@ -653,12 +734,10 @@ static List<String> knownLines(List<String> history, List<String> builds) {
         .sort { String a, String b -> cmpVersion(a, b) }
 }
 
-/** The back catalogue, newest first: lines older than the stable line, the one before the line still receiving releases. */
-static List<String> backCatalogue(List<String> lines, String currentLine) {
-    int i = lines.indexOf(currentLine)
-    if (i < 1) return []
-    String stable = lines[i - 1]
-    return lines.findAll { cmpVersion(it, stable) < 0 }.reverse()
+/** The back catalogue, newest first: the lines older than the stable line, the line of the Diagnostic Tool's latest stable release. */
+static List<String> backCatalogue(List<String> lines, String stableLine) {
+    if (!stableLine) return []
+    return lines.findAll { cmpVersion(it, stableLine) < 0 }.reverse()
 }
 
 static String parseAlreadyInstalled(String message) {
@@ -715,11 +794,13 @@ private String bannerHtml(String running, String latestPublic, Map op, boolean s
 private String resultHtml(Map r) {
     String cls = r.ok ? "hub-text-success" : "hub-text-danger"
     String icon = r.ok ? "pi pi-check" : "pi pi-exclamation-circle"
-    return "<div class='${cls} mt-3'><i class='${icon} mr-2' aria-hidden='true'></i>${esc(r.text as String)}</div>"
+    String when = r.at ? new Date(r.at as long).format("HH:mm", location.timeZone) : ""
+    return "<div class='${cls} mt-3'><i class='${icon} mr-2' aria-hidden='true'></i>${esc(r.text as String)}" +
+        (when ? " <span class='text-color-secondary'>(${when})</span>" : "") + "</div>"
 }
 
 private String publicHtml(String running, String latestPublic, boolean lowSpace) {
-    String s = "<div class='text-color-secondary'>Downloads the latest public release through the hub's Diagnostic Tool if it is not stored yet, then asks before switching to it. The switch can go to an older or a newer build than the running one.</div>"
+    String s = "<div class='text-color-secondary'>Install downloads the latest public release through the hub's Diagnostic Tool if it is not stored yet, then asks before switching to it; the switch can go to an older or a newer build than the running one. Download without switching only stores it and shows which build it is. Either way the hub stays in the beta program.</div>"
     if (latestPublic) {
         String when = state.latestPublic?.at ? new Date(state.latestPublic.at as long).format("yyyy-MM-dd HH:mm", location.timeZone) : ""
         s += "<div class='mt-2'>Latest public release: <b>${esc(latestPublic)}</b>${latestPublic == running ? ' (running)' : ''} <span class='text-color-secondary'>checked ${esc(when)}</span></div>"
@@ -730,7 +811,7 @@ private String publicHtml(String running, String latestPublic, boolean lowSpace)
 
 private String betaHtml(Map offer) {
     String notes = offer.releaseNotesUrl ? " <a href='${esc(offer.releaseNotesUrl as String)}' target='_blank' class='hub-text-link'>Release notes <i class='fa-regular fa-arrow-up-right-from-square'></i></a>" : ""
-    return "<div class='text-color-secondary'>The hub offers beta ${esc(offer.version as String)}. The update installs on this hub only.${notes}</div>"
+    return "<div class='text-color-secondary'>The hub offers beta ${esc(offer.version as String)}. The update installs on this hub only, and may remove an older stored build that is not protected.${notes}</div>"
 }
 
 private String storedRowHtml(Map v, String running, String latestPublic) {
@@ -739,29 +820,59 @@ private String storedRowHtml(Map v, String running, String latestPublic) {
     if (ver == running) tags << "<span class='hub-text-success font-semibold'>Running</span>"
     else tags << "<span class='text-color-secondary'>${cmpVersion(ver, running) < 0 ? 'Older' : 'Newer'}</span>"
     if (ver == latestPublic) tags << "<span class='hub-text-link font-semibold'>Latest public</span>"
-    if (v.protectionReason == ROLLBACK_REASON) tags << "<span class='hub-text-warning'>Rollback</span>"
+    if (v.protectionReason == ROLLBACK_REASON) tags << "<span class='hub-text-warning'>Protected (rollback)</span>"
     return "<div class='ps-row flex align-items-center gap-3 border-1 surface-border border-round px-3 py-2'>" +
         "<span class='font-semibold text-color'>${esc(ver)}</span>${tags.join(' &middot; ')}</div>"
 }
 
-private String backHtml(String currentLine, List<String> lines) {
-    int i = lines.indexOf(currentLine)
-    String stable = i > 0 ? lines[i - 1] : null
+private String backHtml(String stableVersion) {
     String s = "<div class='text-color-secondary'>Stores the latest build of an older line so you can switch to it above."
-    if (currentLine && stable) s += " ${esc(currentLine)} still receives releases and ${esc(stable)} is the stable line: use the latest public release for those."
-    return s + " A download takes 1 to 2 minutes.</div>"
+    if (stableVersion) {
+        s += " The Diagnostic Tool lists ${esc(stableVersion)} as the latest stable release, so ${esc(lineOf(stableVersion))} and newer lines are not served here."
+        return s + " A download takes 1 to 2 minutes.</div>"
+    }
+    return s + "</div><div class='hub-text-warning mt-2'>The Diagnostic Tool did not report its latest stable release, so no older line is offered. Reload the page to try again.</div>"
 }
 
-private String confirmHtml(Map c, String running, Map offer) {
+private String confirmHtml(Map c, String running) {
     String target = c.target as String
-    String dir = cmpVersion(target, running) < 0 ? "an older build" : "a newer build"
-    String what = c.kind == "beta" ? "Update this hub to beta <b>${esc(target)}</b>?" : "Switch this hub from <b>${esc(running)}</b> to <b>${esc(target)}</b>, ${dir}?"
     String ip = location.hub.localIP
+    String diag = "<a class='hub-text-link' href='http://${esc(ip)}:8081' target='_blank'>http://${esc(ip)}:8081</a>"
+    String backup = "<a class='hub-text-link' href='/hub/backup' target='_blank'>Backup and Restore <i class='fa-regular fa-arrow-up-right-from-square'></i></a>"
+    String what
+    List<String> warnings = []
+    boolean lineChange = false
+    if (c.kind == "beta") {
+        what = "Update this hub to beta <b>${esc(target)}</b>?"
+        warnings << "The update may remove an older stored build that is not protected."
+    } else {
+        boolean older = cmpVersion(target, running) < 0
+        what = "Switch this hub from <b>${esc(running)}</b> to <b>${esc(target)}</b>, ${older ? 'a downgrade' : 'an upgrade'}?"
+        lineChange = isLineDowngrade(running, target)
+        if (lineChange) {
+            warnings << "This leaves the ${esc(lineOf(running))} line for the older ${esc(lineOf(target))} line. " +
+                "Apps and drivers that need a newer platform may stop working."
+        }
+        if (cmpVersion(target, STORAGE_LIST_SINCE) < 0) {
+            warnings << "On ${esc(target)} this app cannot list stored builds (it needs ${STORAGE_LIST_SINCE} or later). " +
+                "To come back, use the Diagnostic Tool at ${diag}."
+        }
+    }
+    List<String> lines = []
+    lines << "<b>Before:</b> take a backup on ${backup}${lineChange ? ', then turn on the switch below' : ''}."
+    lines << "<b>During:</b> the hub restarts and is unreachable for a few minutes. This page shows the result once the hub is back."
+    lines << "<b>If the hub does not come back:</b> open the Diagnostic Tool at ${diag}."
+    if (c.at) {
+        String until = new Date((c.at as long) + CONFIRM_LIMIT_MS).format("HH:mm", location.timeZone)
+        String verb = c.kind == "beta" ? "update" : "switch"
+        lines << "<span class='text-color-secondary'>Answer by ${until}. After that this question closes and nothing changes; " +
+            "to ${verb} later, press <b>${esc((c.button ?: 'the button') as String)}</b> again.</span>"
+    }
     return """
 <div class='p-message p-message-warn border-round p-3'>
   <div class='font-semibold mb-2'>${what}</div>
-  <div class='text-color-secondary'>The hub restarts and is unreachable for a few minutes. This page reports the result once the hub is back.
-  If the hub does not come back, open the Diagnostic Tool at <a class='hub-text-link' href='http://${esc(ip)}:8081' target='_blank'>http://${esc(ip)}:8081</a>.</div>
+  ${warnings.collect { "<div class='hub-text-warning font-semibold mb-2'>${it}</div>" }.join('\n  ')}
+  ${lines.collect { "<div class='mb-1'>${it}</div>" }.join('\n  ')}
 </div>"""
 }
 

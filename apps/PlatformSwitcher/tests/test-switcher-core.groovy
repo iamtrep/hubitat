@@ -16,7 +16,7 @@ String extract(String name) {
     for (; i < src.length(); i++) { char c = src.charAt(i); if (c == '{') depth++; else if (c == '}') { depth--; if (depth == 0) { i++; break } } }
     return src.substring(start, i)
 }
-String code = ['cmpVersion', 'lineOf', 'lineDigits', 'knownLines', 'backCatalogue', 'parseAlreadyInstalled', 'esc'].collect { extract(it) }.join('\n')
+String code = ['cmpVersion', 'lineOf', 'isLineDowngrade', 'lineDigits', 'knownLines', 'backCatalogue', 'parseAlreadyInstalled', 'esc'].collect { extract(it) }.join('\n')
 def H = new GroovyShell().parse("class H {\n${code}\n}\nreturn H").run()
 
 void t(String name, Closure c) { try { c(); pass++; println "  ok   ${name}" } catch (Throwable e) { fail++; println "  FAIL ${name}\n         ${e.message}" } }
@@ -52,22 +52,26 @@ t('a new minor release starts its own lines') {
     assert l.takeRight(5) == ['2.5.0', '2.5.1', '2.5.2', '2.5.3', '2.6.0']
 }
 
-// --- backCatalogue: lines older than the stable line, newest first ---
-List<String> lines253 = H.knownLines(HISTORY, ['2.5.3.158'])
-t('while 2.5.3 receives releases, 2.5.2 is stable and 2.5.1 is the newest offered') {
-    List<String> b = H.backCatalogue(lines253, '2.5.3')
+// --- backCatalogue: lines older than the Diagnostic Tool's stable line, newest first ---
+List<String> lines253 = H.knownLines(HISTORY, ['2.5.3.158', '2.5.2.139'])
+t('with 2.5.2.139 stable, 2.5.1 is the newest offered and 2.3.4 the oldest') {
+    List<String> b = H.backCatalogue(lines253, '2.5.2')
     assert b.first() == '2.5.1' && b.last() == '2.3.4'
     assert !b.contains('2.5.2') && !b.contains('2.5.3')
 }
-t('once 2.6.0 receives releases, 2.5.3 is stable and 2.5.2 is offered') {
-    List<String> b = H.backCatalogue(H.knownLines(HISTORY, ['2.6.0.120']), '2.6.0')
-    assert b.first() == '2.5.2' && !b.contains('2.5.3')
+t('once 2.5.3 is stable, 2.5.2 is offered') {
+    List<String> b = H.backCatalogue(H.knownLines(HISTORY, ['2.6.0.120', '2.5.3.170']), '2.5.3')
+    assert b.first() == '2.5.2' && !b.contains('2.5.3') && !b.contains('2.6.0')
 }
-t('the line before 2.5.0 is 2.4.4') {
-    assert H.backCatalogue(H.knownLines(HISTORY, ['2.5.1.100']), '2.5.1').first() == '2.4.4'
-}
-t('an unknown current line offers nothing') { assert H.backCatalogue(lines253, '9.9.9') == [] }
+t('the line before 2.5.0 is 2.4.4') { assert H.backCatalogue(lines253, '2.5.0').first() == '2.4.4' }
+t('no stable release reported offers nothing') { assert H.backCatalogue(lines253, null) == [] }
 t('the oldest line offers nothing') { assert H.backCatalogue(lines253, '2.3.4') == [] }
+
+// --- isLineDowngrade: the switches that need the backup box ---
+t('an older line is a line downgrade') { assert H.isLineDowngrade('2.5.3.158', '2.4.4.156') }
+t('an older build of the same line is not') { assert !H.isLineDowngrade('2.5.3.158', '2.5.3.152') }
+t('a newer line is not') { assert !H.isLineDowngrade('2.5.2.139', '2.5.3.152') }
+t('an unreadable build is not') { assert !H.isLineDowngrade(null, '2.4.4.156') && !H.isLineDowngrade('2.5.3.158', 'x') }
 
 // --- parseAlreadyInstalled: the only place the Diagnostic Tool names the latest public build ---
 t('the version is read from the message') { assert H.parseAlreadyInstalled('Latest version 2.5.3.152 is already installed') == '2.5.3.152' }
