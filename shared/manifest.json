@@ -1025,6 +1025,37 @@
             ]
         }
     },
+    "apps/PlatformSwitcher/PlatformSwitcher.groovy": {
+        "logging-app": {
+            "version": 1,
+            "items": [
+                "logp",
+                "logEvt",
+                "logCmd",
+                "logCfg",
+                "logNet",
+                "logSched",
+                "logVer",
+                "logWarn",
+                "logError",
+                "logTrace",
+                "logInfo",
+                "logDebug"
+            ]
+        },
+        "logs-off-app": {
+            "version": 1,
+            "items": [
+                "logsOff"
+            ]
+        },
+        "version-check-app": {
+            "version": 2,
+            "items": [
+                "checkVersion"
+            ]
+        }
+    },
     "apps/PowerStateMonitor/PowerStateMonitor.groovy": {
         "logging-app": {
             "version": 1,

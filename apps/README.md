@@ -44,6 +44,7 @@ More on some of these: [Humidity-Based Fan Controller](HumidityFanController.md)
 | [LocationEventMapper/](./LocationEventMapper/) | Holds Location Event Mapper instances, which set virtual contact sensors from location events |
 | [LogMonitor/](./LogMonitor/) | Monitor hub logs with multiple filters and output actions |
 | [MultiHubInventory/](./MultiHubInventory/) | Read-only cross-hub device inventory, aggregated from each hub's Hub Inspector audit API |
+| [PlatformSwitcher/](./PlatformSwitcher/) | Install the latest public release, the latest beta or any stored platform build on this hub |
 | [PowerStateMonitor/](./PowerStateMonitor/) | Publishes a load's operating state, read from its power meter with surges filtered out |
 | [sensors/](./sensors/) |  |
 | [SwitchedHeaterThermostat/](./SwitchedHeaterThermostat/) | Heater switches driven by a Virtual Thermostat and temperature sensors, with alerts |

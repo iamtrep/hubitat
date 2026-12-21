@@ -1,0 +1,80 @@
+// Copyright (c) 2026 PJ
+// SPDX-License-Identifier: MIT
+// Mode 4 extraction test for the pure helpers of PlatformSwitcher.groovy: version order, version
+// lines, the back catalogue offered for download, and the Diagnostic Tool's "already installed" message.
+// Run: groovy apps/PlatformSwitcher/tests/test-switcher-core.groovy      (no hub; ~2 s)
+import groovy.transform.Field
+@Field int pass = 0
+@Field int fail = 0
+@Field String src = new File(new File(getClass().protectionDomain.codeSource.location.path).parentFile, '../PlatformSwitcher.groovy').text
+
+String extract(String name) {
+    java.util.regex.Matcher m = src =~ /(?m)^static\s+[^\n(]*\b${name}\(/
+    assert m.find() : "method not found: ${name}"
+    int start = m.start()
+    int open = src.indexOf('{', start); int depth = 0; int i = open
+    for (; i < src.length(); i++) { char c = src.charAt(i); if (c == '{') depth++; else if (c == '}') { depth--; if (depth == 0) { i++; break } } }
+    return src.substring(start, i)
+}
+String code = ['cmpVersion', 'lineOf', 'lineDigits', 'knownLines', 'backCatalogue', 'parseAlreadyInstalled', 'esc'].collect { extract(it) }.join('\n')
+def H = new GroovyShell().parse("class H {\n${code}\n}\nreturn H").run()
+
+void t(String name, Closure c) { try { c(); pass++; println "  ok   ${name}" } catch (Throwable e) { fail++; println "  FAIL ${name}\n         ${e.message}" } }
+
+List<String> HISTORY = ["2.3.4", "2.3.5", "2.3.6", "2.3.7", "2.3.8", "2.3.9", "2.4.0", "2.4.1", "2.4.2", "2.4.3", "2.4.4", "2.5.0", "2.5.1", "2.5.2", "2.5.3"]
+
+// --- cmpVersion: integer order, not text order ---
+t('2.4.10 is newer than 2.4.9') { assert H.cmpVersion('2.4.10', '2.4.9') > 0 }
+t('a newer build of the same line') { assert H.cmpVersion('2.5.3.158', '2.5.3.152') > 0 }
+t('equal builds') { assert H.cmpVersion('2.5.3.152', '2.5.3.152') == 0 }
+t('a line sorts before its builds') { assert H.cmpVersion('2.5.3', '2.5.3.152') < 0 }
+t('null is oldest') { assert H.cmpVersion(null, '2.3.4') < 0 }
+
+// --- lineOf, lineDigits ---
+t('the line of a build') { assert H.lineOf('2.5.3.158') == '2.5.3' }
+t('no line for a short or missing version') { assert H.lineOf('2.5') == null && H.lineOf(null) == null }
+t('line digits as downloadPlatform takes them') { assert H.lineDigits('2.4.4') == '244' }
+
+// --- knownLines: history plus the lines of known builds, gaps filled within a minor release ---
+t('a beta hub on 2.5.3 knows 2.5.0 to 2.5.3') {
+    List<String> l = H.knownLines(HISTORY, ['2.5.3.158', '2.5.3.152', '2.5.2.139'])
+    assert l.takeRight(4) == ['2.5.0', '2.5.1', '2.5.2', '2.5.3']
+    assert l.first() == '2.3.4' && l.size() == 15
+}
+t('a later 2.5 line comes from a known build') {
+    assert H.knownLines(HISTORY, ['2.5.4.10']).last() == '2.5.4'
+}
+t('a stored build from before the history list is ignored') {
+    assert !H.knownLines(HISTORY, ['2.3.3.140', '2.5.3.152']).contains('2.3.3')
+}
+t('a new minor release starts its own lines') {
+    List<String> l = H.knownLines(HISTORY, ['2.6.0.120'])
+    assert l.takeRight(5) == ['2.5.0', '2.5.1', '2.5.2', '2.5.3', '2.6.0']
+}
+
+// --- backCatalogue: lines older than the stable line, newest first ---
+List<String> lines253 = H.knownLines(HISTORY, ['2.5.3.158'])
+t('while 2.5.3 receives releases, 2.5.2 is stable and 2.5.1 is the newest offered') {
+    List<String> b = H.backCatalogue(lines253, '2.5.3')
+    assert b.first() == '2.5.1' && b.last() == '2.3.4'
+    assert !b.contains('2.5.2') && !b.contains('2.5.3')
+}
+t('once 2.6.0 receives releases, 2.5.3 is stable and 2.5.2 is offered') {
+    List<String> b = H.backCatalogue(H.knownLines(HISTORY, ['2.6.0.120']), '2.6.0')
+    assert b.first() == '2.5.2' && !b.contains('2.5.3')
+}
+t('the line before 2.5.0 is 2.4.4') {
+    assert H.backCatalogue(H.knownLines(HISTORY, ['2.5.1.100']), '2.5.1').first() == '2.4.4'
+}
+t('an unknown current line offers nothing') { assert H.backCatalogue(lines253, '9.9.9') == [] }
+t('the oldest line offers nothing') { assert H.backCatalogue(lines253, '2.3.4') == [] }
+
+// --- parseAlreadyInstalled: the only place the Diagnostic Tool names the latest public build ---
+t('the version is read from the message') { assert H.parseAlreadyInstalled('Latest version 2.5.3.152 is already installed') == '2.5.3.152' }
+t('other messages name nothing') { assert H.parseAlreadyInstalled('Downloading 45%') == null && H.parseAlreadyInstalled(null) == null }
+
+// --- esc ---
+t('HTML is escaped') { assert H.esc("<a href='x'>&") == '&lt;a href=&#39;x&#39;&gt;&amp;' }
+
+println "${pass} passed, ${fail} failed"
+if (fail) System.exit(1)
