@@ -9,12 +9,21 @@ so a fix reaches every test at once.
 
 A case passes only when every step it sent was accepted by the hub: a refused
 command, button, settings save or mode change is a failure, and so is an
-`await` that times out (unless the step says `optional: true`). A capture
-socket that closes before the case ends is a failure too, since assertions
-that expect no line or no event would pass on an empty capture.
+`await` whose hang guard passes (unless the step says `optional: true`). A
+capture socket that closes before the run ends is a failure too, since
+assertions that expect no line or no event would pass on an empty capture.
+
+A case ends on facts. Its positives (a log line, an event, an attribute that
+must change) are awaited; its negatives (`negate: true`, an attribute that
+already held its value) are judged at the case's `until` marker or after its
+declared `timing` window. One log and one event capture stay open for the
+whole run; each case's log guard covers its mark to the next case's mark.
+BEHAVIOR_FORCE=fast (every declared wait 0) and BEHAVIOR_FORCE=late:N (N s
+before each step) show which verdicts depend on time.
 """
 from __future__ import annotations
 
+import datetime
 import html
 import http.cookiejar
 import json
@@ -148,9 +157,37 @@ def missing_frames(entries, frames):
 JOURNAL_TEXT_CAP = 500      # the sim journal cuts longer texts and ends them with "…"
 
 
-class WallClock:
+def parse_force(value):
+    """BEHAVIOR_FORCE: None, ("fast", 0) or ("late", N)."""
+    if not value:
+        return None
+    if value == "fast":
+        return ("fast", 0.0)
+    m = re.fullmatch(r"late:(\d+(?:\.\d+)?)", value)
+    if m:
+        return ("late", float(m.group(1)))
+    die(f"BEHAVIOR_FORCE={value!r}: expected fast or late:N")
+
+
+class _Forced:
+    """The forced timings (BEHAVIOR_FORCE), shared by both clocks:
+    `fast` passes every declared wait and spacing as 0, `late:N` passes N s
+    before each step. A case that ends on facts gives the same verdict in both."""
+
+    force = None
+
+    def declared(self, seconds):
+        """A duration the spec declares: spacing, a setup wait, a window."""
+        self.pass_time(0 if self.force and self.force[0] == "fast" else float(seconds))
+
+    def before_step(self):
+        if self.force and self.force[0] == "late":
+            self.pass_time(self.force[1])
+
+
+class WallClock(_Forced):
     """A real hub: time passes by sleeping, and nothing tells the test when the
-    hub has finished, so every declared wait is slept in full."""
+    hub has finished, so a declared wait is slept in full and an await polls."""
 
     is_sim = False
 
@@ -177,7 +214,7 @@ class WallClock:
         return None
 
 
-class SimClock:
+class SimClock(_Forced):
     """A sim (GET /sim/info answers "sim": true). Nothing is slept:
 
     - settle: GET /sim/idle, which returns once no work is in flight and no job
@@ -266,10 +303,11 @@ class SimClock:
         code, r = self._json("/sim/info")
         return r.get("seq") if code == 200 and r else None
 
-    def journal(self, since):
+    def journal(self, since, kinds="log,event", app=None):
         out, nxt = [], since
         while True:
-            code, r = self._json(f"/sim/journal?since={nxt}&kind=log,event&limit=10000")
+            code, r = self._json(f"/sim/journal?since={nxt}&kind={kinds}&limit=10000"
+                                 + (f"&app={app}" if app is not None else ""))
             if code != 200 or not r:
                 self.t.fail(f"sim journal unreadable after {nxt} (HTTP {code})")
                 return None
@@ -301,7 +339,16 @@ def clock_for(hub, hub_ip, opener, t):
     """SimClock when the target is a sim, else WallClock. A config entry with
     "sim": true, or a loopback address, is asked GET /sim/info; any other
     address is a hub and is never asked. BEHAVIOR_WALL_CLOCK=1 runs a sim as a
-    hub is run (every wait slept), to compare the two."""
+    hub is run (every wait slept), to compare the two. BEHAVIOR_FORCE sets the
+    forced timing on either (parse_force)."""
+    clock = _clock_for(hub, hub_ip, opener, t)
+    clock.force = parse_force(os.environ.get("BEHAVIOR_FORCE"))
+    if clock.force:
+        t.info(f"Forced timing: BEHAVIOR_FORCE={os.environ['BEHAVIOR_FORCE']}")
+    return clock
+
+
+def _clock_for(hub, hub_ip, opener, t):
     loopback = hub_ip.split(":")[0] in ("127.0.0.1", "localhost", "::1")
     if not (hub.get("sim") or loopback):
         return WallClock()
@@ -666,33 +713,244 @@ class Rig:
             return None
 
 
+# ── Captures: one log and one event capture per run ───────────────────────
+
+RUN_CAPTURE_MAX = 200000    # frames kept per run capture; positions stay valid past it
+
+
+class Window:
+    """What one run-wide capture received between two positions (`end` None:
+    up to now). Every read takes the capture afresh, so an open window sees
+    frames as they arrive. Answers what the capture answers."""
+
+    def __init__(self, cap, start, end=None):
+        self.cap, self.start, self.end = cap, start, end
+
+    def __getattr__(self, name):
+        return getattr(self.cap.window(self.start, self.end), name)
+
+    def first_at(self, **filters):
+        """Position of the first frame in the window that matches, or None."""
+        end = self.cap.received if self.end is None else self.end
+        for p in range(self.start, end):
+            if self.cap.window(p, p + 1).matches(**filters):
+                return p
+        return None
+
+
+class RunCaptures:
+    """The log and event captures of a run, open from the first case to the
+    last, so a line that comes late is still seen and charged to its case."""
+
+    def __init__(self, log_cap, evt_cap):
+        self.log, self.evt = log_cap, evt_cap
+
+    def __enter__(self):
+        self.log.max_messages = RUN_CAPTURE_MAX
+        self.evt.max_events = RUN_CAPTURE_MAX
+        self.log.start()
+        try:
+            self.evt.start()
+        except Exception:
+            self.log.stop()
+            raise
+        return self
+
+    def __exit__(self, *exc):
+        self.log.stop()
+        self.evt.stop()
+
+    def position(self):
+        return (self.log.received, self.evt.received)
+
+    def views(self, start, end=(None, None)):
+        return Window(self.log, start[0], end[0]), Window(self.evt, start[1], end[1])
+
+
 # ── Steps and assertions ──────────────────────────────────────────────────
 
-def run_step(step, kind, rig, t, clock=None):
+AWAIT_GUARD_S = 60      # hang guard of an await, a case's positives and its marker
+
+
+def attr_ok(a, got):
+    """Whether an attribute assert holds for the value `got`."""
+    want, tol = a["value"], a.get("tolerance")
+    if tol is None:
+        return str(got) == str(want)
+    try:
+        return abs(float(got) - float(want)) <= float(tol)
+    except (TypeError, ValueError):
+        return False
+
+
+def log_form(x):
+    """The log filter of an `await` or `until`: {log: {pattern, level, source}},
+    or {log: "<pattern>", level, source}."""
+    v = x["log"]
+    return dict(v) if isinstance(v, dict) else {"pattern": v, **{k: x[k] for k in ("level", "source") if k in x}}
+
+
+def event_form(x):
+    """The event filter of an `await` or `until`: {event: {attribute, value, source, pattern}}."""
+    v = x["event"]
+    return dict(v) if isinstance(v, dict) else {"pattern": v}
+
+
+def log_filters(la, app_label):
+    return {"pattern": la.get("pattern"), "level": la.get("level"), "source": log_source(la.get("source"), app_label)}
+
+
+def event_filters(ea, label_to_id):
+    return {"pattern": ea.get("pattern"), "attribute": ea.get("attribute"), "value": ea.get("value"),
+            "source": event_source(ea.get("source"), label_to_id)}
+
+
+def _utc(stamp):
+    try:
+        return datetime.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%S%z").timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+class JobWatch:
+    """Whether an app's handler ran after the watch was made. On a sim: an
+    `exec.end` of that method in the journal. On a hub: statusJson
+    `scheduledJobs`, where a row's `prevRunTime` changes, or a one-shot row
+    seen at the mark or a later read is gone once its time has passed. A
+    one-shot set and run between two reads is not seen on a hub; mark that run
+    with its log line or event instead."""
+
+    def __init__(self, rig, clock, app_id, handler):
+        self.rig, self.clock, self.app_id, self.handler = rig, clock, app_id, handler
+        if clock.is_sim:
+            self.seq = clock.mark()
+        else:
+            rows = self._rows()
+            self.prev = {r.get("prevRunTime") for r in rows}
+            self.seen = {r.get("nextRunTime") for r in rows if r.get("nextRunTime")}
+
+    def _rows(self):
+        st = self.rig.fetch(f"/installedapp/statusJson/{self.app_id}") or {}
+        return [r for r in st.get("scheduledJobs") or [] if r.get("handler") == self.handler]
+
+    def ran(self):
+        if self.clock.is_sim:
+            if self.seq is None:
+                return False
+            entries = self.clock.journal(self.seq, kinds="exec.end", app=self.app_id) or []
+            return any(e.get("method") == self.handler for e in entries)
+        rows = self._rows()
+        if any(r.get("prevRunTime") and r.get("prevRunTime") not in self.prev for r in rows):
+            return True
+        now_next = {r.get("nextRunTime") for r in rows if r.get("nextRunTime")}
+        now = self.clock.now()
+        gone = [n for n in self.seen if n not in now_next and (_utc(n) or float("inf")) <= now]
+        self.seen |= now_next
+        return bool(gone)
+
+    def __str__(self):
+        return f"job {self.handler} ran"
+
+
+class Mark:
+    """Where a step or a case counts from: both captures' positions, the sim
+    journal's, and for an await what it watches as it stood then."""
+
+    def __init__(self, caps, clock, rig=None, a=None):
+        self.pos = caps.position() if caps is not None else None
+        self.seq = clock.mark()
+        self.attr = self.job = None
+        if a is not None and "device" in a:
+            self.attr = rig.current_attribute(a["device"], a["attribute"])
+        if a is not None and "job" in a:
+            self.job = JobWatch(rig, clock, rig.app_id_for(a.get("target_app")), a["job"])
+
+
+def await_until(check, guard, clock):
+    """Calls check() until it returns True or `guard` s pass on the target's
+    clock. The guard catches a hang; it is never the time a verdict is made."""
+    clock.settle()
+    deadline = clock.now() + guard
+    while True:
+        if check():
+            return True
+        now = clock.now()
+        if now >= deadline:
+            return False
+        clock.wait_change(deadline - now)
+
+
+def await_step(a, kind, rig, t, clock, caps=None, mark=None, app_label=None):
+    """An `await` step. It counts from its mark, taken before the step it
+    follows (a change, not a state): an event, a log line, a job's run, or an
+    attribute reaching the value. An attribute that already held the value at
+    the mark needs an event carrying it when the step says `holds: false`, and
+    passes at once with `holds: true`. Without `holds` it passes at once with a
+    warning, as before, until the specs say which they mean."""
+    guard = float(a.get("timeout_seconds", AWAIT_GUARD_S))
+    mark = mark or Mark(caps, clock, rig, a)
+    views = caps.views(mark.pos) if caps is not None else None
+
+    def sync():
+        if clock.is_sim and views is not None:
+            clock.sync_captures(mark.seq, *views)
+
+    if "job" in a:
+        what, check = f"job {a['job']} ran", lambda: mark.job.ran()
+    elif "log" in a or "event" in a:
+        if views is None:
+            t.fail(f"{kind}: await on a {'log' if 'log' in a else 'event'} without a capture")
+            return
+        if "log" in a:
+            f = log_filters(log_form(a), app_label)
+            what, view = f"log {f['pattern']!r}", views[0]
+        else:
+            f = event_filters(event_form(a), rig.label_to_id)
+            what, view = "event " + ", ".join(f"{k}={v!r}" for k, v in f.items() if v is not None), views[1]
+
+        def check():
+            sync()
+            return view.matches(**f)
+    else:
+        label, attr, want = a["device"], a["attribute"], str(a["value"])
+        what = f"{label}.{attr} = {want}"
+        if str(mark.attr) == want and "holds" not in a:
+            t.warn(f"{kind}: await {what} already held at its mark; passes as a state (say holds: true or false)")
+            a = dict(a, holds=True)
+        held = str(mark.attr) == want and not a.get("holds")
+        dev_id = rig.label_to_id.get(label)
+
+        def check():
+            if views is not None and dev_id is not None:
+                sync()
+                if views[1].matches(attribute=f"^{re.escape(attr)}$", value=want, source=int(dev_id)):
+                    return True
+            return not held and str(rig.current_attribute(label, attr)) == want
+    if await_until(check, guard, clock):
+        t.info(f"{kind}: {what}")
+        return
+    report = t.warn if a.get("optional") else t.fail
+    if "device" in a:
+        got = rig.current_attribute(a["device"], a["attribute"])
+        extra = " (held at the mark; no event since)" if str(mark.attr) == str(a["value"]) and a.get("holds") is False else ""
+        report(f"{kind}: hung: {what} not seen after {guard:g}s, now {got!r}{extra}")
+    else:
+        report(f"{kind}: hung: {what} not seen after {guard:g}s")
+
+
+def run_step(step, kind, rig, t, clock=None, caps=None, mark=None, app_label=None):
     """Run one setup or action step. Five shapes:
       - device command: { device: <label>, command: <name>, args: [...] }
       - app button:     { button: <name> [, target_app: <label or id>] }
       - app settings:   { settings: { <input>: <value>, ... } }  (saved in order)
       - hub mode:       { mode: <mode name> }  (via Maker API)
-      - await state:    { await: { device, attribute, value, timeout_seconds: 10 [, optional: true] } }
+      - await:          { await: { device, attribute, value [, holds: true] } }, { await: { event: {...} } },
+                        { await: { log: {...} } } or { await: { job: <handler>, ran: true } };
+                        [timeout_seconds: <hang guard, default 60>] [optional: true]
     A step the hub refuses is a failure: the case would otherwise go on to
     assert against a state the test never produced."""
     if "await" in step:
-        a = step["await"]
-        label, attr, want = a["device"], a["attribute"], str(a["value"])
-        timeout = float(a.get("timeout_seconds", 10))
-        clock = clock or WallClock()
-        clock.settle()
-        deadline = clock.now() + timeout
-        got = rig.current_attribute(label, attr)
-        while str(got) != want and clock.now() < deadline:
-            clock.wait_change(deadline - clock.now())
-            got = rig.current_attribute(label, attr)
-        if str(got) == want:
-            t.info(f"{kind}: {label}.{attr} = {got}")
-        else:
-            report = t.warn if a.get("optional") else t.fail
-            report(f"{kind}: {label}.{attr} still {got!r}, not {want!r}, after {timeout:g}s")
+        await_step(step["await"], kind, rig, t, clock or WallClock(), caps, mark, app_label)
         return
     if "settings" in step:
         err = rig.app_settings(step["settings"])
@@ -727,10 +985,28 @@ def run_step(step, kind, rig, t, clock=None):
         t.fail(f"{kind}: {label} ← {cmd}{argstr} (Maker API non-200)")
 
 
-def check_attributes(case, rig, t):
+def run_steps(steps, kind, rig, t, clock, caps=None, spacing=0, app_label=None):
+    """Steps in order. `late:N` passes N s before each; spacing passes between
+    them. An await counts from a mark taken before the step it follows, so the
+    change that step causes is seen however soon it comes."""
+    mark = None
+    for i, step in enumerate(steps):
+        clock.before_step()
+        nxt = steps[i + 1] if i + 1 < len(steps) else None
+        own = mark if "await" in step else None
+        mark = Mark(caps, clock, rig, nxt["await"]) if nxt is not None and "await" in nxt else None
+        run_step(step, kind, rig, t, clock, caps, own, app_label)
+        if spacing and nxt is not None:
+            clock.declared(spacing)
+
+
+def check_attributes(case, rig, t, values=None):
+    """Attribute asserts, on `values` ((device, attribute) -> value, read when
+    the case was judged) or on a read now."""
     for a in case.get("assert") or []:
         label, attr, want, tol = a["device"], a["attribute"], a["value"], a.get("tolerance")
-        got = rig.current_attribute(label, attr)
+        key = (label, attr)
+        got = values[key] if values is not None and key in values else rig.current_attribute(label, attr)
         if tol is None:
             if str(got) == str(want):
                 t.ok(f"{label}.{attr} = {got}")
@@ -786,68 +1062,195 @@ def check_events(case, evt_cap, label_to_id, t):
             t.fail(f"event {word} expected for{sig}; recent: [{near_str}]")
 
 
-def check_log_guard(case, cap, app_instance_label, t):
+def guard_lines(case, cap, app_instance_label):
+    """Warn and error lines of the app under test in `cap` that `case` does not
+    allow; None when the case turns the guard off (`allow_warnings: true`)."""
+    if case.get("allow_warnings"):
+        return None
+    suspect = cap.find_all(pattern=None, level=LOG_GUARD_LEVELS, source=label_source(app_instance_label))
+    return unexpected_logs(suspect, case.get("allow_log_patterns"))
+
+
+def check_log_guard(case, cap, app_instance_label, t, case_name=None, unexpected=None):
     """Fails the case on a warn or error from the app under test that the spec
     did not allow. Opt-outs: `allow_warnings: true` (no guard for this case),
-    `allow_log_patterns: [regex]` (re.search on the message)."""
+    `allow_log_patterns: [regex]` (re.search on the message). `unexpected`
+    gives the lines already found."""
+    of = f" [case {case_name}]" if case_name else ""
     if case.get("allow_warnings"):
-        t.info("log guard skipped (allow_warnings: true)")
+        t.info(f"log guard skipped (allow_warnings: true){of}")
         return
-    suspect = cap.find_all(pattern=None, level=LOG_GUARD_LEVELS, source=label_source(app_instance_label))
-    unexpected = unexpected_logs(suspect, case.get("allow_log_patterns"))
+    if unexpected is None:
+        unexpected = guard_lines(case, cap, app_instance_label)
     if not unexpected:
-        t.ok(f"no unexpected warn/error from {app_instance_label}")
+        t.ok(f"no unexpected warn/error from {app_instance_label}{of}")
         return
     for m in unexpected[:3]:
-        t.fail(f"unexpected {m.get('level')} from {m.get('name')}: {m.get('msg')!r}")
+        t.fail(f"unexpected {m.get('level')} from {m.get('name')}: {m.get('msg')!r}{of}")
     if len(unexpected) > 3:
         t.info(f"... and {len(unexpected) - 3} more unexpected log line(s)")
 
 
 def check_captures(cap, evt_cap, t):
-    """A socket that closed before the window ended saw only part of the case."""
+    """A socket that closed before the window ended saw only part of the case.
+    The run's captures are shared, so once one closes every later case fails."""
     for what, c in (("log", cap), ("event", evt_cap)):
         if getattr(c, "closed_early", False):
             t.fail(f"{what} capture closed before the case ended; lines after that were not seen")
 
 
-def run_case(case, rig, t, app_instance_label, open_captures, clock=None):
-    """One case. Every duration the spec declares (command spacing, the setup
-    wait, the case wait, an await's timeout) passes on the target's clock: slept
-    on a hub, moved on a sim's clock (SimClock). On a sim each wait also ends on
-    GET /sim/idle, and the captures are brought up to the journal before any
+class Pending:
+    """A judged case whose log guard waits for the next case's mark."""
+
+    def __init__(self, case, pos, seq):
+        self.case, self.pos, self.seq = case, pos, seq
+        self.name = case.get("name", "<unnamed>")
+
+
+def close_guard(prev, caps, clock, t, app_instance_label, nxt=None, setup_pos=None):
+    """The log guard of case `prev` over its window: its mark to now (the next
+    case's mark, or the end of the run). A late warn fails the case that
+    caused it, even when it comes during the next case's setup; a line from
+    that setup (from `setup_pos` on) that the next case `nxt` allows is taken
+    as the setup's own."""
+    logv, evtv = caps.views(prev.pos)
+    clock.sync_captures(prev.seq, logv, evtv)
+    end = caps.position()[0]
+    logv = Window(caps.log, prev.pos[0], end)
+    if logv.closed_early:
+        t.fail(f"log capture closed before the window ended; lines after that were not seen [case {prev.name}]")
+    if nxt is None or setup_pos is None or prev.case.get("allow_warnings"):
+        check_log_guard(prev.case, logv, app_instance_label, t, case_name=prev.name)
+        return
+    split = max(min(setup_pos[0], end), prev.pos[0])
+    own = guard_lines(prev.case, Window(caps.log, prev.pos[0], split), app_instance_label)
+    during = guard_lines(prev.case, Window(caps.log, split, end), app_instance_label)
+    theirs = guard_lines(nxt, Window(caps.log, split, end), app_instance_label)
+    during = [m for m in during if theirs is not None and m in theirs]
+    check_log_guard(prev.case, logv, app_instance_label, t, case_name=prev.name, unexpected=own + during)
+
+
+def classify(case, at_mark):
+    """Each assert is a positive (awaited: a log line, an event, or an attribute
+    that must change from its value at the mark) or a negative (judged at the
+    case's marker or over a declared window: `negate: true`, or an attribute
+    whose expected value already held at the mark)."""
+    pos, neg = [], []
+    for a in case.get("assert") or []:
+        (neg if attr_ok(a, at_mark.get((a["device"], a["attribute"]))) else pos).append(("attr", a))
+    for la in case.get("assert_logs") or []:
+        (neg if la.get("negate") else pos).append(("log", la))
+    for ea in case.get("assert_events") or []:
+        (neg if ea.get("negate") else pos).append(("event", ea))
+    return pos, neg
+
+
+def make_marker(until, rig, clock, app_label, t):
+    """The fact a case's negatives are judged at: ("log"|"event", filters) or ("job", JobWatch)."""
+    if until is None:
+        return None
+    if "job" in until:
+        return ("job", JobWatch(rig, clock, rig.app_id_for(until.get("target_app")), until["job"]))
+    if "log" in until:
+        return ("log", log_filters(log_form(until), app_label))
+    if "event" in until:
+        return ("event", event_filters(event_form(until), rig.label_to_id))
+    t.fail(f"until: unknown form {until!r} (log, event or job)")
+    return None
+
+
+def run_case(case, rig, t, app_instance_label, caps, clock=None, prev=None):
+    """One case. Its asserts are split into positives and negatives at its mark
+    (before the first action). Positives are awaited: the case ends once they
+    all hold, and fails as hung when the guard (wait_seconds, at least 60 s)
+    passes first. Negatives are judged at the `until` marker, or after the
+    `timing` window; a negative with neither is judged after `wait_seconds`, as
+    before, with a warning. The log guard of the previous case (`prev`) is
+    judged at this case's mark. Returns this case's Pending guard.
+
+    Every duration the spec declares passes on the target's clock: slept on a
+    hub, moved on a sim's clock (SimClock), where each wait also ends on
+    GET /sim/idle and the captures are brought up to the journal before an
     assertion reads them."""
     clock = clock or WallClock()
-    t.section(f"Case: {case.get('name', '<unnamed>')}")
+    name = case.get("name", "<unnamed>")
+    t.section(f"Case: {name}")
     # Time between consecutive steps. Hubitat does not coalesce same-device events
     # a second apart (docs/hubitat-platform-events-state.md); a spec spaces steps
     # when the scenario needs the time to pass (a rate, a debounce, a minimum on or
     # off time, a sensor going quiet) or one step's handlers done before the next.
     spacing = float(case.get("command_spacing_seconds", 0))
 
-    def run_steps(steps, kind):
-        for i, step in enumerate(steps):
-            run_step(step, kind, rig, t, clock)
-            if spacing and i < len(steps) - 1:
-                clock.pass_time(spacing)
+    # Setup ends on its awaits; without one it keeps its declared wait.
+    setup_pos = caps.position()
+    setup = case.get("setup") or []
+    run_steps(setup, "setup", rig, t, clock, caps, spacing, app_instance_label)
+    if "setup_wait_seconds" in case or (setup and not any("await" in s for s in setup)):
+        clock.declared(case.get("setup_wait_seconds", 1))
+    else:
+        clock.settle()
+    if prev is not None:
+        close_guard(prev, caps, clock, t, app_instance_label, case, setup_pos)
 
-    # Setup runs outside the capture window: only the actions are judged by the guard.
-    setup_steps = case.get("setup") or []
-    run_steps(setup_steps, "setup")
-    if setup_steps or "setup_wait_seconds" in case:
-        clock.pass_time(min(case.get("setup_wait_seconds", 1), 5))
+    seq, pos = clock.mark(), caps.position()
+    keys = list(dict.fromkeys((a["device"], a["attribute"]) for a in case.get("assert") or []))
+    at_mark = {k: rig.current_attribute(*k) for k in keys}
+    positives, negatives = classify(case, at_mark)
+    until, timing = case.get("until"), case.get("timing")
+    marker = make_marker(until, rig, clock, app_instance_label, t)
+    wait = case.get("wait_seconds", 2)
+    if timing is not None:
+        window = float(timing["window_s"])
+    elif negatives and marker is None:
+        t.warn(f"{name}: {len(negatives)} negative(s) without until or timing; judged after wait_seconds {wait}s")
+        window = wait
+    elif not positives and marker is None:
+        window = wait               # nothing to await: the log guard's window only
+    else:
+        window = None
+    t.info(f"{len(positives)} positive(s) awaited; {len(negatives)} negative(s)"
+           + (f" judged at {until}" if marker else f" after a {window:g}s window" if window is not None else ""))
 
-    cap, evt_cap = open_captures()
-    with cap, evt_cap:
-        mark = clock.mark()
-        run_steps(case.get("actions") or [], "action")
-        clock.pass_time(case.get("wait_seconds", 2))
-        clock.sync_captures(mark, cap, evt_cap)
-        check_attributes(case, rig, t)
-        check_logs(case, cap, app_instance_label, t)
-        check_events(case, evt_cap, rig.label_to_id, t)
-    check_captures(cap, evt_cap, t)
-    check_log_guard(case, cap, app_instance_label, t)
+    run_steps(case.get("actions") or [], "action", rig, t, clock, caps, spacing, app_instance_label)
+    if window is not None:
+        clock.declared(window)
+
+    logv, evtv = caps.views(pos)
+    values = {}
+
+    def check():
+        clock.sync_captures(seq, logv, evtv)
+        values.update({k: rig.current_attribute(*k) for k in keys})
+        for kind, x in positives:
+            if kind == "attr" and not attr_ok(x, values[(x["device"], x["attribute"])]):
+                return False
+            if kind == "log" and not logv.matches(**log_filters(x, app_instance_label)):
+                return False
+            if kind == "event" and not evtv.matches(**event_filters(x, rig.label_to_id)):
+                return False
+        if marker is not None:
+            kind, m = marker
+            if not (m.ran() if kind == "job" else (logv if kind == "log" else evtv).matches(**m)):
+                return False
+        return True
+
+    guard = max(float(wait), AWAIT_GUARD_S)
+    if not await_until(check, guard, clock):
+        t.fail(f"hung: positives or marker not seen after {guard:g}s ({len(positives)} positive(s)"
+               + (f", marker {until}" if marker else "") + ")")
+    # The marker's own stream is judged up to the marker; the other up to now.
+    end = caps.position()
+    if marker is not None and marker[0] in ("log", "event"):
+        i = 0 if marker[0] == "log" else 1
+        at = (logv, evtv)[i].first_at(**marker[1])
+        if at is not None:
+            end = tuple(at + 1 if j == i else end[j] for j in (0, 1))
+    logv, evtv = caps.views(pos, end)
+    check_attributes(case, rig, t, values)
+    check_logs(case, logv, app_instance_label, t)
+    check_events(case, evtv, rig.label_to_id, t)
+    check_captures(logv, evtv, t)
+    return Pending(case, pos, seq)
 
 
 # ── Entry point ───────────────────────────────────────────────────────────
@@ -877,8 +1280,15 @@ def run(argv, *, app_type_name, app_instance_label, maker_api_label,
         return (LogCapture(hub_ip=hub_ip, username=username, password=password),
                 EventCapture(hub_ip=hub_ip, username=username, password=password))
 
-    for case in cases:
-        run_case(case, rig, t, app_instance_label, open_captures, rig.clock)
+    log_cap, evt_cap = open_captures()
+    with RunCaptures(log_cap, evt_cap) as caps:
+        prev = None
+        for case in cases:
+            prev = run_case(case, rig, t, app_instance_label, caps, rig.clock, prev)
+        if prev is not None:
+            t.section(f"Log guard: {prev.name} (to the end of the run)")
+            rig.clock.settle()
+            close_guard(prev, caps, rig.clock, t, app_instance_label)
 
     elapsed = int(time.time() - start_time)
     print(f"\n{t.passed} passed, {t.failed} failed, {t.warnings} warnings (in {elapsed}s)")

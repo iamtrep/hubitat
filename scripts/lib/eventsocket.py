@@ -124,6 +124,7 @@ class EventCapture:
         self._opener = opener
 
         self._events: List[dict] = []
+        self._dropped = 0     # events trimmed by max_events, so positions stay valid
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._ready = threading.Event()
@@ -214,6 +215,7 @@ class EventCapture:
             self._events.append(evt)
             if len(self._events) > self.max_events:
                 # Drop oldest to keep memory bounded.
+                self._dropped += len(self._events) - self.max_events
                 self._events = self._events[-self.max_events:]
 
     # ── Access ────────────────────────────────────────────────────────
@@ -223,6 +225,25 @@ class EventCapture:
         """Snapshot of captured events (safe to read while running)."""
         with self._lock:
             return list(self._events)
+
+    @property
+    def received(self) -> int:
+        """Events received so far: the position of the next one, for window()."""
+        with self._lock:
+            return self._dropped + len(self._events)
+
+    def window(self, start: int, end: Optional[int] = None) -> "EventCapture":
+        """A copy, never started, holding the events received at positions
+        start to end - 1 (end None: up to now) that max_events kept. It answers
+        the same assertion calls, so one capture can serve several windows."""
+        part = EventCapture(self.hub_ip, max_events=self.max_events)
+        with self._lock:
+            lo = max(start - self._dropped, 0)
+            hi = len(self._events) if end is None else max(end - self._dropped, 0)
+            part._events = self._events[lo:hi]
+            part._dropped = self._dropped + lo
+        part.closed_early = self.closed_early
+        return part
 
     def matches(self, pattern: Optional[str] = None,
                 attribute: Optional[str] = None,

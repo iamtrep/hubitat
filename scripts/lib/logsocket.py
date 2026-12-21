@@ -93,6 +93,7 @@ class LogCapture:
         self._opener = opener
 
         self._messages: List[dict] = []
+        self._dropped = 0     # messages trimmed by max_messages, so positions stay valid
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._ready = threading.Event()
@@ -191,6 +192,7 @@ class LogCapture:
             self._messages.append(msg)
             if len(self._messages) > self.max_messages:
                 # Drop oldest to keep memory bounded.
+                self._dropped += len(self._messages) - self.max_messages
                 self._messages = self._messages[-self.max_messages:]
 
     # ── Access ────────────────────────────────────────────────────────
@@ -200,6 +202,25 @@ class LogCapture:
         """Snapshot of captured messages (safe to read while running)."""
         with self._lock:
             return list(self._messages)
+
+    @property
+    def received(self) -> int:
+        """Messages received so far: the position of the next one, for window()."""
+        with self._lock:
+            return self._dropped + len(self._messages)
+
+    def window(self, start: int, end: Optional[int] = None) -> "LogCapture":
+        """A copy, never started, holding the messages received at positions
+        start to end - 1 (end None: up to now) that max_messages kept. It answers
+        the same assertion calls, so one capture can serve several windows."""
+        part = LogCapture(self.hub_ip, max_messages=self.max_messages)
+        with self._lock:
+            lo = max(start - self._dropped, 0)
+            hi = len(self._messages) if end is None else max(end - self._dropped, 0)
+            part._messages = self._messages[lo:hi]
+            part._dropped = self._dropped + lo
+        part.closed_early = self.closed_early
+        return part
 
     # ── Assertion primitives ──────────────────────────────────────────
 
