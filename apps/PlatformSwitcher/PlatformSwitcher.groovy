@@ -167,7 +167,7 @@ Map mainPage(Map params = null) {
         List<String> lines = knownLines(HISTORY_LINES, ([running, latestPublic] + stored.collect { it.version as String }).findAll { it })
         String currentLine = [lineOf(running), lineOf(latestPublic)].findAll { it }.max { a, b -> cmpVersion(a, b) }
         List<String> back = backCatalogue(lines, currentLine)
-        section(title: "<b>Older version lines</b>", sectionClass: "app-ui-links") {
+        section(title: "<b>Older version lines</b>", sectionClass: "app-ui-links ps-back") {
             paragraph rawHtml: true, backHtml(currentLine, lines)
             if (back) {
                 input "backLine", "enum", title: "Version line", options: back, width: 4, submitOnChange: false
@@ -677,6 +677,8 @@ private String pageCss() {
   #formApp .form > div:has(> h3:empty):has(+ .ps-overview) { display: none; }
   #formApp:has(.ps-confirm) #fieldsetAppButtons button[value='Done'] { display: none !important; }
   .ps-row { overflow-wrap: anywhere; }
+  /* The line picker has a label above it; line the button up with the picker, not the label. */
+  .ps-back .mdl-cell:has(> button) { display: flex; align-items: flex-end; }
 </style>"""
 }
 
