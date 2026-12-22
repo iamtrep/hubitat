@@ -18,7 +18,7 @@
 
 import groovy.transform.Field
 
-@Field static final String CODE_VERSION = "0.1.3"
+@Field static final String CODE_VERSION = "0.1.4"
 
 @Field static final String HUB_BASE = "http://127.0.0.1:8080"
 
@@ -116,6 +116,12 @@ Map mainPage(Map params = null) {
     boolean hubBusy = (storage?.busy == true) || (setup?.inProgress == true)
     boolean busy = op != null || hubBusy
     boolean lowSpace = storage?.lowSpace == true
+    // A non-beta offer is a public release (2.5.3.158 was offered with beta false once Hubitat released it).
+    if (offer?.status == "UPDATE_AVAILABLE" && offer?.beta == false && offer.version &&
+            cmpVersion(offer.version as String, state.latestPublic?.version as String) > 0) {
+        state.latestPublic = [version: offer.version as String, at: now()]
+        logInfo "latest public release: ${offer.version} (offered by Check for Updates)"
+    }
     String latestPublic = state.latestPublic?.version
     List<Map> stored = ((storage?.versions ?: []) as List<Map>).findAll { it.valid != false }
     boolean betaOffered = offer?.status == "UPDATE_AVAILABLE" && offer?.beta == true
@@ -233,9 +239,32 @@ Map mainPage(Map params = null) {
             }
         }
         section {
-            paragraph "<div class='text-center text-color-secondary text-xs mt-2'>Platform Version Switcher v${CODE_VERSION}</div>"
+            paragraph rawHtml: true, "<div class='text-center text-color-secondary text-xs mt-2'>Platform Version Switcher v${CODE_VERSION}</div>" +
+                focusRefreshHtml()
         }
     }
+}
+
+/**
+ * The idle page is drawn once and goes stale (the latest public release, the stored builds, an offer). Like
+ * refetch-on-focus in web apps, it reloads when the tab comes back into view or focus after a minute or more.
+ * Only on the idle page: an action or a confirm has its own refresh or must not be reloaded.
+ */
+private String focusRefreshHtml() {
+    return """<script>
+(function () {
+  var drawn = Date.now();
+  if (window.psFocusRefresh) { window.psFocusRefresh.drawn = drawn; return; }
+  var f = window.psFocusRefresh = { drawn: drawn };
+  function back() {
+    if (document.visibilityState !== 'visible' || Date.now() - f.drawn < 60000) return;
+    if (!document.querySelector('.ps-overview') || document.querySelector('.ps-confirm, .ps-progress')) return;
+    location.reload();
+  }
+  document.addEventListener('visibilitychange', back);
+  window.addEventListener('focus', back);
+})();
+</script>"""
 }
 
 // ── Buttons ───────────────────────────────────────────────────────────────────────────────
@@ -1026,8 +1055,17 @@ private String restartWatchHtml(Map op) {
       w.blank = true; note('page content gone'); cover('page content gone');
       // Diagnosis: would the hub serve its own restart page now? Record what it answers.
       note('checking the restart page');
+      w.blankAt = Date.now();
       fetch('/hub/rebootingStatus', { cache: 'no-store', signal: AbortSignal.timeout(3000) }).then(function (r) { return r.text(); })
-        .then(function (x) { note('rebootingStatus: ' + String(x).slice(0, 40)); }, function (e) { note('rebootingStatus failed: ' + (e && e.name)); });
+        .then(function (x) {
+          note('rebootingStatus: ' + String(x).slice(0, 40));
+          // The hub says it is restarting (an update does; a tool switch does not): use its own restart page.
+          if (String(x).trim() === 'true' && !w.down) {
+            note('hub restarting; to /hub/rebooting');
+            clearInterval(w.timer);
+            location.href = '/hub/rebooting?t=' + Date.now();
+          }
+        }, function (e) { note('rebootingStatus failed: ' + (e && e.name)); });
       fetch('/hub/rebooting', { cache: 'no-store', signal: AbortSignal.timeout(3000) }).then(function (r) { return r.text().then(function (x) {
         var pg = /data-page="([^"]*)"/.exec(x);
         note('/hub/rebooting: HTTP ' + r.status + ', data-page=' + (pg ? pg[1] : '?') + ', reboot data ' + (x.indexOf('hub-reboot-data') >= 0 ? 'present' : 'absent'));
@@ -1042,7 +1080,17 @@ private String restartWatchHtml(Map op) {
     var t0 = Date.now();
     fetch(w.down ? '/' : '/hub/basicPing', { cache: 'no-store', signal: c.signal }).then(function (r) {
       clearTimeout(t);
+      // A 503 is the hub's startup page: the hub is not back yet.
+      if (!r.ok) throw { name: 'HTTP ' + r.status };
       if (w.down) { note('hub answered ' + r.status + ' after ' + (Date.now() - t0) + ' ms; back to the page'); location.href = w.back; return; }
+      // The page content stayed away while the hub kept answering: reload the app page rather than
+      // leave the notice up (seen on an update, where the hub never stopped answering the ping).
+      if (!page && w.blank && Date.now() - w.blankAt > 60000) {
+        note('page content gone 60 s with the hub answering; reloading the page');
+        clearInterval(w.timer);
+        location.href = w.back;
+        return;
+      }
       // Ends only once the app's page is back without the action.
       if (page && !document.querySelector('.ps-restart-watch')) {
         note('action over'); clearInterval(w.timer); delete window.psRestartWatch;
