@@ -26,7 +26,7 @@ import groovy.transform.Field
 import hubitat.zigbee.zcl.DataType
 import com.hubitat.hub.domain.Event
 
-@Field static final String CODE_VERSION = "0.1.1"
+@Field static final String CODE_VERSION = "0.1.2"
 
 metadata {
     definition(
@@ -85,6 +85,8 @@ metadata {
 @Field static final Integer WC_STOP_COMMAND = 0x02
 @Field static final Integer WC_SET_POSITION_COMMAND = 0x05
 
+@Field static final Integer BASIC_CLUSTER = 0x0000
+@Field static final Integer SW_BUILD_ID_ATTR = 0x4000
 @Field static final Integer POWER_CONFIG_CLUSTER = 0x0001
 @Field static final Integer BATTERY_PERCENTAGE_ATTR = 0x0021
 
@@ -103,10 +105,6 @@ void configure() {
     state.lastTx = 0
     state.lastRx = 0
     state.codeVersion = CODE_VERSION
-    state.batteryDivisor = 1.0
-    if (getDataValue("softwareBuild") > "23079631") {
-        state.batteryDivisor = 2.0
-    }
 
     List<String> cmds = []
     cmds += zigbee.configureReporting(POWER_CONFIG_CLUSTER, BATTERY_PERCENTAGE_ATTR, DataType.UINT8, 600, 21600, 1) // battery level
@@ -121,6 +119,9 @@ void refresh() {
     logTrace "refresh()"
 
     List<String> cmds = []
+    if (!firmwareBuild()) {
+        cmds += zigbee.readAttribute(BASIC_CLUSTER, SW_BUILD_ID_ATTR)        // no build in device data: ask the blind (battery scale)
+    }
     cmds += zigbee.readAttribute(POWER_CONFIG_CLUSTER, BATTERY_PERCENTAGE_ATTR) // battery level
     cmds += zigbee.readAttribute(WINDOW_COVERING_CLUSTER, LIFT_POSITION_ATTR) // window covering lift position
 
@@ -269,11 +270,24 @@ private void parseAttributeReport(Map descMap){
     //
     switch (descMap.cluster) {
         case "0000":  // Basic cluster
+            if (descMap.attrId == "4000") fillSoftwareBuild((descMap.value as String)?.trim())   // parseDescriptionAsMap gives a type-42 value as text
             break
 
         case "0001": // Power Configuration cluster
+            int rawBattery = Integer.parseInt(descMap.value, 16)
+            if (rawBattery == 0xFF) {   // ZCL: battery level unknown
+                logDebug "battery level unknown (0xFF), no event"
+                return
+            }
             map.name = "battery"
-            map.value = roundToDecimalPlaces(Integer.parseInt(descMap.value, 16) / state.batteryDivisor, 0) as int
+            // the scale follows the firmware build; recomputed only when the build differs from the one it
+            // was computed for (the hub updates firmwareMT after a firmware update)
+            String build = firmwareBuild()
+            if (state.batteryDivisor == null || state.batteryDivisorBuild != build) {
+                state.batteryDivisor = batteryDivisorFor(build)
+                state.batteryDivisorBuild = build
+            }
+            map.value = roundToDecimalPlaces(rawBattery / (state.batteryDivisor as double), 0) as int
             map.unit = "%"
             map.descriptionText = "battery is ${map.value}${map.unit}"
             break
@@ -453,6 +467,47 @@ private void handleConfigStatus(Map descMap) {
         device.updateDataValue("commandsReversed", commandsReversed.toString())
         device.updateDataValue("liftClosedLoop", liftClosedLoop.toString())
     }
+}
+
+// The blind's build string, kept only when the hub has no build for the device; a value the hub set is never replaced.
+private void fillSoftwareBuild(String build) {
+    if (!build || firmwareBuild()) return
+    logCfg "firmware build ${build} (read from the blind)"
+    updateDataValue("softwareBuild", build)
+    // a battery report taken before this reply used the default scale: read it again
+    sendZigbeeCommands(zigbee.readAttribute(POWER_CONFIG_CLUSTER, BATTERY_PERCENTAGE_ATTR))
+}
+
+// The firmware build from the hub's device data: the file version at the end of firmwareMT
+// (manufacturer-image type-version, as in 117C-1187-24040013), else softwareBuild.
+private String firmwareBuild() {
+    String mt = getDataValue("firmwareMT")
+    String v = mt ? mt.tokenize("-").last() : null
+    return v ?: getDataValue("softwareBuild")
+}
+
+
+// ZCL battery percentage is in half-percent steps (0-200); IKEA blind firmware before 24.4.13 sends 0-100.
+// The build comes as IKEA's 8-digit file version (24040013 = 24.4.13: two digits, two digits, four, as
+// in firmwareMT) or as a dotted version (24.4.13, the form softwareBuild takes on other IKEA devices).
+// An unknown or unparseable build gets the ZCL scale.
+@CompileStatic
+static double batteryDivisorFor(String build) {
+    String b = build?.trim()
+    if (!b) return 2.0d
+    int[] v = null
+    if (b ==~ /\d{8}/) {
+        v = [b.substring(0, 2) as int, b.substring(2, 4) as int, b.substring(4) as int] as int[]
+    } else {
+        java.util.regex.Matcher m = (b =~ /^(\d{1,9})\.(\d{1,9})(?:\.(\d{1,9}))?$/)
+        if (m.find()) v = [m.group(1) as int, m.group(2) as int, (m.group(3) ?: "0") as int] as int[]
+    }
+    if (v == null) return 2.0d
+    int[] cut = [24, 4, 13] as int[]
+    for (int i = 0; i < 3; i++) {
+        if (v[i] != cut[i]) return (v[i] < cut[i]) ? 1.0d : 2.0d
+    }
+    return 2.0d
 }
 
 @CompileStatic

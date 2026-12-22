@@ -342,6 +342,24 @@ Percentage sent while the blind runs on an Up/Open command from a bound remote r
 target: sent on reports at lift 17 and 20 it stopped two blinds at lift 2, while sent on reports at
 lift 8 and 9 one blind stopped at 2 and the other reached 0 first *(probed 2.5.2.139, C-7, two PRAKTLYSING blinds)*.
 
+### Firmware build and battery scale
+
+The device data value `firmwareMT` is manufacturer, image type and file version in hex: a PRAKTLYSING
+blind's OTA Query Next Image request carried manufacturer 0x117C, image type 0x1187 and file version
+0x24040013, and its `firmwareMT` was `117C-1187-24040013` *(probed 2.5.3.158, C-8 Pro, one blind, `/zigbeeLogsocket` frame)*.
+IKEA's file version spells its dotted version in hex digits, two, two and four: `24040013` is 24.4.13.
+On other IKEA devices `softwareBuild` holds the dotted form and `firmwareMT` ends in the same version
+(INSPELNING `2.4.45` / `02040045`, BADRING `1.0.7` / `01000007`, VALLHORN `1.0.64` / `01000064`)
+*(probed 2.5.3.152 and 2.5.3.155, C-7, device data of 72 Zigbee devices on two hubs)*. On the blinds
+`softwareBuild` held the 8-digit form `24040013`, while a TREDANSEN and a PRAKTLYSING blind answer a
+read of Basic attribute 0x4000 with the text `24.4.13` *(probed 2.5.3.158, C-8 Pro, two blinds, `/zigbeeLogsocket` frames and device data)*.
+
+On 24.4.13 the blind reports BatteryPercentageRemaining (0x0001/0x0021) in ZCL half-percent steps: it
+sent raw 196 *(probed 2.5.3.158, C-8 Pro, TREDANSEN, `/zigbeeLogsocket` frames)*. Firmware 23079631
+sent 0–100 *(inferred: from the driver change that added the 23079631 check, made for blinds on that firmware, with no readings kept)*.
+Zigbee2MQTT puts the TREDANSEN cut-over from 0–100 to 0–200 at 24.4.13
+*(community: [zigbee-herdsman-converters `src/lib/ikea.ts`](https://github.com/Koenkk/zigbee-herdsman-converters/blob/master/src/lib/ikea.ts))*.
+
 ## Fujitsu / Ayla (FGLair)
 
 Fujitsu HVAC units on the Ayla cloud use two different temperature representations, and the
