@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /*
- Platform Switcher
+ Platform Version Switcher
 
  Moves this hub to the latest public release, to the latest beta, or to any platform build
  stored on it, and downloads older version lines so they can be switched to. It does what the
@@ -18,7 +18,7 @@
 
 import groovy.transform.Field
 
-@Field static final String CODE_VERSION = "0.1.2"
+@Field static final String CODE_VERSION = "0.1.3"
 
 @Field static final String HUB_BASE = "http://127.0.0.1:8080"
 
@@ -42,7 +42,7 @@ import groovy.transform.Field
 @Field static final String ROLLBACK_REASON = "Retained rollback firmware"
 
 definition(
-    name: "Platform Switcher",
+    name: "Platform Version Switcher",
     namespace: "iamtrep",
     author: "pj",
     description: "Install the latest public release, the latest beta or any stored platform build on this hub",
@@ -133,7 +133,7 @@ Map mainPage(Map params = null) {
         section(sectionClass: "ps-overview") {
             // The result shares the banner's section: a section of its own leaves a gap under the banner.
             // The progress text shares it too, for the same reason.
-            paragraph rawHtml: true, pageCss() + bannerHtml(running, latestPublic, op, storage == null) +
+            paragraph rawHtml: true, pageCss() + bannerHtml(running, latestPublic, betaOffered ? offer.version as String : null, op, storage == null) +
                 (op ? "<div class='ps-progress mt-3'>${progressHtml(op)}</div>" : (state.lastResult ? resultHtml(state.lastResult as Map) : ""))
         }
         // While an action runs, the page is only its progress: the other buttons are disabled anyway,
@@ -233,7 +233,7 @@ Map mainPage(Map params = null) {
             }
         }
         section {
-            paragraph "<div class='text-center text-color-secondary text-xs mt-2'>Platform Switcher v${CODE_VERSION}</div>"
+            paragraph "<div class='text-center text-color-secondary text-xs mt-2'>Platform Version Switcher v${CODE_VERSION}</div>"
         }
     }
 }
@@ -866,6 +866,13 @@ static String lineOf(String build) {
     return p.size() >= 3 ? p[0..2].join(".") : null
 }
 
+/** The banner's standing: "update" when a newer public release or a beta is offered, "unknown" before the
+ *  latest public release is checked, else "current". */
+static String standingOf(String running, String latestPublic, String betaOffer) {
+    if ((latestPublic && cmpVersion(latestPublic, running) > 0) || betaOffer) return "update"
+    return latestPublic ? "current" : "unknown"
+}
+
 /** A switch to an older version line, as opposed to an older build of the same line. */
 static boolean isLineDowngrade(String from, String to) {
     String a = lineOf(from), b = lineOf(to)
@@ -923,8 +930,14 @@ private String pageCss() {
 </style>"""
 }
 
-private String bannerHtml(String running, String latestPublic, Map op, boolean storageMissing) {
+/**
+ * Green only when nothing newer is known: a newer public release or a beta offer turns it blue, and so
+ * does an unchecked latest public release, which leaves the hub's standing unknown.
+ */
+private String bannerHtml(String running, String latestPublic, String betaOffer, Map op, boolean storageMissing) {
     String tone, icon, iconColor, title, summary
+    String standing = standingOf(running, latestPublic, betaOffer)
+    boolean publicNewer = latestPublic && cmpVersion(latestPublic, running) > 0
     if (op) {
         tone = "p-message-info"; icon = "pi pi-spin pi-spinner"; iconColor = "hub-text-link"
         title = esc(op.message as String)
@@ -933,10 +946,21 @@ private String bannerHtml(String running, String latestPublic, Map op, boolean s
         tone = "p-message-warn"; icon = "fa-solid fa-exclamation-triangle"; iconColor = "hub-text-warning"
         title = "Running ${esc(running)}"
         summary = "The hub's firmware storage did not answer."
+    } else if (standing == "update") {
+        tone = "p-message-info"; icon = "fa-solid fa-circle-arrow-up"; iconColor = "hub-text-link"
+        List<String> avail = []
+        if (publicNewer) avail << "public release ${esc(latestPublic)}"
+        if (betaOffer) avail << "beta ${esc(betaOffer)}"
+        title = "Update available: ${avail.join(' and ')}"
+        summary = "Running ${esc(running)}" + (latestPublic && !publicNewer ? " · Latest public release: ${esc(latestPublic)}" : "")
+    } else if (standing == "unknown") {
+        tone = "p-message-info"; icon = "pi pi-info-circle"; iconColor = "hub-text-link"
+        title = "Running ${esc(running)}"
+        summary = "Latest public release not checked yet"
     } else {
         tone = "p-message-success"; icon = "pi pi-check-circle"; iconColor = "hub-text-success"
-        title = "Running ${esc(running)}"
-        summary = latestPublic ? "Latest public release: ${esc(latestPublic)}" : "Latest public release not checked yet"
+        title = "Up to date: running ${esc(running)}"
+        summary = running == latestPublic ? "The latest public release" : "Newer than the latest public release, ${esc(latestPublic)}"
     }
     return """
 <div class='flex align-items-center justify-content-between gap-3 p-message ${tone} border-round p-3'>

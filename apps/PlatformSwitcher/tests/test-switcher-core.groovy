@@ -1,7 +1,7 @@
 // Copyright (c) 2026 PJ
 // SPDX-License-Identifier: MIT
 // Mode 4 extraction test for the pure helpers of PlatformSwitcher.groovy: version order, version
-// lines, the back catalogue offered for download, and the Diagnostic Tool's "already installed" message.
+// lines, the back catalogue offered for download, the Diagnostic Tool's "already installed" message and the banner standing.
 // Run: groovy apps/PlatformSwitcher/tests/test-switcher-core.groovy      (no hub; ~2 s)
 import groovy.transform.Field
 @Field int pass = 0
@@ -16,7 +16,7 @@ String extract(String name) {
     for (; i < src.length(); i++) { char c = src.charAt(i); if (c == '{') depth++; else if (c == '}') { depth--; if (depth == 0) { i++; break } } }
     return src.substring(start, i)
 }
-String code = ['cmpVersion', 'lineOf', 'isLineDowngrade', 'lineDigits', 'knownLines', 'backCatalogue', 'parseAlreadyInstalled', 'esc'].collect { extract(it) }.join('\n')
+String code = ['cmpVersion', 'lineOf', 'isLineDowngrade', 'lineDigits', 'knownLines', 'backCatalogue', 'parseAlreadyInstalled', 'esc', 'standingOf'].collect { extract(it) }.join('\n')
 def H = new GroovyShell().parse("class H {\n${code}\n}\nreturn H").run()
 
 void t(String name, Closure c) { try { c(); pass++; println "  ok   ${name}" } catch (Throwable e) { fail++; println "  FAIL ${name}\n         ${e.message}" } }
@@ -29,6 +29,14 @@ t('a newer build of the same line') { assert H.cmpVersion('2.5.3.158', '2.5.3.15
 t('equal builds') { assert H.cmpVersion('2.5.3.152', '2.5.3.152') == 0 }
 t('a line sorts before its builds') { assert H.cmpVersion('2.5.3', '2.5.3.152') < 0 }
 t('null is oldest') { assert H.cmpVersion(null, '2.3.4') < 0 }
+
+// --- standingOf: the banner is green only when nothing newer is known ---
+t('a newer public release is an update') { assert H.standingOf('2.5.3.152', '2.5.3.160', null) == 'update' }
+t('a beta offer is an update') { assert H.standingOf('2.5.3.158', '2.5.3.152', '2.5.3.159') == 'update' }
+t('running the latest public release is current') { assert H.standingOf('2.5.3.152', '2.5.3.152', null) == 'current' }
+t('a beta ahead of public with no offer is current') { assert H.standingOf('2.5.3.158', '2.5.3.152', null) == 'current' }
+t('an older line than public is an update') { assert H.standingOf('2.5.2.139', '2.5.3.152', null) == 'update' }
+t('no public check is unknown') { assert H.standingOf('2.5.3.158', null, null) == 'unknown' }
 
 // --- lineOf, lineDigits ---
 t('the line of a build') { assert H.lineOf('2.5.3.158') == '2.5.3' }

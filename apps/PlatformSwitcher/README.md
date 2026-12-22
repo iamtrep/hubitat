@@ -3,7 +3,7 @@ Copyright (c) 2026 PJ
 SPDX-License-Identifier: MIT
 -->
 
-# Platform Switcher
+# Platform Version Switcher
 
 Installs the latest public release, the latest beta or any platform build stored on the hub, from one app page
 
@@ -38,4 +38,4 @@ It does not update other hubs or schedule anything, and it never deletes a store
 ## Install
 
 1. Add `PlatformSwitcher.groovy` in **Apps Code**.
-2. In **Apps**, choose **Add user app** and pick **Platform Switcher**. One instance per hub.
+2. In **Apps**, choose **Add user app** and pick **Platform Version Switcher**. One instance per hub.
