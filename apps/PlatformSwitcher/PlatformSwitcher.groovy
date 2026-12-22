@@ -18,7 +18,7 @@
 
 import groovy.transform.Field
 
-@Field static final String CODE_VERSION = "0.1.4"
+@Field static final String CODE_VERSION = "0.1.5"
 
 @Field static final String HUB_BASE = "http://127.0.0.1:8080"
 
@@ -58,6 +58,7 @@ definition(
 
 preferences {
     page(name: "mainPage")
+    page(name: "historyPage")
 }
 
 // ── Lifecycle ─────────────────────────────────────────────────────────────────────────────
@@ -229,6 +230,11 @@ Map mainPage(Map params = null) {
                     title: "<i class='fa-regular fa-download mr-2' aria-hidden='true'></i>Download the latest build of this line",
                     inputClass: "app-ui-button app-ui-button-secondary"
             }
+        }
+
+        section(title: "<b>Build history</b>") {
+            href "historyPage", title: "Builds this hub has run",
+                description: "From when to when, read from the hub's events"
         }
 
         section(title: "<b>Logging</b>", hideable: true, hidden: true) {
@@ -800,6 +806,19 @@ private Map diagLogin() {
 }
 
 /** A short loopback read for page renders and handlers; null on any failure. */
+/** A JSON list from the main platform (hubGetJson takes only a Map); null when it does not answer one. */
+private List hubGetJsonList(String path, int timeout = 10) {
+    List result = null
+    try {
+        httpGet([uri: HUB_BASE, path: path, contentType: "application/json", timeout: timeout]) { resp ->
+            if (resp.status == 200 && resp.data instanceof List) result = (List) resp.data
+        }
+    } catch (Exception e) {
+        logNet "GET ${path}: ${e.message}"
+    }
+    return result
+}
+
 private Map hubGetJson(String base, String path, int timeout = 10) {
     Map result = null
     try {
@@ -941,6 +960,115 @@ static String parseAlreadyInstalled(String message) {
 
 static String esc(String s) {
     return (s ?: "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+}
+
+// ── Build history ─────────────────────────────────────────────────────────────────────────
+
+Map historyPage() {
+    String running = location.hub.firmwareVersionString
+    List rows = hubGetJsonList("/hub/eventsJson")
+    dynamicPage(name: "historyPage", title: "Build history", install: false, uninstall: false) {
+        section {
+            if (rows == null) {
+                paragraph rawHtml: true, "<div class='hub-text-danger'>The hub did not return its events.</div>"
+                return
+            }
+            List<Map> periods = buildPeriods(rows as List<Map>, running)
+            paragraph rawHtml: true, historyHtml(periods, rows as List<Map>)
+        }
+    }
+}
+
+private String historyHtml(List<Map> periods, List<Map> rows) {
+    TimeZone tz = location.timeZone
+    Closure fmt = { Long ms -> ms == null ? "" : new Date(ms).format("yyyy-MM-dd HH:mm", tz) }
+    Long oldestStart = rows.findAll { it.name == "systemStart" && isBuild(it.value as String) }
+        .collect { eventMs(it.date as String) }.findAll { it != null }.min() as Long
+    Long oldestAny = periods ? (periods.collect { it.from as Long }.findAll { it != null }.min() as Long) : null
+    Map howText = [update: "Hub update", switch: "Switch or restore", unknown: ""]
+    StringBuilder sb = new StringBuilder()
+    sb << "<p>Each row is a build the hub ran, newest first. It comes from the hub's own events, which keep a set " +
+        "number of each kind and none older than the hub's event age limit, so the history goes back only as far as they do. " +
+        "A duration includes the few minutes of each restart.</p>"
+    if (oldestStart != null && periods.any { it.from != null && (it.from as long) < oldestStart }) {
+        sb << "<p>Before ${esc(fmt(oldestStart))} only the hub's own updates are recorded: a switch or restore " +
+            "through the Diagnostic Tool (all of this app's switches) is not visible there.</p>"
+    }
+    if (!periods) { sb << "<p>No build changes are recorded.</p>"; return sb.toString() }
+    sb << "<table class='ps-history'><thead><tr><th>Build</th><th>From</th><th>To</th><th>Duration</th><th>How</th></tr></thead><tbody>"
+    long nowMs = new Date().time
+    periods.each { Map p ->
+        String to = p.open ? "running" : p.to == null ? "unknown" :
+            (p.unrecorded ? "${fmt(p.to as Long)}, then a build not recorded" : fmt(p.to as Long))
+        Long end = p.open ? nowMs : p.to as Long
+        String dur = (p.from != null && end != null) ? formatDuration(end - (p.from as long)) : ""
+        String from = p.from == null ? "unknown" : fmt(p.from as Long)
+        sb << "<tr><td class='font-semibold'>${esc(p.build as String)}</td><td>${esc(from)}</td><td>${esc(to)}</td>" +
+            "<td>${esc(dur)}</td><td>${esc(howText[p.how as String] ?: '')}</td></tr>"
+    }
+    sb << "</tbody></table>"
+    if (oldestAny != null) sb << "<p class='text-color-secondary mt-2'>Unknown before ${esc(fmt(oldestAny))}.</p>"
+    return """<style>
+  .ps-history { border-collapse: collapse; width: 100%; }
+  .ps-history th, .ps-history td { text-align: left; padding: .35rem .75rem .35rem 0; border-bottom: 1px solid var(--surface-border, #444); }
+</style>""" + sb.toString()
+}
+
+static boolean isBuild(String v) { return v != null && v ==~ /\d+\.\d+\.\d+\.\d+/ }
+
+/** An event date as /hub/eventsJson gives it ("2026-12-22T09:50:20.745-0500") in ms; null if unreadable. */
+static Long eventMs(String d) {
+    if (!d) return null
+    try { return new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ").parse(d).time } catch (Exception e) { return null }
+}
+
+/**
+ * The builds the hub ran, newest first, from its systemStart and update events: a period starts at the first
+ * row naming a build other than the current one. Each is [build, from, to, how, open, unrecorded]; from and
+ * to are ms, to is null for the open period. how is "update" when an update row starts it (the hub's own
+ * updater, about 2 min before the restart), "switch" for a systemStart alone (a Diagnostic Tool switch or
+ * restore), "unknown" for the running build added when no row names it. Before the oldest systemStart row
+ * only update rows exist; an update there to the current build means the hub ran a build in between that no
+ * row shows, so the period ends "unrecorded" and a new one starts.
+ */
+static List<Map> buildPeriods(List<Map> rows, String running) {
+    List<Map> evs = rows.findAll { (it.name == "systemStart" || it.name == "update") && isBuild(it.value as String) &&
+            (it.source == null || it.source == "HUB") }
+        .collect { [name: it.name, build: it.value as String, ms: eventMs(it.date as String)] }
+        .findAll { it.ms != null }
+        .sort { a, b -> (a.ms as long) <=> (b.ms as long) ?: (a.name == "update" ? -1 : 1) }
+    Long firstStart = evs.find { it.name == "systemStart" }?.ms as Long
+    List<Map> out = []
+    Map cur = null
+    evs.each { Map e ->
+        boolean beforeStarts = firstStart == null || (e.ms as long) < firstStart
+        boolean repeat = cur != null && e.build == cur.build
+        if (repeat && !(e.name == "update" && beforeStarts)) return
+        if (cur != null) {
+            cur.to = e.ms
+            if (repeat) cur.unrecorded = true
+        }
+        cur = [build: e.build, from: e.ms, to: null, how: e.name == "update" ? "update" : "switch", open: false, unrecorded: false]
+        out << cur
+    }
+    if (cur != null && running && cur.build != running) {
+        cur.to = null
+        out << [build: running, from: null, to: null, how: "unknown", open: true, unrecorded: false]
+    } else if (cur != null) {
+        cur.open = true
+    } else if (running) {
+        out << [build: running, from: null, to: null, how: "unknown", open: true, unrecorded: false]
+    }
+    return out.reverse()
+}
+
+/** A duration for the history table: "2 d 4 h", "3 h 12 min", "7 min". */
+static String formatDuration(long ms) {
+    long min = Math.max(0L, ms) / 60000L
+    long d = min / 1440L, h = (min % 1440L) / 60L, m = min % 60L
+    if (d > 0) return "${d} d ${h} h"
+    if (h > 0) return "${h} h ${m} min"
+    return "${m} min"
 }
 
 // ── HTML ──────────────────────────────────────────────────────────────────────────────────

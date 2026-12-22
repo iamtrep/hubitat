@@ -1,7 +1,7 @@
 // Copyright (c) 2026 PJ
 // SPDX-License-Identifier: MIT
 // Mode 4 extraction test for the pure helpers of PlatformSwitcher.groovy: version order, version
-// lines, the back catalogue offered for download, the Diagnostic Tool's "already installed" message and the banner standing.
+// lines, the back catalogue offered for download, the Diagnostic Tool's "already installed" message, the banner standing and the build history.
 // Run: groovy apps/PlatformSwitcher/tests/test-switcher-core.groovy      (no hub; ~2 s)
 import groovy.transform.Field
 @Field int pass = 0
@@ -16,7 +16,7 @@ String extract(String name) {
     for (; i < src.length(); i++) { char c = src.charAt(i); if (c == '{') depth++; else if (c == '}') { depth--; if (depth == 0) { i++; break } } }
     return src.substring(start, i)
 }
-String code = ['cmpVersion', 'lineOf', 'isLineDowngrade', 'lineDigits', 'knownLines', 'backCatalogue', 'parseAlreadyInstalled', 'esc', 'standingOf'].collect { extract(it) }.join('\n')
+String code = ['cmpVersion', 'lineOf', 'isLineDowngrade', 'lineDigits', 'knownLines', 'backCatalogue', 'parseAlreadyInstalled', 'esc', 'standingOf', 'isBuild', 'eventMs', 'buildPeriods', 'formatDuration'].collect { extract(it) }.join('\n')
 def H = new GroovyShell().parse("class H {\n${code}\n}\nreturn H").run()
 
 void t(String name, Closure c) { try { c(); pass++; println "  ok   ${name}" } catch (Throwable e) { fail++; println "  FAIL ${name}\n         ${e.message}" } }
@@ -87,6 +87,58 @@ t('other messages name nothing') { assert H.parseAlreadyInstalled('Downloading 4
 
 // --- esc ---
 t('HTML is escaped') { assert H.esc("<a href='x'>&") == '&lt;a href=&#39;x&#39;&gt;&amp;' }
+
+// --- buildPeriods: build changes from systemStart and update events (fixture: a C-8 Pro's eventsJson) ---
+List<Map> FIX = new groovy.json.JsonSlurper().parse(new File(new File(getClass().protectionDomain.codeSource.location.path).parentFile, 'fixtures/eventsJson-2026-12-22.json')) as List<Map>
+Closure ev = { String name, String build, String date -> [name: name, value: build, date: date, source: 'HUB'] }
+Closure ms = { String d -> H.eventMs(d) }
+
+t('the fixture gives the builds newest first') {
+    List<Map> p = H.buildPeriods(FIX, '2.5.3.158')
+    assert p*.build == ['2.5.3.158', '2.5.3.157', '2.5.3.158', '2.5.3.157', '2.5.3.158', '2.5.3.152', '2.5.3.158', '2.5.3.156',
+                        '2.5.3.158', '2.5.3.152', '2.5.3.158', '2.5.3.158', '2.5.3.157', '2.5.3.156', '2.5.3.155', '2.5.3.153', '2.5.3.152']
+}
+t('the newest period is open, the running build') {
+    Map p = H.buildPeriods(FIX, '2.5.3.158')[0]
+    assert p.open && p.to == null && p.how == 'switch' && p.from == ms('2026-12-22T09:50:20.745-0500')
+}
+t('an update row starts its period, before the systemStart that follows') {
+    Map p = H.buildPeriods(FIX, '2.5.3.158').find { it.from == ms('2026-12-22T09:14:58.682-0500') }
+    assert p.build == '2.5.3.158' && p.how == 'update' && p.to == ms('2026-12-22T09:44:05.831-0500')
+}
+t('restarts on the same build are not periods') {
+    assert !H.buildPeriods(FIX, '2.5.3.158').any { it.from == ms('2026-12-22T09:17:54.631-0500') || it.from == ms('2026-12-21T17:06:30.140-0500') }
+}
+t('a repeated update before the oldest systemStart ends the period as unrecorded') {
+    List<Map> p = H.buildPeriods(FIX, '2.5.3.158')
+    Map a = p.find { it.from == ms('2026-12-21T14:08:01.310-0500') }
+    assert a.unrecorded && a.to == ms('2026-12-21T17:02:56.641-0500')
+    assert p.find { it.from == ms('2026-12-21T17:02:56.641-0500') }.how == 'update'
+}
+t('the oldest period starts at the oldest row') {
+    Map p = H.buildPeriods(FIX, '2.5.3.158')[-1]
+    assert p.build == '2.5.3.152' && p.how == 'update' && p.from == ms('2026-12-14T15:30:48.678-0500')
+}
+t('a running build no row names is added with an unknown start') {
+    List<Map> p = H.buildPeriods([ev('systemStart', '2.5.3.157', '2026-12-22T09:44:05.831-0500')], '2.5.3.158')
+    assert p[0].build == '2.5.3.158' && p[0].from == null && p[0].open && p[0].how == 'unknown'
+    assert p[1].build == '2.5.3.157' && !p[1].open && p[1].to == null
+}
+t('no rows give the running build alone') {
+    assert H.buildPeriods([], '2.5.3.158')*.build == ['2.5.3.158']
+}
+t('other events and short values are ignored') {
+    List<Map> p = H.buildPeriods([ev('systemStart', '2.5.3', '2026-12-22T09:44:05.831-0500'), ev('localBackup', '2.5.3.1', '2026-12-22T09:45:05.831-0500'),
+                                  ev('systemStart', '2.5.3.158', '2026-12-22T09:50:20.745-0500')], '2.5.3.158')
+    assert p*.build == ['2.5.3.158']
+}
+t('an unreadable date is skipped') { assert H.eventMs('yesterday') == null && H.eventMs(null) == null }
+
+// --- formatDuration ---
+t('minutes') { assert H.formatDuration(7 * 60000L + 59000L) == '7 min' }
+t('hours and minutes') { assert H.formatDuration((3 * 60 + 12) * 60000L) == '3 h 12 min' }
+t('days and hours') { assert H.formatDuration(((2 * 24 + 4) * 60 + 30) * 60000L) == '2 d 4 h' }
+t('a negative span is zero') { assert H.formatDuration(-5000L) == '0 min' }
 
 println "${pass} passed, ${fail} failed"
 if (fail) System.exit(1)
