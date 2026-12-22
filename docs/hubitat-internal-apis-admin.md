@@ -146,6 +146,8 @@ These `GET` requests change a hub setting or start work on the hub:
   - and also for a well-formed time sent as `time=…` and for an ISO instant sent as JSON *(probed 2.5.0.159–2.5.3.146, C-8 Pro)*,
   - or as form *(probed 2.5.3.146, C-8 Pro)*.
   - A `GET` on either path is a 404 *(probed 2.5.0.159–2.5.3.146, C-7 and C-8 Pro)*.
+  - `updateTimeJson` drops the milliseconds: `…T02:37:39.602Z` left the clock about 620 ms behind, measured against NTP right after, and `…07.338Z` about 340 ms behind. Neither path sets the clock finer than a second, so send the time on a whole-second boundary *(probed 2.5.3.157, C-8 Pro, throwaway app on loopback)*.
+  - `updateTime` also takes the body as `Content-Type: text/plain`: from an app's `asynchttpPost` on loopback it answered `time changed successfully`, and the clock moved by the requested 462 ms to within 39 ms of NTP *(probed 2.5.3.157, C-8 Pro, throwaway app)*.
 
 ## Hub variables admin API
 
