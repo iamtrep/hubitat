@@ -11,12 +11,12 @@ A hub enrolled in the beta program sees only beta builds on its Check for Update
 
 ## What it does
 
-1. **Install the latest public release.** Downloads it if the hub does not have it yet, then asks before switching to it. The switch goes to an older or a newer build than the running one. Download without switching stores it and shows which build it is.
+1. **Install the latest public release.** Asks first, then downloads it if the hub does not have it and switches to it; one answer covers both. The switch goes to an older or a newer build than the running one. Download without switching stores it and shows which build it is. On the latest public release the section only offers Check again.
 2. **Install the latest beta.** Shown when the hub offers a beta update. It uses the Check for Updates page's own request, for this hub only.
-3. **Switch to a stored build.** Lists the builds kept on the hub, marked Running, Older or Newer, Latest public, and Protected (rollback), the build the hub keeps and will not delete.
+3. **Switch to a stored build.** Lists the builds kept on the hub, marked Running, Older or Newer, Latest public, and Protected (rollback), the build the hub keeps and will not delete. The hub does not say which builds are betas, so the app marks only what it can establish: Beta for a build newer than the latest public release, Public for the Diagnostic Tool's stable release and for builds it downloaded through an older line. Any other build has no mark; hover its number for why.
 4. **Download an older version line.** Stores the latest build of a line from the back catalogue, such as 2.4.4, so you can switch to it. The back catalogue is every line older than the Diagnostic Tool's latest stable release; that line and newer ones are not served this way.
 
-Every switch or update restarts the hub, so it goes through a confirmation with the from and to builds, which expires after 10 minutes. The page reports the result once the hub is back. If the hub does not come back, the Diagnostic Tool at `http://<hub address>:8081` can restore a build.
+Every switch or update restarts the hub, so it goes through a confirmation with the from and to builds, which expires after 10 minutes. While it runs, the page shows only its progress and a button to stop: Cancel before the request goes out, Stop waiting after, with a line on what that can and cannot undo. A beta download can be cancelled on Settings, Check for Updates. During the restart the page shows a restart notice (for a beta update, the hub's own restart page) and comes back by itself; it reports the result once the hub is back. If the hub does not come back, the Diagnostic Tool at `http://<hub address>:8081` can restore a build.
 
 A switch to an older version line, such as 2.5.3 to 2.4.4, also asks you to tick that you have a backup: apps and drivers that need a newer platform may stop working there. Below 2.5.3.130 this app cannot list stored builds, so the way back from there is the Diagnostic Tool.
 
