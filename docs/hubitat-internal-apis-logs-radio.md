@@ -143,6 +143,7 @@ A LAN request to `/apps/api/{id}/…` for a missing app returns HTTP 404 `{"erro
 
 ## Radio health and topology
 
+- The C-8's Zigbee radio is a Silicon Labs EFR32MG21A020F1024IM32-BR *(staff: mike.maxwell, [forum post 68](https://community.hubitat.com/t/thoughts-on-c8-and-the-release-too-soon/115426/68), 2023-03-23)*. That post names the C-8 only, not the C-8 Pro.
 
 - The radio **detail** endpoints (`/hub/zigbeeDetails/json`, `/hub/zwaveDetails/json`, `/hub/zigbee/getChildAndRouteInfoJson`, the `healthStatus` probes above) read **cached** state — they do NOT poke the radio chip, so calling them is cheap and safe *(unmarked)*. `getChildAndRouteInfoJson` is the exception: it can return empty tables while the hub rebuilds them (see its bullet above) *(probed 2.5.2.139, C-7)*.
   - Reading `/hub/zigbeeDetails/json` every 5 s for 5 minutes (57 reads) brought no ZDO frame onto `/zigbeeLogsocket` and did not change a device's frame rate: a chatty sensor sent 17 frames in the 5 minutes before, 17 during and 16 after. Every read answered `ONLINE`, `healthy` true, in 163 to 234 ms. A query from the hub to its own radio chip would not show on that socket, so this does not show the read never touches the chip *(probed 2.5.3.156, C-8 Pro, 4-device mesh)*.
