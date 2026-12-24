@@ -17,8 +17,9 @@
  *            Gen2 = 0x1233, Gen3 = 0x1407. Writing FF03 with the wrong mfg code is
  *            rejected as Unsupported Attribute. Gen3 also moved LED brightness out of
  *            FF03 to genBasic (0x0000) attr 0xFF01. See mfgCode()/isGen3().
- *            Gen3 adds power rise/drop report thresholds (0x0040/0x0041) and metering-only
- *            mode (0x0050); firmware before 1.00.63 accepts writes to them and ignores them.
+ *            Gen3 adds power rise/drop thresholds (0x0040/0x0041), whose crossings send
+ *            On/Off commands rather than power reports, and metering-only mode (0x0050);
+ *            firmware before 1.00.63 accepts writes to them and ignores them.
  *
  *  v0.0.13 A switch report is digital only when it is the value a command asked for
  */
@@ -214,10 +215,10 @@ metadata {
             if (device && isGen3()) {
                 input(name: "prefPowerRiseThreshold", type: "number", title: "<b>Power Rise Alert (W)</b>",
                       range: "1..3200", defaultValue: 3200,
-                      description: "Report power at once when it rises by this many watts. 3200 = off. Plug firmware 1.00.63 or later.")
+                      description: "When power rises by this many watts, the plug sends an On command to the hub or a bound device; it does not report power sooner. 3200 = off. Plug firmware 1.00.63 or later.")
                 input(name: "prefPowerDropThreshold", type: "number", title: "<b>Power Drop Alert (W)</b>",
                       range: "1..3200", defaultValue: 3200,
-                      description: "Report power at once when it drops by this many watts. 3200 = off. Plug firmware 1.00.63 or later.")
+                      description: "When power drops by this many watts, the plug sends an Off command to the hub or a bound device; it does not report power sooner. 3200 = off. Plug firmware 1.00.63 or later.")
                 input(name: "prefMeteringOnly", type: "bool", title: "<b>Metering Only Mode</b>",
                       defaultValue: false,
                       description: "Keeps the relay on: the plug only measures, and on/off has no effect. Plug firmware 1.00.63 or later.")

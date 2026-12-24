@@ -493,7 +493,21 @@ On a 3RSP02064Z with plug firmware 1.00.63, writes to `powerRiseThreshold` and `
 
 Read with manufacturer code `0x1407` after the update: both thresholds 3200 W, `meteringOnlyMode` 0, the two countdowns (`0x0001`, `0x0002`) 0, and LED brightness (Basic `0xFF01`) 2 *(probed 2.5.3.133, C-7, plug firmware 1.00.63)*.
 
-Whether the plug now keeps a `meteringOnlyMode` write, and whether a threshold crossing sends power at once, was not tested *(inferred: not written or exercised in that probe)*.
+On plug firmware 1.00.63, 10 W written to both thresholds read back as 10 W, and 3200 W written back read 3200 W *(probed 2.5.3.158, C-8 Pro, plug firmware 1.00.63, `/zigbeeLogsocket`)*.
+
+LED brightness (Basic `0xFF01`, UINT8, manufacturer code `0x1407`) is writable on plug firmware 1.00.63: 50 returned Success and read back 50, and 2 written back read 2 *(probed 2.5.3.158, C-8 Pro, plug firmware 1.00.63, `/zigbeeLogsocket`)*. On 1.00.47 the same write was refused with Unsupported Attribute (`0x86`) *(probed firmware not recorded, plug firmware 1.00.47)*.
+
+On plug firmware 1.00.63, Read Reporting Configuration returns all six records a driver configures, RMS voltage (`0x0B04`/`0x0505`) included, each as written *(probed 2.5.3.158, C-8 Pro, plug firmware 1.00.63, `/zigbeeLogsocket`)*. On 1.00.47 the RMS voltage record never answered in three runs *(probed firmware not recorded, plug firmware 1.00.47)*.
+
+On plug firmware 1.00.63, `meteringOnlyMode` 1 is kept (read back 1) and closes the relay at once, with an OnOff report of on. While it is set, an Off command gets a Success default response and the relay stays on. Writing 0 leaves the relay on until the next Off *(probed 2.5.3.158, C-8 Pro, plug firmware 1.00.63, `/zigbeeLogsocket`)*.
+
+On plug firmware 1.00.63 a power threshold crossing sends a cluster-specific On/Off command, not a power report *(probed 2.5.3.158, C-8 Pro, plug firmware 1.00.63, `/zigbeeLogsocket`, one off/on cycle at each setting)*:
+
+- The command has frame control `0x11`: `0x01` On for a rise, `0x00` Off for a drop, unicast to the hub's endpoint 01 *(probed 2.5.3.158, C-8 Pro, plug firmware 1.00.63, `/zigbeeLogsocket`)*.
+- Setup: both thresholds 1 W, active power reportable change 1500 W, a 2–5 W load. The cycle sent no active power report, three Off commands after the relay opened, and ten On and Off commands in the 18 s after it closed, as the load settled *(probed 2.5.3.158, C-8 Pro, plug firmware 1.00.63, `/zigbeeLogsocket`)*.
+- At 3200 W the same cycle sent no command *(probed 2.5.3.158, C-8 Pro, plug firmware 1.00.63, `/zigbeeLogsocket`)*.
+
+With the thresholds at 3200 W and a reportable change of 1 W, active power was reported within 4 s of the relay closing and then on each change, at the 10 s minimum interval, so the factory thresholds do not hold back standard power reports *(probed 2.5.3.158, C-8 Pro, plug firmware 1.00.63, `/zigbeeLogsocket`)*.
 
 Gen3 firmware history for the `3RSP02064Z` (US), as the vendor's firmware page lists it; the UK `3RSPU01080Z` has only 1.00.47 there:
 
