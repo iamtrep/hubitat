@@ -1165,8 +1165,12 @@ def run_case(case, rig, t, app_instance_label, caps, clock=None, prev=None):
     all hold, and fails as hung when the guard (wait_seconds, at least 60 s)
     passes first. Negatives are judged at the `until` marker, or after the
     `timing` window; a negative with neither is judged after `wait_seconds`, as
-    before, with a warning. The log guard of the previous case (`prev`) is
-    judged at this case's mark. Returns this case's Pending guard.
+    before, with a warning. `within_s` and `not_before_s` bound, from the end of
+    the actions, the time at which all positives first hold: a case whose timing
+    is the behaviour under test (a delay, a bypass, a timer) says so, and the
+    hang guard stays a guard everywhere else. Detection on a hub lags the fact by
+    up to one poll (0.25 s) plus a read, so a hub spec leaves that margin. The
+    log guard of the previous case (`prev`) is judged at this case's mark. Returns this case's Pending guard.
 
     Every duration the spec declares passes on the target's clock: slept on a
     hub, moved on a sim's clock (SimClock), where each wait also ends on
@@ -1208,12 +1212,21 @@ def run_case(case, rig, t, app_instance_label, caps, clock=None, prev=None):
         window = wait               # nothing to await: the log guard's window only
     else:
         window = None
+    within, not_before = case.get("within_s"), case.get("not_before_s")
+    bounded = within is not None or not_before is not None
+    if bounded and not positives:
+        t.fail(f"{name}: within_s/not_before_s need a positive to time")
+        bounded = False
+    if bounded and window is not None:
+        t.fail(f"{name}: within_s/not_before_s cannot follow a slept timing window")
+        bounded = False
     t.info(f"{len(positives)} positive(s) awaited; {len(negatives)} negative(s)"
            + (f" judged at {until}" if marker else f" after a {window:g}s window" if window is not None else ""))
 
     run_steps(case.get("actions") or [], "action", rig, t, clock, caps, spacing, app_instance_label)
     if window is not None:
         clock.declared(window)
+    started = clock.now() if bounded else None
 
     logv, evtv = caps.views(pos)
     values = {}
@@ -1234,10 +1247,21 @@ def run_case(case, rig, t, app_instance_label, caps, clock=None, prev=None):
                 return False
         return True
 
-    guard = max(float(wait), AWAIT_GUARD_S)
-    if not await_until(check, guard, clock):
+    guard = max(float(wait), AWAIT_GUARD_S, float(within or 0) + 5)
+    held = await_until(check, guard, clock)
+    if not held:
         t.fail(f"hung: positives or marker not seen after {guard:g}s ({len(positives)} positive(s)"
                + (f", marker {until}" if marker else "") + ")")
+    elif bounded:
+        took = clock.now() - started
+        bounds = ", ".join(x for x in (f"not before {float(not_before):g}s" if not_before is not None else "",
+                                       f"within {float(within):g}s" if within is not None else "") if x)
+        if within is not None and took > float(within):
+            t.fail(f"{name}: positives held after {took:.2f}s, later than within_s {float(within):g}")
+        elif not_before is not None and took < float(not_before):
+            t.fail(f"{name}: positives held after {took:.2f}s, earlier than not_before_s {float(not_before):g}")
+        else:
+            t.ok(f"{name}: positives held after {took:.2f}s ({bounds})")
     # The marker's own stream is judged up to the marker; the other up to now.
     end = caps.position()
     if marker is not None and marker[0] in ("log", "event"):

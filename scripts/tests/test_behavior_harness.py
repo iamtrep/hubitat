@@ -684,3 +684,49 @@ if __name__ == "__main__":
             failed += 1
     print(f"\n{passed} passed, {failed} failed")
     sys.exit(1 if failed else 0)
+
+
+# ── within_s / not_before_s: a case whose timing is the behaviour ─────────
+
+def _timed(delay, **bounds):
+    react = {("test-pump", "on"): [(delay, lambda r: r.set("test-pump-active", "switch", "on"))]}
+    case = {"name": "c", "actions": [{"device": "test-pump", "command": "on"}], "wait_seconds": 1,
+            "assert": [{"device": "test-pump-active", "attribute": "switch", "value": "on"}], **bounds}
+    return run([case], react, attrs={("test-pump-active", "switch"): "off"})
+
+
+def test_within_passes_when_positives_hold_in_time():
+    t, _, _ = _timed(1.0, within_s=1.5)
+    assert (t.failed, t.warnings) == (0, 0), out(t)
+    assert "positives held after" in out(t)
+
+
+def test_within_fails_a_positive_that_holds_late():
+    t, ft, _ = _timed(2.0, within_s=1.5)
+    assert t.failed == 1 and "later than within_s 1.5" in out(t), out(t)
+    assert ft.t < 3                     # it still ends on the fact, not at the guard
+
+
+def test_without_bounds_a_late_positive_still_passes():
+    t, _, _ = _timed(2.0)
+    assert t.failed == 0, out(t)
+
+
+def test_not_before_fails_a_positive_that_holds_early():
+    t, _, _ = _timed(1.0, not_before_s=1.8)
+    assert t.failed == 1 and "earlier than not_before_s 1.8" in out(t), out(t)
+    t, _, _ = _timed(2.0, not_before_s=1.8, within_s=2.5)
+    assert t.failed == 0, out(t)
+
+
+def test_bounds_need_a_positive_and_no_slept_window():
+    case = {"name": "c", "actions": [{"device": "test-pump", "command": "on"}], "within_s": 1,
+            "timing": {"window_s": 1, "reason": "r"},
+            "assert_logs": [{"pattern": "x", "negate": True}]}
+    t, _, _ = run([case])
+    assert "need a positive to time" in out(t)
+
+
+def test_a_long_within_raises_the_hang_guard():
+    t, ft, _ = _timed(70.0, within_s=80)
+    assert t.failed == 0, out(t)
