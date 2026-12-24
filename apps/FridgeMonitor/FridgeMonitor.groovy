@@ -5,8 +5,8 @@
  Fridge Monitor
 
  Models one refrigerator or freezer from its smart plug's power readings, plus optional door
- contacts, as a state machine: compressor starts that work or trip, runs, defrosts, the door.
- Sends its own alerts (door ajar, long run, stalled, relay trip, ...) and keeps the evidence of
+ contacts and a temperature sensor, as a state machine: compressor starts that work or trip, runs,
+ defrosts, the door. Sends its own alerts (door ajar, long run, warm and not cooling, ...) and keeps the evidence of
  aging (failed-start share, quick restarts, duty cycle) on a "Fridge State" device.
 */
 
@@ -14,7 +14,7 @@ import groovy.transform.CompileStatic
 import groovy.transform.Field
 import java.nio.file.AccessDeniedException
 
-@Field static final String CODE_VERSION = "0.2.1"
+@Field static final String CODE_VERSION = "0.3.0"
 
 definition(
     name: "Fridge Monitor",
@@ -23,7 +23,7 @@ definition(
     description: "A fridge's compressor starts, runs, defrosts and door from its plug's power and door contacts, with alerts",
     menu: "Automations", // new in platform 2.5.0
     category: "Convenience",
-    // Power readings, contact and switch events and the app's timers all read and write the same
+    // Power and temperature readings, contact and switch events and the app's timers all read and write the same
     // episode state (the open attempt, run, defrost and door timers). The plug reports at most
     // every 10 s and each handler is short, so one at a time costs nothing.
     singleThreaded: true,
@@ -35,6 +35,7 @@ definition(
 @Field static final Map ALERTS = [
     doorAjar   : [title: 'Door ajar', on: true],
     longRun    : [title: 'Long run', on: true],
+    warmNotCooling: [title: 'Warm and not cooling', on: true],
     notCooling : [title: 'Not cooling', on: true],
     stalled    : [title: 'Stalled after a trip', on: true],
     burst      : [title: 'Failed starts in a row', on: true],
@@ -64,6 +65,7 @@ Map mainPage() {
         section("Devices") {
             input "plug", "capability.powerMeter", title: "The fridge's plug (power meter)", required: true
             input "contacts", "capability.contactSensor", title: "Door contacts (optional)", multiple: true, required: false
+            input "tempSensor", "capability.temperatureMeasurement", title: "Temperature sensor in the fridge (optional)", required: false, submitOnChange: true
             input "notifyDevices", "capability.notification", title: "Notification devices", multiple: true, required: false
             input "notifyOn", "bool", title: "Send notifications (off: alerts only go on the device's alert attribute)", defaultValue: true
         }
@@ -87,6 +89,7 @@ Map mainPage() {
             input "ajarMinutes", "number", title: "Door ajar after (min)", defaultValue: 3, range: "1..120", required: true, width: 4
             input "ajarRepeatMinutes", "number", title: "Repeat door ajar every (min, 0: once)", defaultValue: 10, range: "0..240", required: true, width: 4
             input "longRunMinutes", "number", title: "Long run: at least (min; raised to 1.5 × the 28-day p99)", defaultValue: 120, range: "10..1440", required: true, width: 4
+            if (tempSensor) input "warmLimit", "decimal", title: "Warm: above (${tempUnit()})", defaultValue: warmDefaults().limit, required: true, width: 4
             input "notCoolingMinutes", "number", title: "Not cooling after (min)", defaultValue: 180, range: "10..1440", required: true, width: 4
             input "stallMinutes", "number", title: "Stalled after a trip (min)", defaultValue: 20, range: "1..240", required: true, width: 4
             input "burstCount", "number", title: "Failed starts in a row", defaultValue: 3, range: "2..20", required: true, width: 4
@@ -106,6 +109,7 @@ String statusHtml() {
     Map day = state.day as Map
     StringBuilder h = new StringBuilder("<p><b>${esc(st.fs ?: 'not known yet')}</b>, door ${esc(st.door)}")
     if (st.reportAt) h << " · last reading ${((now() - (st.reportAt as long)).intdiv(1000L))} s ago"
+    if (tempSensor && st.tempV != null) h << " · ${st.tempV} ${tempUnit()}${st.warm ? ', warm' : ''}"
     List active = (st.alerts as Map).keySet().findAll { alertOn(it as String) }.toList()
     if (active) h << " · <b>alert: ${esc(active.collect { ALERTS[it]?.title ?: it }.join(', '))}</b>"
     h << "</p>"
@@ -154,10 +158,16 @@ void initialize() {
         state.day = fold.day
         logWarn "a day closed twice in one night: its last row is back in the open day"
     }
+    // Another sensor, or none: the old one's readings and warm episode say nothing any more.
+    String tempId = tempSensor?.id?.toString()
+    if (state.tempId != tempId) { resetTemp(state.fridge as Map); state.tempId = tempId }
     if (fresh) seedFromPlug()
+    seedFromSensor()
     subscribe(plug, "power", "powerHandler", [filterEvents: false])
     if (plug.hasCapability("Switch")) subscribe(plug, "switch", "switchHandler")
     if (contacts) subscribe(contacts, "contact", "contactHandler")
+    // Every report counts, a repeated value too: it shows the sensor is alive.
+    if (tempSensor) subscribe(tempSensor, "temperature", "tempHandler", [filterEvents: false])
     subscribe(location, "systemStart", "systemStartHandler")
     // Fixed per instance, so saving the app keeps the time; spread between 00:05 and 00:54.
     long n = app.id as long
@@ -173,11 +183,20 @@ void seedFromPlug() {
     if (s?.value != null && s?.date != null) run([type: 'power', v: s.value, t: s.date.time as long], "the plug's current reading")
 }
 
+// The same for the temperature, when it is newer than the last one taken.
+void seedFromSensor() {
+    def s = tempSensor?.currentState("temperature")
+    if (s?.value == null || s?.date == null) return
+    long t = s.date.time as long
+    if (t > (((state.fridge as Map).tempAt ?: 0L) as long)) run([type: 'temp', v: s.value, t: t], "the sensor's current reading")
+}
+
 void systemStartHandler(evt) {
     checkVersion()
     // Readings during the restart were lost: an open run or defrost is dropped unrecorded.
     resetAfterGap(state.fridge as Map)
     seedFromPlug()
+    seedFromSensor()
     run([type: 'tick'], "hub restart")
 }
 
@@ -217,8 +236,20 @@ Map currentCfg() {
             noDefrostMs: alertOn('noDefrost') ? mins(settings.noDefrostHours, 36) * 60L : null,
             hasContacts: contacts as boolean, quickMs: 120000L,
             stepLo: dec(settings.stepLo, 30), stepHi: dec(settings.stepHi, 50), rampMs: 30000L, startCheckMs: 75000L,
-            lightMarginW: 15G, pendMs: 120000L]
+            lightMarginW: 15G, pendMs: 120000L] + warmCfg()
 }
+
+// The warm-and-not-cooling settings, in the hub's temperature unit.
+Map warmCfg() {
+    if (!tempSensor) return [:]
+    Map d = warmDefaults()
+    return [warmLimit: dec(settings.warmLimit, d.limit), warmFall: d.fall, warmClear: d.clear,
+            warmGraceMs: 30 * 60000L, warmWindowMs: 90 * 60000L, warmAvgMs: 15 * 60000L, tempUnit: tempUnit(), tempHolds: alertOn('warmNotCooling')]
+}
+
+Map warmDefaults() { location.temperatureScale == 'F' ? [limit: 43G, fall: 1.35G, clear: 0.9G] : [limit: 6G, fall: 0.75G, clear: 0.5G] }
+
+String tempUnit() { "°${location.temperatureScale}" }
 
 BigDecimal dec(Object v, Number d) { numOrNull(v) ?: new BigDecimal(d.toString()) }
 
@@ -234,6 +265,12 @@ void powerHandler(evt) {
     checkVersion()
     logEvt "${evt.value} W"
     run([type: 'power', v: evt.value, t: evt.date.time as long], "reading")
+}
+
+void tempHandler(evt) {
+    checkVersion()
+    logEvt "${evt.displayName} ${evt.value} ${tempUnit()}"
+    run([type: 'temp', v: evt.value, t: evt.date.time as long], "temperature")
 }
 
 void switchHandler(evt) {
@@ -296,6 +333,9 @@ void apply(List<Map> fx, String why) {
                 break
             case 'relay':
                 logInfo "plug switch ${e.value}"
+                break
+            case 'longHeld':
+                logInfo "compressor running for ${e.minutes} min; no long-run alert while the temperature is in range or falling"
                 break
             case 'opening':
                 logDebug "door opening ${new Date(e.start as long).format('HH:mm:ss', location.timeZone)}, ${(((e.end as long) - (e.start as long)) / 1000).intValue()} s${e.light ? ', by the light' : ''}"
@@ -487,10 +527,10 @@ Map newFridge(List doorIds = []) {
             ajarWhy: null, alerts: [:], lightOk: true, contactOk: true,
             lastV: null, lightAt: null, lightStep: false, lightHeld: false, lightLevel: null, lightBase: null, lightCheckAt: null, lightCheckFrom: null,
             lightOffAt: null, runLevels: [], levelSpan: null, runSpanEnd: null, openAt: null, openContact: false,
-            openStep: false, openRamp: false, pend: []]
+            openStep: false, openRamp: false, pend: [], tempV: null, tempAt: null, warm: null, longHeld: null]
 }
 
-// One input into the fridge model. input.type is 'power' [v, t], 'contact' [door, value, t],
+// One input into the fridge model. input.type is 'power' [v, t], 'temp' [v, t], 'contact' [door, value, t],
 // 'switch' [value, t, commanded] or 'tick' [t]. Returns [st: Map, fx: List<Map>, wakeAt: Long].
 // Effects (fx), each a Map with key e:
 //   attr     [name, value]                    an attribute changed
@@ -501,11 +541,13 @@ Map newFridge(List doorIds = []) {
 //   relay    [value, t]
 //   alert    [name, on, t, repeat, text]       raised, repeated or cleared
 //   refresh  [t]                              ask the plug for a reading
+//   longHeld [t, minutes]                     a run past the long-run limit, held back by the temperature
 //   opening  [start, end, light]              a door opening ended; light: seen by the light alone
 Map stepFridge(Map st, Map input, Map cfg, long now) {
     List<Map> fx = []
     String type = input.type
     if (type == 'power') onPower(st, numOrNull(input.v), input.t as long, cfg, fx)
+    else if (type == 'temp') onTemp(st, numOrNull(input.v), input.t as long, cfg, fx)
     else if (type == 'contact') onContact(st, input.door.toString(), input.value as String, input.t as long, cfg, fx)
     else if (type == 'switch') onSwitch(st, input.value as String, input.t as long, input.commanded == true, fx)
     evalTime(st, cfg, now, fx)
@@ -556,6 +598,76 @@ void onPower(Map st, BigDecimal v, long t, Map cfg, List<Map> fx) {
     }
 }
 
+// ── Warm and not cooling ──
+// A warm episode (st.warm) starts at a reading above warmLimit and ends at one warmClear or more
+// under it, so a fridge that hovers at the limit stays in one episode. Its first warmGraceMs are
+// for warming up, after a load for example. From then on, the temperature must be warmFall or
+// more below what it was warmWindowMs before, each an average over warmAvgMs: a sensor's readings
+// jump by a few tenths, and two single ones can look level in a fridge that cools. A defrost warms the fridge, so the wait starts
+// again at its end. warm.from is where the wait starts, null when a restart hid a defrost's end;
+// warm.temps holds the readings the window can still reach.
+void onTemp(Map st, BigDecimal v, long t, Map cfg, List<Map> fx) {
+    if (v == null || cfg.warmLimit == null) return
+    st.tempV = v
+    st.tempAt = t
+    BigDecimal limit = cfg.warmLimit as BigDecimal
+    if (st.warm == null) {
+        if (v > limit) st.warm = [at: t, from: t, temps: [[t, v]]]
+    } else if (v <= limit - (cfg.warmClear as BigDecimal)) {
+        st.warm = null
+        clearAlert(st, 'warmNotCooling', t, fx)
+    } else {
+        Map w = st.warm as Map
+        List<List> l = (w.temps as List<List>) + [[t, v]]
+        // The last reading at or before the oldest time averaged still stands there; older ones do not count.
+        int i = l.findLastIndexOf { (it[0] as long) <= t - (cfg.warmWindowMs as long) - (cfg.warmAvgMs as long) }
+        w.temps = i > 0 ? l.drop(i) : l
+    }
+}
+
+// The sensor has reported lately, so its last reading can be judged.
+boolean tempLive(Map st, Map cfg, long now) {
+    return cfg.warmLimit != null && st.tempAt != null && now - (st.tempAt as long) < (cfg.silentMs as long)
+}
+
+void evalWarm(Map st, Map cfg, long now, List<Map> fx) {
+    Map w = st.warm as Map
+    if (w == null || cfg.warmLimit == null) return
+    if (w.from == null) w.from = now
+    if (!warmJudged(st) || !tempLive(st, cfg, now) || now < warmFirstCheck(w, cfg)) return
+    BigDecimal before = avgTemp(w, now - (cfg.warmWindowMs as long), cfg.warmAvgMs as long)
+    BigDecimal v = avgTemp(w, now, cfg.warmAvgMs as long)
+    if (before - v >= (cfg.warmFall as BigDecimal)) return
+    Closure show = { BigDecimal x -> "${x.setScale(1, BigDecimal.ROUND_HALF_UP)} ${cfg.tempUnit}" }
+    raiseAlert(st, 'warmNotCooling', now, "compressor ${st.runGood ? 'running' : 'off'}, ${show(v)} now, ${show(before)} ${(cfg.warmWindowMs as long).intdiv(60000L)} min ago".toString(), fx)
+}
+
+// The mean temperature over the span ms up to end, each reading standing until the next.
+BigDecimal avgTemp(Map w, long end, long span) {
+    List<List> l = w.temps as List<List>
+    BigDecimal sum = 0G
+    for (int i = 0; i < l.size(); i++) {
+        long from = i == 0 ? end - span : Math.max(end - span, l[i][0] as long)
+        long to = i + 1 < l.size() ? Math.min(end, l[i + 1][0] as long) : end
+        if (to > from) sum += numOrNull(l[i][1]) * (to - from)
+    }
+    return sum / span
+}
+
+// Whether the episode is open to the check: not during a defrost, and not once it has alerted.
+boolean warmJudged(Map st) {
+    return st.warm != null && (st.span as Map)?.band != 'defrost' && !(st.alerts as Map).warmNotCooling
+}
+
+long warmFirstCheck(Map w, Map cfg) { (w.from as long) + (cfg.warmGraceMs as long) + (cfg.warmWindowMs as long) }
+
+// Forget the temperature: the sensor was changed or removed.
+Map resetTemp(Map st) {
+    st.tempV = null; st.tempAt = null; st.warm = null
+    (st.alerts as Map).remove('warmNotCooling')
+    return st
+}
+
 // The span that ends at t, when a reading in another band arrives.
 void closeSpan(Map st, Map sp, long t, Map cfg, List<Map> fx) {
     String band = sp.band
@@ -576,6 +688,7 @@ void closeSpan(Map st, Map sp, long t, Map cfg, List<Map> fx) {
         st.defrostOn = false
         st.recoveryNext = true
         st.lastDefrostEnd = t
+        if (st.warm != null) (st.warm as Map).from = t
         clearAlert(st, 'defrostLong', t, fx)
     }
     if (band == 'run') {
@@ -816,8 +929,16 @@ void evalTime(Map st, Map cfg, long now, List<Map> fx) {
         else if (sp != null && (sp.band == 'light' || (sp.band == 'run' && st.lightOn && st.lightLevel != null))) { st.contactOpenOk = true; st.lightOk = true }
     }
 
+    evalWarm(st, cfg, now, fx)
+    // A long run matters only if the fridge does not cool, which a live sensor shows: then the
+    // warm-and-not-cooling alert speaks for the run.
     if (st.runGood && now - (st.runStart as long) >= (cfg.longRunMs as long)) {
-        raiseAlert(st, 'longRun', now, "running for ${(now - (st.runStart as long)).intdiv(60000L)} min", fx)
+        long ran = (now - (st.runStart as long)).intdiv(60000L)
+        if (!(cfg.tempHolds && tempLive(st, cfg, now))) raiseAlert(st, 'longRun', now, "running for ${ran} min", fx)
+        else if (st.longHeld != st.runStart && !(st.alerts as Map).longRun) {
+            st.longHeld = st.runStart
+            fx << [e: 'longHeld', t: now, minutes: ran]
+        }
     }
     if (st.trippedAt != null && now - (st.trippedAt as long) >= (cfg.stallMs as long)) {
         raiseAlert(st, 'stalled', now, 'no good start since the compressor tripped', fx)
@@ -934,6 +1055,7 @@ long idleSince(Map st) {
 // dropped without being recorded, since their ends were not seen. The next reading starts over.
 Map resetAfterGap(Map st) {
     st.span = null; st.att = null; st.attemptAt = null; st.runGood = false; st.runStart = null
+    if (st.defrostOn && st.warm != null) (st.warm as Map).from = null   // its end was not seen: the wait starts at the next check
     st.defrostOn = false; st.lightOn = false; st.refreshAt = null
     st.lightAt = null; st.lightStep = false; st.lightLevel = null; st.lightBase = null; st.lightCheckAt = null; st.lightCheckFrom = null
     st.lastV = null; st.pend = []; st.lightHeld = false
@@ -960,7 +1082,15 @@ Long nextWake(Map st, Map cfg, long now) {
     if (cfg.hasContacts && anyContactOpen(st) && st.contactOpenOk == null) w << (st.contactOpenAt as long) + (cfg.lightCheckMs as long)
     if (st.refreshAt != null) w << (st.refreshAt as long) + (cfg.refreshWaitMs as long)
     if (st.ajar && cfg.ajarRepeatMs) w << (st.ajarNext as long)
-    if (st.runGood && !(st.alerts as Map).longRun) w << (st.runStart as long) + (cfg.longRunMs as long)
+    if (st.runGood && !(st.alerts as Map).longRun) {
+        w << (st.runStart as long) + (cfg.longRunMs as long)
+        if (cfg.tempHolds && st.tempAt != null) w << (st.tempAt as long) + (cfg.silentMs as long)
+    }
+    // From the first check on, the averages move with time: every minute, only in a warm episode.
+    if (cfg.warmLimit != null && warmJudged(st) && (st.warm as Map).from != null) {
+        long first = warmFirstCheck(st.warm as Map, cfg)
+        w << (now < first ? first : first + ((now - first).intdiv(60000L) + 1L) * 60000L)
+    }
     if (st.trippedAt != null && !(st.alerts as Map).stalled) w << (st.trippedAt as long) + (cfg.stallMs as long)
     if (st.reportAt != null && !(st.alerts as Map).plugSilent) w << (st.reportAt as long) + (cfg.silentMs as long)
     if (cfg.notCoolingMs && idleSince(st) > 0 && !st.runGood && !(st.alerts as Map).notCooling) w << idleSince(st) + (cfg.notCoolingMs as long)

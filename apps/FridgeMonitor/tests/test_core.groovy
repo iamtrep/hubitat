@@ -29,7 +29,8 @@ Map cfg(String fridge, Map over = [:]) {
              settleMs: 20 * S, defrostSettleMs: 120 * S, tripWindowMs: 30 * S, ajarMs: 3 * MIN, ajarRepeatMs: 10 * MIN,
              refreshWaitMs: 30 * S, lightCheckMs: 10 * S, longRunMs: 120 * MIN, stallMs: 20 * MIN, silentMs: 75 * MIN,
              burstCount: 3, notCoolingMs: 3 * 60 * MIN, noDefrostMs: null, defrostLongMs: 15 * MIN, hasContacts: false,
-             stepLo: 30G, stepHi: 50G, rampMs: 30 * S, startCheckMs: 75 * S, lightMarginW: 15G, pendMs: 120 * S]
+             stepLo: 30G, stepHi: 50G, rampMs: 30 * S, startCheckMs: 75 * S, lightMarginW: 15G, pendMs: 120 * S,
+             warmLimit: 6G, warmClear: 0.5G, warmFall: 0.75G, warmGraceMs: 30 * MIN, warmWindowMs: 90 * MIN, warmAvgMs: 15 * MIN, tempUnit: '°C', tempHolds: true]
     if (fridge == 'kitchen') c.putAll([tripLo: null, tripHi: null, lightLo: 33G, lightHi: 52G, hasContacts: true])   // its hub settings
     c.putAll(over)
     return c
@@ -121,6 +122,103 @@ check('a run past the long-run limit raises longRun, cleared at its end',
 
 fx = replay(pw([[0, 0.5]]), bc, 80 * MIN)
 check('no reading for 75 min raises plugSilent', eff(fx, 'alert').collect { [it.name, it.at] }, [['plugSilent', 75 * MIN]])
+
+// ── Warm and not cooling: a grace period, then a minimum fall over the window ──
+// Temperatures every 15 min for 12 h, from a function of the hour. The plug reports hourly.
+List<Map> tp(List<List> pairs) { pairs.collect { [type: 'temp', t: ((it[0] as BigDecimal) * MIN).longValue(), v: it[1]] } }
+List<Map> every15(Closure f, int hours = 12) { tp((0..(hours * 4)).collect { int i -> [i * 15, (f(i / 4.0G) as BigDecimal).setScale(2, BigDecimal.ROUND_HALF_UP)] }) }
+List<Map> plugOn(BigDecimal w, int hours = 12) { pw((0..hours).collect { [it * 3600, w] }) }
+List warmFx(List<Map> l) { eff(l, 'alert').findAll { it.name == 'warmNotCooling' }.collect { [it.on, it.at] } }
+List longFx(List<Map> l) { eff(l, 'alert').findAll { it.name == 'longRun' }.collect { [it.on, it.at] } }
+Closure bump = { BigDecimal h -> [0G, 1.5G - 1.5G * (h - 3.5G).abs() / 0.75G].max() }     // a defrost from 3 h: +1.5, gone at 4.25 h
+// The plug through the same defrost, 3:00 to 3:07.
+List<Map> plugDefrost = pw([[0, 150], [3600, 150], [7200, 150], [10800, 560], [11220, 0.5], [12000, 150]] + (4..12).collect { [it * 3600, 150] })
+long H = 60 * MIN
+
+fx = replay(plugOn(150G) + every15 { 9G }, bc, 12 * H)
+check('stuck warm: at the grace plus the window', warmFx(fx), [[true, 2 * H]])
+check('... the message says the compressor runs, with both temperatures', eff(fx, 'alert').find { it.name == 'warmNotCooling' }.text, 'compressor running, 9.0 °C now, 9.0 °C 90 min ago')
+check('... and the long run is left to it', longFx(fx), [])
+
+fx = replay(plugOn(0.5G) + every15 { 1.5G + it }, bc, 12 * H)
+check('warming with the compressor off: 2 h after the first reading above the limit (4:45)', warmFx(fx), [[true, 4 * H + 45 * MIN + 2 * H]])
+check('... the message says the compressor is off', eff(fx, 'alert').find { it.name == 'warmNotCooling' }.text.startsWith('compressor off, '), true)
+
+fx = replay(plugOn(150G) + every15 { (it * 4).intValue() % 2 ? 6.2G : 5.8G }, bc, 12 * H)
+check('hovering either side of the limit is one episode, from the first reading above it', warmFx(fx), [[true, 15 * MIN + 2 * H]])
+
+fx = replay(plugOn(150G) + every15 { [7.5G, 10G - 2G * it].max() }, bc, 12 * H)
+check('a fall that stops at 7.5: alert at the minute the average 90 min before drops under 8.25 (2:37:30)', warmFx(fx), [[true, 2 * H + 38 * MIN]])
+
+fx = replay(plugOn(150G) + every15 { 10G - 0.35G * it }, bc, 12 * H)
+check('falling only 0.35 an hour alerts at the first check', warmFx(fx), [[true, 2 * H]])
+
+fx = replay(plugOn(150G) + every15 { 10G - it }, bc, 12 * H)
+check('a load falling 1 an hour: no alert', warmFx(fx), [])
+check('... and no long-run alert, with the run noted once', [longFx(fx), eff(fx, 'longHeld').collect { it.at }], [[], [2 * H]])
+
+fx = replay(plugDefrost + every15 { 9G + bump(it) }, bc, 12 * H)
+check('stuck warm, a defrost at 3 h: already alerted', warmFx(fx), [[true, 2 * H]])
+fx = replay(plugDefrost + every15 { it < 2.5G ? 1.5G : 9G + bump(it) }, bc, 12 * H)
+check('a defrost in the episode starts the wait again; its own fall-back passes until the average 90 min before drops under 9.75 (5:37:30)', warmFx(fx), [[true, 5 * H + 38 * MIN]])
+fx = replay(plugDefrost + every15 { it < 2.5G ? 1.5G : 9G }, bc, 12 * H)
+check('... with no rise from the defrost, 2 h after its end', warmFx(fx), [[true, 11220 * S + 2 * H]])
+fx = replay(plugDefrost + every15 { 12G - it + bump(it) }, bc, 12 * H)
+check('a load falling 1 an hour, with a defrost: no alert', warmFx(fx), [])
+fx = replay(plugDefrost + every15 { 1.5G + 2G * bump(it) }, bc, 12 * H)
+check('a defrost bump under the limit: no alert', warmFx(fx), [])
+
+fx = replay(plugOn(150G) + tp([[0, 9], [30, 9], [60, 9], [90, 9], [120, 9], [135, 5.6], [150, 5.5]]), bc, 3 * H)
+check('cleared at 0.5 under the limit, not before', warmFx(fx), [[true, 2 * H], [false, 150 * MIN]])
+fx = replay(plugOn(150G) + tp([[0, 6.0], [30, 6.0], [60, 6.0], [90, 6.0], [120, 6.0], [150, 6.0], [180, 6.0]]), bc, 3 * H)
+check('at the limit is not above it', warmFx(fx), [])
+fx = replay(plugOn(150G) + tp([[0, 9], [30, 9], [60, 9], [90, 9], [100, 8.25]]), bc, 125 * MIN)
+check('a fall of exactly the minimum passes', warmFx(fx), [])
+fx = replay(plugOn(150G) + tp([[0, 9], [30, 9], [60, 9], [90, 9], [100, 8.26]]), bc, 125 * MIN)
+check('... 0.01 less does not', warmFx(fx), [[true, 2 * H]])
+
+// The averages move with time alone, with no new report.
+fx = replay(plugOn(150G) + tp([[0, 9], [40, 8], [100, 7.5]]), bc, 150 * MIN)
+check('the alert comes as the older reading leaves the average (9 to 8 at 0:40: under 8.25 at 2:21:15)', warmFx(fx), [[true, 142 * MIN]])
+
+// A real recovery after a load of groceries (minutes, °C): the fridge cooled, with an hour almost
+// level. Single readings 90 min apart differ by as little as 0.56 there.
+fx = replay(plugOn(130G, 5) + tp([
+                [0, 4.68], [0.03, 4.62], [0.69, 5.2], [1.65, 5.81], [2.94, 6.37], [4.46, 7.22], [6.73, 7.81],
+                [9.63, 8.33], [10.55, 8.85], [15.06, 9.04], [15.61, 9.36], [30.09, 9.39], [45.12, 9.31],
+                [59.07, 8.86], [60.15, 8.57], [75.18, 8.65], [88.9, 8.32], [90.07, 7.81], [90.2, 7.83],
+                [105.22, 8.04], [120.24, 7.37], [121.11, 7.25], [135.26, 7.33], [150.3, 7.43], [165.3, 7.25],
+                [180.32, 7.2], [180.52, 6.74], [195.35, 6.64], [208.77, 6.24], [210.35, 5.95], [211.22, 5.74],
+                [225.42, 5.99], [240.42, 5.91], [249.28, 5.22], [255.44, 5.37]]), bc, 5 * H)
+check('a real grocery load: no alert', [warmFx(fx), longFx(fx)], [[], []])
+
+// The sensor silent for silentMs (75 min): no judgement on it, and the long-run alert is back.
+fx = replay(plugOn(150G) + tp([[0, 9], [15, 9], [30, 9]]), bc, 4 * H)
+check('a silent sensor is not evidence of not cooling', warmFx(fx), [])
+check('... the long run alerts as without one', longFx(fx), [[true, 2 * H]])
+fx = replay(plugOn(150G) + tp((0..10).collect { [it * 15, 2] }), bc, 5 * H)
+check('silent after 2:30: the held long run alerts 75 min later', longFx(fx), [[true, 3 * H + 45 * MIN]])
+fx = replay(plugOn(150G) + every15 { 2G }, cfg('basement', [tempHolds: false]), 4 * H)
+check('with its alert turned off, the sensor holds nothing back', longFx(fx), [[true, 2 * H]])
+
+// State as the hub stores it (through JSON), and a restart in the middle of an episode.
+Map jst = core.newFridge([])
+Closure jstep = { Map input, long at -> Map r = core.stepFridge(jst, input, bc, at); jst = new JsonSlurper().parseText(groovy.json.JsonOutput.toJson(r.st)) as Map; r }
+jstep([type: 'power', v: '150', t: 0L], 0L)
+(0..7).each { jstep([type: 'temp', v: '9.0', t: it * 15 * MIN], it * 15 * MIN) }
+core.resetAfterGap(jst)
+jstep([type: 'temp', v: '9.0', t: 118 * MIN], 118 * MIN)
+check('an episode survives storage and a restart: not yet at 1:59', eff(jstep([type: 'tick'], 119 * MIN).fx, 'alert').findAll { it.name == 'warmNotCooling' }, [])
+check('... the next wake is the first check', jstep([type: 'tick'], 119 * MIN).wakeAt, 2 * H)
+check('... and alerts at 2:00', eff(jstep([type: 'tick'], 2 * H).fx, 'alert').collect { it.name }, ['warmNotCooling'])
+
+Map wst = core.newFridge([])
+wst.putAll([warm: [at: 0L, from: 0L, temps: [[0L, 9G]]], defrostOn: true, tempV: 9G, tempAt: 170 * MIN])
+core.resetAfterGap(wst)
+check('a defrost cut by a restart starts the wait again', eff(core.stepFridge(wst, [type: 'tick'], bc, 180 * MIN).fx, 'alert'), [])
+check('... from the first check after it', core.nextWake(wst, bc, 180 * MIN), 300 * MIN)
+check('another sensor: the episode and its alert are gone',
+      core.resetTemp([tempV: 9G, tempAt: 1L, warm: [at: 1L], alerts: [warmNotCooling: 1L, longRun: 2L]]), [tempV: null, tempAt: null, warm: null, alerts: [longRun: 2L]])
 
 // Door, kitchen: contact OR light; a refresh before trusting the light alone.
 Map kc = cfg('kitchen')

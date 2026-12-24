@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT
 
 # Fridge Monitor
 
-Watches a refrigerator or freezer through its smart plug, and its door contacts if it has any: compressor starts that work or trip, runs, defrosts and the door. It sends its own alerts and keeps the figures that show a fridge aging.
+Watches a refrigerator or freezer through its smart plug, plus door contacts and a temperature sensor if it has them: compressor starts that work or trip, runs, defrosts, the door, and whether it cools. It sends its own alerts and keeps the figures that show a fridge aging.
 
 ## What it does
 
@@ -24,6 +24,18 @@ The light shows in three ways:
 
 A light reading only stands until the plug's next report, and a plug that stops reporting leaves its last reading in place. So before raising *door ajar* on the light alone, the app asks the plug for a reading: the light seen again raises it, a lower reading drops it, and no answer raises *plug silent* instead. A light that comes on with a door contact (up to 3 s before it) belongs to that door: once the contacts close, it counts again only after it has held 20 s.
 
+### Warm and not cooling
+
+After a load of groceries, a compressor can run for hours while the fridge does what it should. With a temperature sensor in the fridge, the app tells that from a fridge that does not cool:
+
+- A reading above the limit starts a warm episode. It ends 0.5 °C under the limit.
+- The first 30 minutes are for warming up. From then on the temperature has to be at least 0.75 °C lower than 90 minutes before, or *warm and not cooling* is raised. So the first alert can come 2 hours after the limit is passed. Each side is an average over 15 minutes, because a sensor's readings jump by a few tenths.
+- A defrost warms the fridge, so the 2 hours start again when it ends.
+
+While the sensor reports, this alert takes the place of *long run*. The long-run alert is back when the sensor has been silent for 75 minutes, or when *warm and not cooling* is turned off. The sensor should report at least every 30 minutes; one that reports only on large changes can't feed this check.
+
+The values come from one fridge: its slowest 90 minutes after a load was a fall of 1.07 °C, and it once stayed level for an hour while cooling well. The sensor reads air, not food, and the alert is not an early warning: use a plain temperature alert for that.
+
 The state is published on a Fridge State device, which rules, dashboards and InfluxDB Logger can follow. Every night, at a time between 00:05 and 00:54 set by the app's id, the day's figures go in a CSV in File Manager (`fridge-<app id>.csv`), and the last 35 days stay in the app for the 28-day figures. Each row is filed under the day before the close. A close that was missed, with the hub off for example, runs after 01:00, and the next row is shorter, so a row can cover more or less than one day; its share of time running is over the time it covers.
 
 ## Install
@@ -40,6 +52,7 @@ Saving creates the Fridge State device. Its label follows the app's: an app name
 |---|---|---|
 | Plug | | Any Power Meter. If it also has Switch, its relay is watched: a switch-off the hub did not command is a relay trip |
 | Door contacts | | Optional, any number |
+| Temperature sensor | | Optional, inside the fridge |
 | Notification devices, Send notifications | on | With notifications off, alerts still go on the device's `alert` attribute |
 | Start surge from | 700 W | |
 | Compressor running from | 100 W | Up to the defrost level |
@@ -48,7 +61,8 @@ Saving creates the Fridge State device. Its label follows the app's: an app name
 | The light during a run: a rise from, up to | 30, 50 W | The light's own draw, seen as a rise over the run level |
 | Trip level from, up to | 5, 20 W | Turn off when the fridge idles in that range |
 | Door ajar after, repeat every | 3, 10 min | |
-| Long run at least | 120 min | Raised to 1.5 × the longest daily 99th-percentile run of the last 28 days |
+| Long run at least | 120 min | Raised to 1.5 × the longest daily 99th-percentile run of the last 28 days. Held while a temperature sensor reports |
+| Warm above | 6 °C (43 °F) | With a temperature sensor. Set it for a freezer |
 | Not cooling after | 180 min | No run, outside a defrost, with the relay on |
 | Stalled after a trip | 20 min | No good start since a failed one |
 | Failed starts in a row | 3 | |
