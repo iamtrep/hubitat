@@ -9,15 +9,17 @@ A Hubitat Elevation app that runs a bathroom extractor fan while the bathroom is
 
 ## How it works
 
-The app compares the bathroom humidity with a reference humidity, usually a nearby room or the rest of the house. With several sensors in a role, it uses their median. A sensor that has not reported within the inactivity timeout is left out.
+The app compares the bathroom humidity with a reference humidity, usually a nearby room or the rest of the house. With several sensors in a role, it uses their median, except for the absolute high threshold, which the highest bathroom sensor reaches alone.
+
+**Which sensors count.** A sensor counts while it has reported humidity within its role's inactivity timeout; its temperature or battery reports do not count, and a report that repeats the current value does. A sensor that goes quiet is left out at the end of its timeout, without waiting for another event, and counts again at its next humidity report. The app logs a warning when a sensor is left out and a line when it counts again. Set each timeout a few minutes above the slowest humidity report of the sensors in that role: 60 minutes is too short for a sensor that reports at least once an hour.
 
 **Turning on.** The fan turns on when the bathroom stays high for the activation delay. High means the bathroom is above the absolute low threshold plus its tolerance and one of these holds:
 
 - the bathroom is more than the high offset above the reference;
-- the bathroom is above the absolute high threshold;
+- any bathroom sensor is above the absolute high threshold;
 - the bathroom is climbing fast (see below).
 
-**Turning off.** When the fan turns on, the app records the reference humidity. The fan turns off when the bathroom stays below that recorded value plus the normal offset for the deactivation delay. If the reference rises above the recorded value during the cycle, the live reference is used, since the bathroom cannot dry below it. The fan also turns off when the bathroom falls below the absolute low threshold minus its tolerance.
+**Turning off.** When the fan turns on, the app records the reference humidity. The fan turns off when the bathroom stays below that recorded value plus the normal offset for the deactivation delay. If the reference rises above the recorded value during the cycle, the live reference is used, since the bathroom cannot dry below it. The fan also turns off when the bathroom falls below the absolute low threshold minus its tolerance. It stays on while any bathroom sensor is above the absolute high threshold.
 
 **Skipping the activation delay.** A fast climb turns the fan on at once: at least the burst count of rising readings within the burst window, at a slope of at least the minimum slope. With occupancy sensors selected, a fast climb counts only while motion is active or was active within the occupancy window. A single reading that jumps by at least the excessive change threshold also skips the delay (off by default, for sensors that report rarely).
 
@@ -82,7 +84,8 @@ The app compares the bathroom humidity with a reference humidity, usually a near
 | Activation Delay (s) | 60 |
 | Deactivation Delay (s) | 120 |
 | Switch Verification Timeout (s) | 30 |
-| Sensor Inactivity Timeout (min) | 60 |
+| Bathroom Sensor Inactivity Timeout (min) | 65 |
+| Reference Sensor Inactivity Timeout (min) | 360 |
 | Maximum Fan Run Time (min, 0 disables) | 120 |
 | Auto-off after physical activation | off |
 | Run time after physical activation (min, 1–240) | 30 |

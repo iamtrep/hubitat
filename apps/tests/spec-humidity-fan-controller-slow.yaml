@@ -9,6 +9,11 @@
 #   - max fan run time: no bathroom humidity event for 1 minute turns the fan off
 #   - a re-assertion keeps the max-run window: the fan still turns off 1 minute
 #     after it went on, not 1 minute after it was turned back on
+#   - a bathroom humidity change while HIGH restarts the max-run window
+#   - the physical-run floor's deferred off runs when the floor ends
+# Each timer case bounds when its expiry log comes (within_s, not_before_s), so a timer
+# that fires early or late fails, not only one that never fires; the fan's off is judged
+# at the app's "Fan verified OFF" that follows.
 #
 # The generated test-humidity-fan-controller-slow.sh exits early unless
 # RUN_SLOW_TESTS=1 (a hand-added gate after rendering).
@@ -26,7 +31,7 @@ app:
     activationDelay: 2
     deactivationDelay: 2
     switchVerificationTimeout: 5
-    sensorInactivityTimeout: 60
+    sensorInactivityTimeout: 65
     maxFanRunTime: 1
     physicalRunTimerEnabled: true
     physicalRunTimerMinutes: 1
@@ -43,20 +48,25 @@ maker_api:
   label: test-hfcs-maker
 
 cases:
+  # The save runs initialize() before the sensors report: after a code update the first
+  # event only arms the re-init, and a report before it isn't recorded.
   - name: baseline-normal
     setup:
+      - { settings: { sensorInactivityTimeout: 65, referenceInactivityTimeout: 360 } }
       - { device: test-hfcs-bath, command: setHumidity, args: [45] }
       - { device: test-hfcs-ref,  command: setHumidity, args: [50] }
-      - await: { device: test-hfcs-hi-sw, attribute: switch, value: "off", timeout_seconds: 8 }
+      - await: { device: test-hfcs-hi-sw, attribute: switch, value: "off", holds: true, timeout_seconds: 8 }
       - { device: test-hfcs-fan,  command: "off" }
-    wait_seconds: 2
+    timing: { window_s: 2, reason: "nothing should happen; no marker for a decision not to act" }
     assert:
       - { device: test-hfcs-fan, attribute: switch, value: "off" }
 
   - name: physical-run-floor-expires
     actions:
       - { device: test-hfcs-fan, command: physicalOn }
-    wait_seconds: 65
+    within_s: 63
+    not_before_s: 58
+    until: { log: "Fan verified OFF" }   # the fan was off at the mark: its off is judged here
     assert:
       - { device: test-hfcs-fan, attribute: switch, value: "off" }
     assert_logs:
@@ -65,7 +75,9 @@ cases:
   - name: max-fan-run-time-expires
     actions:
       - { device: test-hfcs-bath, command: setHumidity, args: [75] }
-    wait_seconds: 66
+    within_s: 66          # HIGH after the 2s delay, then the 60s window
+    not_before_s: 60
+    until: { log: "Fan verified OFF" }   # the fan was off at the mark: its off is judged here
     assert:
       - { device: test-hfcs-fan,   attribute: switch, value: "off" }
       - { device: test-hfcs-hi-sw, attribute: switch, value: "off" }
@@ -80,13 +92,15 @@ cases:
   - name: reassert-keeps-the-max-run-window
     setup:
       - { device: test-hfcs-bath, command: setHumidity, args: [30] }
-      - await: { device: test-hfcs-hi-sw, attribute: switch, value: "off", timeout_seconds: 8 }
-      - await: { device: test-hfcs-fan, attribute: switch, value: "off", timeout_seconds: 6 }
+      - await: { device: test-hfcs-hi-sw, attribute: switch, value: "off", holds: true, timeout_seconds: 8 }
+      - await: { device: test-hfcs-fan, attribute: switch, value: "off", holds: true, timeout_seconds: 6 }
     command_spacing_seconds: 35
     actions:
       - { device: test-hfcs-bath, command: setHumidity, args: [75] }
       - { device: test-hfcs-fan,  command: "off" }
-    wait_seconds: 35
+    within_s: 31          # due ~27s after the off; a restarted window would put it at ~60s
+    not_before_s: 22
+    until: { log: "Fan verified OFF" }   # the fan was off at the mark: its off is judged here
     assert:
       - { device: test-hfcs-fan, attribute: switch, value: "off" }
     assert_logs:
@@ -96,4 +110,46 @@ cases:
       - "Max fan run time \\(1 min\\) expired"
       - "No notification device configured"
 
-runtime_budget_seconds: 260
+  # HIGH at ~2 s, window due at ~62 s; a change at ~30 s restarts it, due ~60 s later.
+  - name: a-humidity-change-while-high-restarts-the-max-run-window
+    setup:
+      - { device: test-hfcs-bath, command: setHumidity, args: [30] }
+      - await: { device: test-hfcs-hi-sw, attribute: switch, value: "off", holds: true, timeout_seconds: 8 }
+      - await: { device: test-hfcs-fan, attribute: switch, value: "off", holds: true, timeout_seconds: 6 }
+    command_spacing_seconds: 30
+    actions:
+      - { device: test-hfcs-bath, command: setHumidity, args: [75] }
+      - { device: test-hfcs-bath, command: setHumidity, args: [76] }
+    within_s: 64
+    not_before_s: 57
+    until: { log: "Fan verified OFF" }   # the fan was off at the mark: its off is judged here
+    assert:
+      - { device: test-hfcs-fan, attribute: switch, value: "off" }
+    assert_logs:
+      - { pattern: "Max fan run time \\(1 min\\) expired", level: warn }
+    allow_log_patterns:
+      - "Max fan run time \\(1 min\\) expired"
+      - "No notification device configured"
+
+  # Physical on at 0 s, HIGH at ~7 s (the app takes the fan; max-run due ~67 s), NORMAL at
+  # ~12 s: the off is deferred to the floor's end at 60 s, before the max-run window.
+  - name: the-floors-deferred-off-runs-when-the-floor-ends
+    setup:
+      - { device: test-hfcs-bath, command: setHumidity, args: [30] }
+      - await: { device: test-hfcs-hi-sw, attribute: switch, value: "off", holds: true, timeout_seconds: 8 }
+      - await: { device: test-hfcs-fan, attribute: switch, value: "off", holds: true, timeout_seconds: 6 }
+    command_spacing_seconds: 5
+    actions:
+      - { device: test-hfcs-fan,  command: physicalOn }
+      - { device: test-hfcs-bath, command: setHumidity, args: [75] }
+      - { device: test-hfcs-bath, command: setHumidity, args: [30] }
+    within_s: 53
+    not_before_s: 47
+    until: { log: "Fan verified OFF" }   # the fan was off at the mark: its off is judged here
+    assert:
+      - { device: test-hfcs-fan, attribute: switch, value: "off" }
+    assert_logs:
+      - { pattern: "deferred — physical-run floor", level: info }
+      - { pattern: "Physical-run floor reached; executing deferred OFF \\(was: humidity normalized\\)", level: info }
+
+runtime_budget_seconds: 400

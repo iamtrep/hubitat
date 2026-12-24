@@ -94,7 +94,7 @@ import groovy.transform.Field
 import com.hubitat.app.DeviceWrapper
 
 @Field static final String APP_NAME = "Humidity-Based Fan Controller"
-@Field static final String CODE_VERSION = "0.11.2"
+@Field static final String CODE_VERSION = "0.11.3"
 
 // Humidity state machine states
 @Field static final String HUMIDITY_NORMAL = "NORMAL"
@@ -111,7 +111,10 @@ import com.hubitat.app.DeviceWrapper
 @Field static final Integer DEFAULT_ACTIVATION_DELAY_SECONDS = 60
 @Field static final Integer DEFAULT_DEACTIVATION_DELAY_SECONDS = 120
 @Field static final Integer DEFAULT_SWITCH_VERIFICATION_TIMEOUT_SECONDS = 30
-@Field static final Integer DEFAULT_SENSOR_INACTIVITY_TIMEOUT_MINUTES = 60
+@Field static final Integer DEFAULT_SENSOR_INACTIVITY_TIMEOUT_MINUTES = 65
+@Field static final Integer DEFAULT_REFERENCE_INACTIVITY_TIMEOUT_MINUTES = 360
+@Field static final String ROLE_BATHROOM = "bathroom"
+@Field static final String ROLE_REFERENCE = "reference"
 @Field static final Integer DEFAULT_MAX_FAN_RUN_TIME_MINUTES = 120
 @Field static final Integer DEFAULT_PHYSICAL_RUN_TIMER_MINUTES = 30
 @Field static final BigDecimal DEFAULT_SLOPE_ACTIVATION_THRESHOLD = 2.5G
@@ -129,9 +132,6 @@ import com.hubitat.app.DeviceWrapper
 @Field static final BigDecimal DEFAULT_DEWPOINT_ABSOLUTE_HIGH = 22.0G
 @Field static final BigDecimal DEFAULT_DEWPOINT_ABSOLUTE_LOW = 12.0G
 @Field static final BigDecimal DEFAULT_DEWPOINT_LOW_TOLERANCE = 0.5G
-// Magnus coefficients (Tetens form). Td = (b·γ)/(a−γ), γ = ln(RH/100) + a·T/(b+T)
-@Field static final double MAGNUS_A = 17.67d
-@Field static final double MAGNUS_B = 243.5d
 
 definition(
     name: APP_NAME,
@@ -213,7 +213,8 @@ Map mainPage() {
             input "activationDelay", "number", title: "Activation Delay (seconds)", description: "How long humidity must stay high before activating", defaultValue: DEFAULT_ACTIVATION_DELAY_SECONDS, required: true
             input "deactivationDelay", "number", title: "Deactivation Delay (seconds)", description: "How long humidity must stay normal before deactivating", defaultValue: DEFAULT_DEACTIVATION_DELAY_SECONDS, required: true
             input "switchVerificationTimeout", "number", title: "Switch Verification Timeout (seconds)", description: "Timeout for verifying switch state change", defaultValue: DEFAULT_SWITCH_VERIFICATION_TIMEOUT_SECONDS, required: true
-            input "sensorInactivityTimeout", "number", title: "Sensor Inactivity Timeout (minutes)", description: "Exclude sensors that haven't reported in this time", defaultValue: DEFAULT_SENSOR_INACTIVITY_TIMEOUT_MINUTES, required: true
+            input "sensorInactivityTimeout", "number", title: "Bathroom Sensor Inactivity Timeout (minutes)", description: "Leave out a bathroom sensor whose humidity has not reported in this time; its temperature or battery reports don't count. Longer than the sensor's slowest humidity report", defaultValue: DEFAULT_SENSOR_INACTIVITY_TIMEOUT_MINUTES, required: true
+            input "referenceInactivityTimeout", "number", title: "Reference Sensor Inactivity Timeout (minutes)", description: "The same for reference sensors, which may report rarely in a steady room", defaultValue: DEFAULT_REFERENCE_INACTIVITY_TIMEOUT_MINUTES, required: true
             input "maxFanRunTime", "number", title: "Maximum Fan Run Time (minutes)", description: "Turn off fan after this time if no humidity events received (0 to disable)", defaultValue: DEFAULT_MAX_FAN_RUN_TIME_MINUTES, required: true
         }
 
@@ -292,6 +293,11 @@ void initialize() {
     // Subscribe to humidity changes from all sensors
     subscribe(bathroomHumiditySensors, "humidity", bathroomHumidityHandler)
     subscribe(referenceHumiditySensors, "humidity", referenceHumidityHandler)
+    // Every humidity report, repeats included, so a sensor is judged live by its humidity, not by
+    // its temperature or battery reports. A repeat of the current value leaves the state's date as is.
+    subscribe(bathroomHumiditySensors, "humidity", "humidityReportHandler", [filterEvents: false])
+    subscribe(referenceHumiditySensors, "humidity", "humidityReportHandler", [filterEvents: false])
+    pruneHumidityReportTimes()
 
     // Subscribe to fan switch changes (for external manipulation detection)
     subscribe(fanSwitch, "switch", fanSwitchHandler)
@@ -380,12 +386,38 @@ void systemStartHandler(evt) {
     else if (state.pendingCommand == "off") runIn(switchVerificationTimeout as Integer, "verifyFanOff")
 }
 
+void humidityReportHandler(evt) {
+    Map times = (state.humidityReportAt ?: [:]) as Map
+    times[evt.deviceId as String] = now()
+    state.humidityReportAt = times
+    // A repeat reaches only this handler; it can bring a sensor back, so evaluate.
+    if (!evt.isStateChange) evaluateHumidityStateMachine()
+}
+
+// A valid sensor's timeout passed with no event: re-evaluate without it.
+void validityExpired() {
+    checkVersion()
+    evaluateHumidityStateMachine()
+}
+
+// Drop removed sensors. A sensor with no record counts from its humidity's last change, so
+// one that stopped reporting before the record existed gets no extra time.
+private void pruneHumidityReportTimes() {
+    Set ids = ((bathroomHumiditySensors ?: []) + (referenceHumiditySensors ?: [])).collect { it.id as String } as Set
+    state.humidityReportAt = ((state.humidityReportAt ?: [:]) as Map).findAll { k, v -> ids.contains(k as String) }
+}
+
+private Long sensorLastHumidityReport(DeviceWrapper sensor) {
+    Long recorded = ((state.humidityReportAt ?: [:]) as Map)[sensor.id as String] as Long
+    return lastHumidityReport(recorded, sensor.currentState("humidity")?.date?.time)
+}
+
 void bathroomHumidityHandler(evt) {
     checkVersion()
     logEvt("Bathroom humidity event from ${evt.device}: ${evt.value}%")
     state.lastHumidityEventTime = now()
     // The median across bathroom sensors, so fast-climb and excessive-change compare like with like.
-    BigDecimal median = computeMedianHumidity(bathroomHumiditySensors, evt.device as DeviceWrapper)
+    BigDecimal median = medianOf(humidityValues(validSensors(ROLE_BATHROOM, evt.device as DeviceWrapper)))
     recordBathroomSample(median != null ? median : evt.value as BigDecimal)
 
     // Reset max fan run timer on every humidity event if fan is running
@@ -408,25 +440,6 @@ private void recordBathroomSample(BigDecimal value) {
     )
 }
 
-// Pure: prune samples older than (nowMs - maxWindowMs), append (nowMs, value),
-// then cap the buffer. Used by the dynamic recordBathroomSample wrapper.
-@CompileStatic
-private static List appendSample(List samples, long nowMs, BigDecimal value, long maxWindowMs, int cap) {
-    long cutoff = nowMs - maxWindowMs
-    List pruned = []
-    for (Object s : samples) {
-        List entry = (List) s
-        if (((Number) entry[0]).longValue() >= cutoff) {
-            pruned.add(entry)
-        }
-    }
-    pruned.add([nowMs, value])
-    int n = pruned.size()
-    if (n > cap) {
-        return pruned.subList(n - cap, n)
-    }
-    return pruned
-}
 
 void referenceHumidityHandler(evt) {
     checkVersion()
@@ -524,12 +537,124 @@ static BigDecimal excessiveRise(List samples, BigDecimal threshold) {
     return rise >= threshold ? rise : null
 }
 
+// What a fan verification timer finds. 'stale' when the command it checks is no longer the
+// pending one: unschedule() cannot stop a run already waiting for the app, so a verification
+// due as the app sends the opposite command, or as the switch event lands, still runs.
+// Otherwise 'verified' when the switch shows the command, else 'failed'.
+@CompileStatic
+static String verifyOutcome(String pendingCommand, String command, String switchState) {
+    if (pendingCommand != command) return 'stale'
+    return switchState == command ? 'verified' : 'failed'
+}
+
 // Whether a bathroom humidity event restarts the max fan run window. Only while the app's fan
 // is meant to run: after a failed off the state is NORMAL with the fan still app-owned, and a
 // restart there would keep postponing the safety off for as long as the sensors report.
 @CompileStatic
 static boolean restartsMaxRunWindow(boolean appFan, boolean high) {
     return appFan && high
+}
+
+// Whether a sensor's humidity is fresh: its last report is the later of the recorded report
+// time (every report, repeats included) and the humidity state's date (the last change of
+// value). Other attributes, such as temperature or battery, never count.
+@CompileStatic
+static Long lastHumidityReport(Long recordedMs, Long changedMs) {
+    return recordedMs == null ? changedMs : (changedMs == null ? recordedMs : Math.max(recordedMs, changedMs))
+}
+
+@CompileStatic
+static boolean humidityFresh(Long recordedMs, Long changedMs, long nowMs, long timeoutMs) {
+    Long last = lastHumidityReport(recordedMs, changedMs)
+    return last != null && last > nowMs - timeoutMs
+}
+
+// Median of a list; null when empty. Two values give their mean.
+@CompileStatic
+static BigDecimal medianOf(List<BigDecimal> values) {
+    if (values == null || values.isEmpty()) return null
+    List<BigDecimal> v = new ArrayList<BigDecimal>(values)
+    Collections.sort(v)
+    int n = v.size()
+    int mid = (int) (n / 2)
+    if (n % 2 == 1) return v.get(mid)
+    return v.get(mid - 1).add(v.get(mid)).divide(new BigDecimal(2))
+}
+
+// Pure: prune samples older than (nowMs - maxWindowMs), append (nowMs, value),
+// then cap the buffer. Used by the dynamic recordBathroomSample wrapper.
+@CompileStatic
+static List appendSample(List samples, long nowMs, BigDecimal value, long maxWindowMs, int cap) {
+    long cutoff = nowMs - maxWindowMs
+    List pruned = []
+    for (Object s : samples) {
+        List entry = (List) s
+        if (((Number) entry[0]).longValue() >= cutoff) {
+            pruned.add(entry)
+        }
+    }
+    pruned.add([nowMs, value])
+    int n = pruned.size()
+    if (n > cap) {
+        return pruned.subList(n - cap, n)
+    }
+    return pruned
+}
+
+// Pure: combined burst+slope detector. Returns true iff at least
+// burstCount samples lie within burstWin seconds of nowMs AND the slope
+// across the last burstCount samples (within slopeWin seconds) is
+// >= slopeThresh %RH/min. Caller passes settings + state snapshot.
+@CompileStatic
+static boolean computeFastClimb(List samples, long nowMs,
+                                        BigDecimal slopeThresh, int burstCount,
+                                        int burstWin, int slopeWin) {
+    if (slopeThresh <= 0G) return false
+    if (burstCount < 2) return false
+    if (samples.size() < burstCount) return false
+
+    long burstCutoff = nowMs - burstWin * 1000L
+    int recent = 0
+    for (Object s : samples) {
+        List entry = (List) s
+        if (((Number) entry[0]).longValue() >= burstCutoff) recent++
+    }
+    if (recent < burstCount) return false
+
+    long slopeCutoff = nowMs - slopeWin * 1000L
+    List slopeSamples = []
+    for (Object s : samples) {
+        List entry = (List) s
+        if (((Number) entry[0]).longValue() >= slopeCutoff) slopeSamples.add(entry)
+    }
+    int n = slopeSamples.size()
+    if (n < burstCount) return false
+
+    List firstEntry = (List) slopeSamples[n - burstCount]
+    List lastEntry = (List) slopeSamples[n - 1]
+    long spanMs = ((Number) lastEntry[0]).longValue() - ((Number) firstEntry[0]).longValue()
+    if (spanMs <= 0L) return false
+
+    BigDecimal spanMin = (spanMs as BigDecimal) / 60000.0G
+    BigDecimal slope = (((Number) lastEntry[1]) as BigDecimal) - (((Number) firstEntry[1]) as BigDecimal)
+    slope = slope / spanMin
+    return slope >= slopeThresh
+}
+
+// Magnus-Tetens dew point, a = 17.67, b = 243.5: Td = (b·γ)/(a−γ), γ = ln(RH/100) + a·T/(b+T).
+// Returns null on invalid inputs (RH ≤ 0 or > 100, missing).
+@CompileStatic
+static BigDecimal computeDewPoint(BigDecimal humidityPct, BigDecimal tempC) {
+    double magnusA = 17.67d, magnusB = 243.5d
+    if (humidityPct == null || tempC == null) return null
+    if (humidityPct <= 0G || humidityPct > 100G) return null
+    double rh = humidityPct.doubleValue() / 100.0d
+    double t = tempC.doubleValue()
+    double gamma = Math.log(rh) + (magnusA * t) / (magnusB + t)
+    double denom = magnusA - gamma
+    if (denom == 0.0d) return null
+    double td = (magnusB * gamma) / denom
+    return new BigDecimal(td).setScale(2, java.math.RoundingMode.HALF_UP)
 }
 
 // ── End core ──────────────────────────────────────────────────────────
@@ -570,8 +695,17 @@ private void evaluateHumidityStateMachine(DeviceWrapper reportingDevice = null) 
     serviceMaxFanRunTimer()
     // bathroomHumidity / referenceHumidity are the comparison metric for the
     // current mode — %RH in default mode, °C dew point when useDewPoint is on.
-    BigDecimal bathroomHumidity = computeBathroomMetric(reportingDevice)
-    BigDecimal referenceHumidity = computeReferenceMetric(reportingDevice)
+    // Layer 1: which sensors are valid. Layer 2: their values, the median for the relative
+    // thresholds and the highest bathroom value for the absolute high.
+    List bathValid = validSensors(ROLE_BATHROOM, reportingDevice)
+    List refValid = validSensors(ROLE_REFERENCE, reportingDevice)
+    trackValidity(ROLE_BATHROOM, bathValid)
+    trackValidity(ROLE_REFERENCE, refValid)
+    scheduleValidityCheck(bathValid, refValid)
+    List<BigDecimal> bathValues = metricValues(bathValid)
+    BigDecimal bathroomHumidity = medianOf(bathValues)
+    BigDecimal bathroomPeak = bathValues ? bathValues.max() : null
+    BigDecimal referenceHumidity = medianOf(metricValues(refValid))
     String unit = metricUnit()
 
     if (bathroomHumidity == null) {
@@ -580,18 +714,18 @@ private void evaluateHumidityStateMachine(DeviceWrapper reportingDevice = null) 
     }
 
     String oldState = state.humidityState
-    logDebug("Humidity state machine: state=${oldState}, bathroom=${bathroomHumidity}${unit} (median), reference=${referenceHumidity}${unit} (median)")
+    logDebug("Humidity state machine: state=${oldState}, bathroom=${bathroomHumidity}${unit} (median), ${bathroomPeak}${unit} (max), reference=${referenceHumidity}${unit} (median)")
 
     switch (state.humidityState) {
         case HUMIDITY_NORMAL:
-            if (referenceHumidity == null && bathroomHumidity <= effectiveAbsoluteHigh()) {
+            if (referenceHumidity == null && bathroomPeak <= effectiveAbsoluteHigh()) {
                 logWarn("No active reference sensors - cannot evaluate activation threshold")
                 return
             }
-            evaluateNormalState(bathroomHumidity, referenceHumidity ?: effectiveAbsoluteLow())
+            evaluateNormalState(bathroomHumidity, bathroomPeak, referenceHumidity ?: effectiveAbsoluteLow())
             break
         case HUMIDITY_PENDING_HIGH:
-            if (referenceHumidity == null && bathroomHumidity <= effectiveAbsoluteHigh()) {
+            if (referenceHumidity == null && bathroomPeak <= effectiveAbsoluteHigh()) {
                 logInfo("Reference sensors lost during activation delay - returning to NORMAL")
                 unschedule("delayedTransitionToHigh")
                 state.pendingStateSince = null
@@ -599,13 +733,13 @@ private void evaluateHumidityStateMachine(DeviceWrapper reportingDevice = null) 
                 transitionHumidityState(HUMIDITY_NORMAL)
                 return
             }
-            evaluatePendingHighState(bathroomHumidity, referenceHumidity ?: effectiveAbsoluteLow())
+            evaluatePendingHighState(bathroomHumidity, bathroomPeak, referenceHumidity ?: effectiveAbsoluteLow())
             break
         case HUMIDITY_HIGH:
-            evaluateHighState(bathroomHumidity, referenceHumidity)
+            evaluateHighState(bathroomHumidity, bathroomPeak, referenceHumidity)
             break
         case HUMIDITY_PENDING_NORMAL:
-            evaluatePendingNormalState(bathroomHumidity, referenceHumidity)
+            evaluatePendingNormalState(bathroomHumidity, bathroomPeak, referenceHumidity)
             break
         default:
             logWarn("Unknown humidity state: ${state.humidityState}, resetting to NORMAL")
@@ -613,19 +747,19 @@ private void evaluateHumidityStateMachine(DeviceWrapper reportingDevice = null) 
     }
 }
 
-private void evaluateNormalState(BigDecimal bathroomHumidity, BigDecimal referenceHumidity) {
+private void evaluateNormalState(BigDecimal bathroomHumidity, BigDecimal bathroomPeak, BigDecimal referenceHumidity) {
     boolean fastClimb = isFastClimb()
-    if (isAboveActivationThreshold(bathroomHumidity, referenceHumidity, fastClimb)) {
+    if (isAboveActivationThreshold(bathroomHumidity, bathroomPeak, referenceHumidity, fastClimb)) {
         // Snapshot the reference humidity at activation time
         state.referenceHumiditySnapshot = referenceHumidity
 
-        String bypass = delayBypass(bathroomHumidity, fastClimb, false)
+        String bypass = delayBypass(bathroomHumidity, bathroomPeak, fastClimb, false)
         if (bypass) {
             goHighNow(bypass)
             return
         }
 
-        String reason = getActivationReason(bathroomHumidity, referenceHumidity)
+        String reason = getActivationReason(bathroomHumidity, bathroomPeak, referenceHumidity)
         logInfo("Humidity above activation threshold: ${reason} - starting ${activationDelay}s delay")
         state.pendingStateSince = now()
 
@@ -636,9 +770,9 @@ private void evaluateNormalState(BigDecimal bathroomHumidity, BigDecimal referen
     }
 }
 
-private void evaluatePendingHighState(BigDecimal bathroomHumidity, BigDecimal referenceHumidity) {
+private void evaluatePendingHighState(BigDecimal bathroomHumidity, BigDecimal bathroomPeak, BigDecimal referenceHumidity) {
     boolean fastClimb = isFastClimb()
-    if (!isAboveActivationThreshold(bathroomHumidity, referenceHumidity, fastClimb)) {
+    if (!isAboveActivationThreshold(bathroomHumidity, bathroomPeak, referenceHumidity, fastClimb)) {
         // Humidity dropped - cancel pending activation
         logInfo("Humidity dropped during activation delay - returning to NORMAL")
         unschedule("delayedTransitionToHigh")
@@ -648,7 +782,7 @@ private void evaluatePendingHighState(BigDecimal bathroomHumidity, BigDecimal re
         return
     }
 
-    String bypass = delayBypass(bathroomHumidity, fastClimb, true)
+    String bypass = delayBypass(bathroomHumidity, bathroomPeak, fastClimb, true)
     if (bypass) {
         goHighNow(bypass)
         return
@@ -662,11 +796,11 @@ private void evaluatePendingHighState(BigDecimal bathroomHumidity, BigDecimal re
 // Why the activation delay can be skipped on this reading, or null. Absolute-high counts
 // only mid-pending, as before; from NORMAL that reading starts the delay. Excessive-change
 // covers one-shot jumps from slow sensors that fast-climb (≥ burstEventCount samples) misses.
-private String delayBypass(BigDecimal bathroomMetric, boolean fastClimb, boolean pending) {
+private String delayBypass(BigDecimal bathroomMetric, BigDecimal bathroomPeak, boolean fastClimb, boolean pending) {
     String unit = metricUnit()
     BigDecimal absHigh = effectiveAbsoluteHigh()
-    if (pending && bathroomMetric > absHigh) {
-        return "${metricLabel().capitalize()} ${bathroomMetric}${unit} above absolute high ${absHigh}${unit}"
+    if (pending && bathroomPeak > absHigh) {
+        return "${metricLabel().capitalize()} ${bathroomPeak}${unit} (highest sensor) above absolute high ${absHigh}${unit}"
     }
     BigDecimal threshold = (excessiveChangeThreshold ?: DEFAULT_EXCESSIVE_CHANGE_THRESHOLD) as BigDecimal
     BigDecimal rise = excessiveRise((state.bathroomSamples ?: []) as List, threshold)
@@ -701,8 +835,8 @@ void delayedTransitionToHigh() {
     onHumidityBecameHigh()
 }
 
-private void evaluateHighState(BigDecimal bathroomHumidity, BigDecimal liveReference) {
-    if (isBelowDeactivationThreshold(bathroomHumidity, liveReference)) {
+private void evaluateHighState(BigDecimal bathroomHumidity, BigDecimal bathroomPeak, BigDecimal liveReference) {
+    if (isBelowDeactivationThreshold(bathroomHumidity, bathroomPeak, liveReference)) {
         String reason = getDeactivationReason(bathroomHumidity, liveReference)
         logInfo("Humidity below deactivation threshold: ${reason} - starting ${deactivationDelay}s delay")
 
@@ -714,8 +848,8 @@ private void evaluateHighState(BigDecimal bathroomHumidity, BigDecimal liveRefer
     }
 }
 
-private void evaluatePendingNormalState(BigDecimal bathroomHumidity, BigDecimal liveReference) {
-    if (!isBelowDeactivationThreshold(bathroomHumidity, liveReference)) {
+private void evaluatePendingNormalState(BigDecimal bathroomHumidity, BigDecimal bathroomPeak, BigDecimal liveReference) {
+    if (!isBelowDeactivationThreshold(bathroomHumidity, bathroomPeak, liveReference)) {
         // Humidity rose - cancel pending deactivation
         logInfo("Humidity rose during deactivation delay - returning to HIGH")
         unschedule("delayedTransitionToNormal")
@@ -808,7 +942,7 @@ private void servicePendingTransition() {
 
 // ==================== Humidity Threshold Logic ====================
 
-private Boolean isAboveActivationThreshold(BigDecimal bathroomHumidity, BigDecimal referenceHumidity, boolean fastClimb) {
+private Boolean isAboveActivationThreshold(BigDecimal bathroomHumidity, BigDecimal bathroomPeak, BigDecimal referenceHumidity, boolean fastClimb) {
     // Never activate if below absolute low threshold + tolerance
     BigDecimal activationFloor = effectiveAbsoluteLow() + effectiveAbsoluteLowTolerance()
     if (bathroomHumidity < activationFloor) {
@@ -816,8 +950,8 @@ private Boolean isAboveActivationThreshold(BigDecimal bathroomHumidity, BigDecim
         return false
     }
 
-    // Activate if above absolute high threshold
-    if (bathroomHumidity > effectiveAbsoluteHigh()) {
+    // Activate if any valid bathroom sensor is above the absolute high: a shower is on
+    if (bathroomPeak > effectiveAbsoluteHigh()) {
         return true
     }
 
@@ -872,45 +1006,6 @@ private Boolean isOccupiedRecently() {
     return (now() - lastMotion) <= winSec * 1000L
 }
 
-// Pure: combined burst+slope detector. Returns true iff at least
-// burstCount samples lie within burstWin seconds of nowMs AND the slope
-// across the last burstCount samples (within slopeWin seconds) is
-// >= slopeThresh %RH/min. Caller passes settings + state snapshot.
-@CompileStatic
-private static boolean computeFastClimb(List samples, long nowMs,
-                                        BigDecimal slopeThresh, int burstCount,
-                                        int burstWin, int slopeWin) {
-    if (slopeThresh <= 0G) return false
-    if (burstCount < 2) return false
-    if (samples.size() < burstCount) return false
-
-    long burstCutoff = nowMs - burstWin * 1000L
-    int recent = 0
-    for (Object s : samples) {
-        List entry = (List) s
-        if (((Number) entry[0]).longValue() >= burstCutoff) recent++
-    }
-    if (recent < burstCount) return false
-
-    long slopeCutoff = nowMs - slopeWin * 1000L
-    List slopeSamples = []
-    for (Object s : samples) {
-        List entry = (List) s
-        if (((Number) entry[0]).longValue() >= slopeCutoff) slopeSamples.add(entry)
-    }
-    int n = slopeSamples.size()
-    if (n < burstCount) return false
-
-    List firstEntry = (List) slopeSamples[n - burstCount]
-    List lastEntry = (List) slopeSamples[n - 1]
-    long spanMs = ((Number) lastEntry[0]).longValue() - ((Number) firstEntry[0]).longValue()
-    if (spanMs <= 0L) return false
-
-    BigDecimal spanMin = (spanMs as BigDecimal) / 60000.0G
-    BigDecimal slope = (((Number) lastEntry[1]) as BigDecimal) - (((Number) firstEntry[1]) as BigDecimal)
-    slope = slope / spanMin
-    return slope >= slopeThresh
-}
 
 // The snapshot stores whichever metric was active at activation time —
 // %RH in default mode, °C dew point when useDewPoint was on. Toggling the
@@ -919,9 +1014,9 @@ private BigDecimal getEffectiveReferenceSnapshot() {
     return (state.referenceHumiditySnapshot ?: effectiveAbsoluteLow()) as BigDecimal
 }
 
-private Boolean isBelowDeactivationThreshold(BigDecimal bathroomHumidity, BigDecimal liveReference) {
-    // Never deactivate if above absolute high threshold
-    if (bathroomHumidity > effectiveAbsoluteHigh()) {
+private Boolean isBelowDeactivationThreshold(BigDecimal bathroomHumidity, BigDecimal bathroomPeak, BigDecimal liveReference) {
+    // Never deactivate while any valid bathroom sensor is above the absolute high
+    if (bathroomPeak > effectiveAbsoluteHigh()) {
         return false
     }
 
@@ -939,11 +1034,11 @@ private Boolean isBelowDeactivationThreshold(BigDecimal bathroomHumidity, BigDec
     return bathroomHumidity < normalThreshold
 }
 
-private String getActivationReason(BigDecimal bathroomHumidity, BigDecimal referenceHumidity) {
+private String getActivationReason(BigDecimal bathroomHumidity, BigDecimal bathroomPeak, BigDecimal referenceHumidity) {
     String u = metricUnit()
     BigDecimal absHigh = effectiveAbsoluteHigh()
-    if (bathroomHumidity > absHigh) {
-        return "bathroom ${bathroomHumidity}${u} > absolute high ${absHigh}${u}"
+    if (bathroomPeak > absHigh) {
+        return "bathroom ${bathroomPeak}${u} (highest sensor) > absolute high ${absHigh}${u}"
     }
     BigDecimal offset = effectiveHighOffset()
     BigDecimal highThreshold = referenceHumidity + offset
@@ -1022,8 +1117,11 @@ void verifyFanOn() {
     // device's current value is "on" anyway, the event was missed or
     // the switch was already on (sendEvent dedup) — treat as verified.
     String switchState = fanSwitch.currentValue("switch")
+    String outcome = verifyOutcome(state.pendingCommand as String, "on", switchState)
 
-    if (switchState == "on") {
+    if (outcome == "stale") {
+        logDebug("Fan ON verification skipped - pending command is now ${state.pendingCommand}")
+    } else if (outcome == "verified") {
         logInfo("Fan verified ON (timeout check)")
         state.pendingCommand = null
     } else {
@@ -1052,8 +1150,11 @@ void verifyFanOff() {
     // Same pattern as verifyFanOn — only fires when no switch event arrived
     // within the verification window.
     String switchState = fanSwitch.currentValue("switch")
+    String outcome = verifyOutcome(state.pendingCommand as String, "off", switchState)
 
-    if (switchState == "off") {
+    if (outcome == "stale") {
+        logDebug("Fan OFF verification skipped - pending command is now ${state.pendingCommand}")
+    } else if (outcome == "verified") {
         logInfo("Fan verified OFF (timeout check)")
         state.fanTurnedOnByApp = false
         state.pendingCommand = null
@@ -1359,12 +1460,12 @@ private String getStatusText() {
     }
 
     // Current readings with sensor health
-    Map bathroomStatus = getSensorStatus(bathroomHumiditySensors)
-    Map referenceStatus = getSensorStatus(referenceHumiditySensors)
+    Map bathroomStatus = getSensorStatus(ROLE_BATHROOM)
+    Map referenceStatus = getSensorStatus(ROLE_REFERENCE)
     String unit = metricUnit()
     Boolean dpMode = useDewPointMode()
-    BigDecimal bathroomMetric = dpMode ? computeMedianDewPoint(bathroomHumiditySensors) : bathroomStatus.median
-    BigDecimal referenceMetric = dpMode ? computeMedianDewPoint(referenceHumiditySensors) : referenceStatus.median
+    BigDecimal bathroomMetric = bathroomStatus.metric
+    BigDecimal referenceMetric = referenceStatus.metric
 
     if (bathroomMetric != null) {
         status.append("Bathroom: ${bathroomMetric}${unit}")
@@ -1433,112 +1534,88 @@ private String getStatusText() {
 
 // ==================== Sensor Aggregation ====================
 
-private List getActiveSensors(List sensors, DeviceWrapper reportingDevice = null) {
-    if (!sensors) {
-        return []
+// Layer 1: a sensor is valid when it has reported humidity within its role's timeout.
+// Temperature and battery reports don't count. The reporting device is valid on its own event.
+private List roleSensors(String role) {
+    return ((role == ROLE_REFERENCE ? referenceHumiditySensors : bathroomHumiditySensors) ?: []) as List
+}
+
+private long inactivityTimeoutMs(String role) {
+    Integer minutes = role == ROLE_REFERENCE
+        ? ((referenceInactivityTimeout ?: DEFAULT_REFERENCE_INACTIVITY_TIMEOUT_MINUTES) as Integer)
+        : ((sensorInactivityTimeout ?: DEFAULT_SENSOR_INACTIVITY_TIMEOUT_MINUTES) as Integer)
+    return minutes * 60000L
+}
+
+private List validSensors(String role, DeviceWrapper reportingDevice = null) {
+    long timeoutMs = inactivityTimeoutMs(role)
+    long t = now()
+    return roleSensors(role).findAll { sensor ->
+        if (sensor.currentValue("humidity") == null) return false
+        if (reportingDevice && sensor.id == reportingDevice.id) return true
+        return humidityFresh(sensorLastHumidityReport(sensor as DeviceWrapper), null, t, timeoutMs)
     }
+}
 
-    Date now = new Date()
-    Date cutoff = new Date(now.time - (sensorInactivityTimeout as Integer) * 60 * 1000)
-
-    List activeSensors = []
-    List inactiveSensors = []
-
-    sensors.each { sensor ->
-        // If this sensor just reported, it's definitely active
-        if (reportingDevice && sensor.id == reportingDevice.id) {
-            if (sensor.currentValue("humidity") != null) {
-                activeSensors << sensor
-                return
-            }
+// Logs a sensor leaving or rejoining its role's valid set, once per change.
+private void trackValidity(String role, List valid) {
+    Map invalid = ((state.invalidSensors ?: [:]) as Map).clone() as Map
+    Set validIds = valid.collect { it.id as String } as Set
+    Set current = roleSensors(role).collect { it.id as String } as Set
+    invalid.keySet().findAll { String k -> k.startsWith(role + ":") && !current.contains(k.substring(role.length() + 1)) }
+        .each { invalid.remove(it) }
+    roleSensors(role).each { sensor ->
+        String key = role + ":" + (sensor.id as String)
+        boolean ok = validIds.contains(sensor.id as String)
+        if (!ok && !invalid[key]) {
+            invalid[key] = true
+            logWarn("${sensor.displayName}: no humidity report in ${inactivityTimeoutMs(role).intdiv(60000L)} min - left out of the ${role} sensors")
+        } else if (ok && invalid[key]) {
+            invalid.remove(key)
+            logInfo("${sensor.displayName} reports humidity again - back in the ${role} sensors")
         }
+    }
+    state.invalidSensors = invalid
+}
 
-        Date lastActivity = sensor.getLastActivity()
-        if (lastActivity && lastActivity > cutoff) {
-            if (sensor.currentValue("humidity") != null) {
-                activeSensors << sensor
-            }
-        } else {
-            inactiveSensors << sensor
+// Re-evaluates when the first valid sensor would expire, so a sensor that goes quiet is left
+// out even when no other event arrives.
+private void scheduleValidityCheck(List bathValid, List refValid) {
+    Long next = null
+    [(ROLE_BATHROOM): bathValid, (ROLE_REFERENCE): refValid].each { String role, List valid ->
+        long timeoutMs = inactivityTimeoutMs(role)
+        valid.each { sensor ->
+            Long last = sensorLastHumidityReport(sensor as DeviceWrapper)
+            if (last != null && (next == null || last + timeoutMs < next)) next = last + timeoutMs
         }
     }
-
-    if (inactiveSensors.size() > 0) {
-        logDebug("Inactive sensors (no activity in ${sensorInactivityTimeout} min): ${inactiveSensors.collect { it.displayName }}")
+    if (next == null) {
+        unschedule("validityExpired")
+        return
     }
-
-    return activeSensors
+    long secs = Math.max(1L, (next - now()).intdiv(1000L) + 1L)
+    runIn(secs as Integer, "validityExpired", [overwrite: true, misfire: "ignore"])
 }
 
-private BigDecimal computeMedianHumidity(List sensors, DeviceWrapper reportingDevice = null) {
-    List activeSensors = getActiveSensors(sensors, reportingDevice)
-
-    if (activeSensors.size() == 0) {
-        return null
-    }
-
-    List<BigDecimal> values = activeSensors.collect { it.currentValue("humidity") as BigDecimal }
-    values.sort()
-
-    Integer n = values.size()
-    if (n % 2 == 0) {
-        return (values[n.intdiv(2) - 1] + values[n.intdiv(2)]) / 2.0
-    } else {
-        return values[n.intdiv(2)]
-    }
+// Layer 2: the values of valid sensors.
+private List<BigDecimal> humidityValues(List sensors) {
+    return sensors.collect { it.currentValue("humidity") as BigDecimal }.findAll { it != null }
 }
 
-// Magnus-Tetens dew point. Returns null on invalid inputs (RH ≤ 0 or > 100, missing).
-@CompileStatic
-private static BigDecimal computeDewPoint(BigDecimal humidityPct, BigDecimal tempC) {
-    if (humidityPct == null || tempC == null) return null
-    if (humidityPct <= 0G || humidityPct > 100G) return null
-    double rh = humidityPct.doubleValue() / 100.0d
-    double t = tempC.doubleValue()
-    double gamma = Math.log(rh) + (MAGNUS_A * t) / (MAGNUS_B + t)
-    double denom = MAGNUS_A - gamma
-    if (denom == 0.0d) return null
-    double td = (MAGNUS_B * gamma) / denom
-    return new BigDecimal(td).setScale(2, java.math.RoundingMode.HALF_UP)
-}
-
-// Median dew point across a sensor list, pairing each sensor's own (humidity, temperature).
-// Sensors lacking either attribute are skipped. Null if no usable pair.
-private BigDecimal computeMedianDewPoint(List sensors, DeviceWrapper reportingDevice = null) {
-    List activeSensors = getActiveSensors(sensors, reportingDevice)
-    if (activeSensors.size() == 0) return null
-
+// %RH, or the dew point of each sensor's own (humidity, temperature) pair; a sensor lacking
+// either attribute is skipped in dew-point mode.
+private List<BigDecimal> metricValues(List sensors) {
+    if (!useDewPointMode()) return humidityValues(sensors)
     List<BigDecimal> dewPoints = []
-    activeSensors.each { sensor ->
-        BigDecimal h = sensor.currentValue("humidity") as BigDecimal
-        BigDecimal t = sensor.currentValue("temperature") as BigDecimal
-        if (h != null && t != null) {
-            BigDecimal dp = computeDewPoint(h, t)
-            if (dp != null) dewPoints.add(dp)
-        }
+    sensors.each { sensor ->
+        BigDecimal dp = computeDewPoint(sensor.currentValue("humidity") as BigDecimal, sensor.currentValue("temperature") as BigDecimal)
+        if (dp != null) dewPoints.add(dp)
     }
-    if (dewPoints.size() == 0) return null
-    dewPoints.sort()
-    int n = dewPoints.size()
-    if (n % 2 == 0) {
-        return (dewPoints[n.intdiv(2) - 1] + dewPoints[n.intdiv(2)]) / 2.0G
-    }
-    return dewPoints[n.intdiv(2)]
+    return dewPoints
 }
+
 
 private Boolean useDewPointMode() { return settings.useDewPoint as Boolean }
-
-private BigDecimal computeBathroomMetric(DeviceWrapper reportingDevice = null) {
-    return useDewPointMode()
-        ? computeMedianDewPoint(bathroomHumiditySensors, reportingDevice)
-        : computeMedianHumidity(bathroomHumiditySensors, reportingDevice)
-}
-
-private BigDecimal computeReferenceMetric(DeviceWrapper reportingDevice = null) {
-    return useDewPointMode()
-        ? computeMedianDewPoint(referenceHumiditySensors, reportingDevice)
-        : computeMedianHumidity(referenceHumiditySensors, reportingDevice)
-}
 
 private BigDecimal effectiveHighOffset() {
     return useDewPointMode()
@@ -1573,19 +1650,17 @@ private BigDecimal effectiveAbsoluteLowTolerance() {
 private String metricUnit()  { return useDewPointMode() ? "°C" : "%" }
 private String metricLabel() { return useDewPointMode() ? "dew point" : "humidity" }
 
-private Map getSensorStatus(List sensors) {
-    if (!sensors) {
-        return [active: 0, total: 0, excluded: [], median: null]
-    }
-
-    List activeSensors = getActiveSensors(sensors)
-    List excludedNames = sensors.findAll { !activeSensors.contains(it) }.collect { it.displayName }
-
+private Map getSensorStatus(String role) {
+    List sensors = roleSensors(role)
+    List valid = validSensors(role)
+    List<BigDecimal> values = metricValues(valid)
     return [
-        active: activeSensors.size(),
+        active: valid.size(),
         total: sensors.size(),
-        excluded: excludedNames,
-        median: computeMedianHumidity(sensors)
+        excluded: sensors.findAll { !valid.contains(it) }.collect { it.displayName },
+        median: medianOf(humidityValues(valid)),
+        metric: medianOf(values),
+        peak: values ? values.max() : null
     ]
 }
 

@@ -83,7 +83,8 @@ cases:
   - name: activate-via-offset
     actions:
       - { device: test-hfc-bath, command: setHumidity, args: [75] }
-    wait_seconds: 4
+    within_s: 3.5
+    not_before_s: 1.5
     assert:
       - { device: test-hfc-fan,   attribute: switch, value: "on" }
       - { device: test-hfc-hi-sw, attribute: switch, value: "on" }
@@ -111,7 +112,8 @@ cases:
       - { device: test-hfc-bath, command: setHumidity, args: [60] }   # -> PENDING_NORMAL, arm timer
       - { device: test-hfc-bath, command: setHumidity, args: [60] }   # ~1s later, in-window -> re-arm
     command_spacing_seconds: 1.0
-    wait_seconds: 4
+    within_s: 3            # the 2s delay runs from the first reading, ~1s before the actions end
+    not_before_s: 0.5
     assert:
       - { device: test-hfc-fan,   attribute: switch, value: "off" }
       - { device: test-hfc-hi-sw, attribute: switch, value: "off" }
@@ -133,15 +135,14 @@ cases:
 
   # PENDING_HIGH → HIGH bypass. While in PENDING_HIGH, bath jumps above
   # absoluteHighThreshold (90) → skip the 2s activation timer entirely.
-  # The 0.5s wait is much shorter than activationDelay=2s, so this case
-  # only passes if the bypass code actually fires; a regression would
-  # leave fan=off at the assertion point.
+  # within_s 1 is half of activationDelay=2s, so this case only passes
+  # if the bypass code actually fires.
   - name: absolute-high-bypass
     actions:
       - { device: test-hfc-bath, command: setHumidity, args: [75] }
       - { device: test-hfc-bath, command: setHumidity, args: [95] }
     command_spacing_seconds: 1.0
-    wait_seconds: 0.5
+    within_s: 1
     assert:
       - { device: test-hfc-fan,   attribute: switch, value: "on" }
       - { device: test-hfc-hi-sw, attribute: switch, value: "on" }
@@ -225,7 +226,7 @@ cases:
     # Spacing 0.7s is the floor — at 0.6s Hubitat coalesces the middle event
     # and the burst falls below burstEventCount.
     command_spacing_seconds: 0.7
-    wait_seconds: 1
+    within_s: 1
     assert:
       - { device: test-hfc-fan,   attribute: switch, value: "on" }
       - { device: test-hfc-hi-sw, attribute: switch, value: "on" }
@@ -287,7 +288,7 @@ cases:
     setup_wait_seconds: 4
     actions:
       - { device: test-hfc-bath, command: setHumidity, args: [92] }
-    wait_seconds: 0.5
+    within_s: 1
     assert:
       - { device: test-hfc-fan,   attribute: switch, value: "on" }
       - { device: test-hfc-hi-sw, attribute: switch, value: "on" }
@@ -437,16 +438,21 @@ cases:
     assert_logs:
       - { pattern: "Smoke or CO detected - turning off fan", level: info }
 
-  # A fire rule turns fans on and off; the app leaves the fan alone while smoke lasts.
-  - name: no-reassertion-during-smoke
+  # A fire rule turns fans on and off; the app leaves the fan alone while smoke lasts,
+  # through a humidity evaluation in HIGH. A digital off of a fan the app still owns while
+  # restricted is in spec-humidity-fan-controller-restrictions.yaml: here smoke has
+  # already released the fan.
+  - name: a-fire-rules-fan-is-left-alone-during-smoke
     command_spacing_seconds: 1.0
     actions:
-      - { device: test-hfc-fan, command: "on" }
-      - { device: test-hfc-fan, command: "off" }
-    wait_seconds: 2
+      - { device: test-hfc-fan,  command: "on" }
+      - { device: test-hfc-bath, command: setHumidity, args: [76] }
+      - { device: test-hfc-fan,  command: "off" }
+    timing: { window_s: 2, reason: "a re-assertion would follow the off within a second" }
     assert:
       - { device: test-hfc-fan, attribute: switch, value: "off" }
     assert_logs:
+      - { pattern: "Turning off fan", negate: true }
       - { pattern: "turning it back on", negate: true }
 
   - name: smoke-clear-while-high-turns-the-fan-on

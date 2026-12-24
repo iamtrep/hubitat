@@ -1,0 +1,145 @@
+# Copyright (c) 2026 PJ
+# SPDX-License-Identifier: MIT
+
+# HumidityFanController (HFC) — Mode 1, sensor validity and the absolute high (0.11.3)
+#
+# Layer 1, which sensors count: a sensor counts while it reports humidity within its
+# role's timeout (1 min here); temperature reports don't count, repeats do. Two sensors
+# report temperature only: test-hfcx-stale (bathroom) and test-hfcx-ref2 (reference,
+# humidity frozen at 80). The others only repeat their value. Both temperature-only
+# sensors must be left out at their timeout with no other event (the scheduled check).
+# Then the fresh bathroom sensor at 80 is compared alone with reference 50 alone; with
+# either frozen sensor counted, the median would stay below the threshold.
+# Layer 2, how values are used: a sensor that comes back moves the median, and the
+# absolute high fires on the highest bathroom sensor while the median is below the
+# relative threshold. Over 30 s: RUN_SLOW_TESTS=1. Log text arrives HTML-escaped
+# (> as &gt;), so patterns match comparison signs with \S+.
+
+app:
+  source: apps/HumidityFanController.groovy
+  type_name: "Humidity-Based Fan Controller"
+  instance_label: test-hfc-stale
+  config:
+    highHumidityOffset: 20
+    normalHumidityOffset: 15
+    absoluteHighThreshold: 90
+    absoluteLowThreshold: 60
+    absoluteLowTolerance: 2
+    activationDelay: 2
+    deactivationDelay: 2
+    switchVerificationTimeout: 5
+    sensorInactivityTimeout: 1
+    referenceInactivityTimeout: 1
+    maxFanRunTime: 0
+    excessiveChangeThreshold: 50
+    slopeActivationThreshold: 0
+
+inputs:
+  - { name: test-hfcx-fresh, driver: Virtual Humidity Sensor, role: bathroomHumiditySensors }
+  - { name: test-hfcx-stale, driver: Virtual Omni Sensor,     role: bathroomHumiditySensors }
+  - { name: test-hfcx-ref,   driver: Virtual Humidity Sensor, role: referenceHumiditySensors }
+  - { name: test-hfcx-ref2,  driver: Virtual Omni Sensor,     role: referenceHumiditySensors }
+
+outputs:
+  - { name: test-hfcx-fan, driver: Virtual Switch, role: fanSwitch }
+
+maker_api:
+  label: test-hfcx-maker
+
+cases:
+  - name: baseline-normal
+    setup:
+      - { device: test-hfcx-fan,   command: "off" }
+      - { device: test-hfcx-ref,   command: setHumidity, args: [50] }
+      - { device: test-hfcx-ref2,  command: setTemperature, args: [20] }
+      - { device: test-hfcx-ref2,  command: setRelativeHumidity, args: [80] }
+      - { device: test-hfcx-fresh, command: setHumidity, args: [45] }
+      - { device: test-hfcx-stale, command: setTemperature, args: [20] }
+      - { device: test-hfcx-stale, command: setRelativeHumidity, args: [45] }
+    command_spacing_seconds: 1.0
+    timing: { window_s: 4, reason: "nothing should happen; no marker for a decision not to act" }
+    assert:
+      - { device: test-hfcx-fan, attribute: switch, value: "off" }
+    allow_log_patterns: ["no humidity report in 1 min - left out"]
+
+  - name: temperature-only-1
+    command_spacing_seconds: 1.0
+    actions:
+      - { device: test-hfcx-stale, command: setTemperature, args: [21] }
+      - { device: test-hfcx-ref2,  command: setTemperature, args: [21] }
+      - { device: test-hfcx-fresh, command: setHumidity, args: [45] }
+      - { device: test-hfcx-ref,   command: setHumidity, args: [50] }
+    timing: { window_s: 25, reason: "time passing toward the 1 min timeout" }
+    assert:
+      - { device: test-hfcx-fan, attribute: switch, value: "off" }
+    assert_logs:
+      - { pattern: "No active (bathroom|reference) sensors", negate: true }
+
+  - name: temperature-only-2
+    command_spacing_seconds: 1.0
+    actions:
+      - { device: test-hfcx-stale, command: setTemperature, args: [22] }
+      - { device: test-hfcx-ref2,  command: setTemperature, args: [22] }
+      - { device: test-hfcx-fresh, command: setHumidity, args: [45] }
+      - { device: test-hfcx-ref,   command: setHumidity, args: [50] }
+    timing: { window_s: 18, reason: "time passing toward the 1 min timeout" }
+    assert:
+      - { device: test-hfcx-fan, attribute: switch, value: "off" }
+    assert_logs:
+      - { pattern: "No active (bathroom|reference) sensors", negate: true }
+
+  - name: left-out-at-the-timeout-with-no-event
+    assert_logs:
+      - { pattern: "test-hfcx-stale: no humidity report in 1 min - left out of the bathroom sensors", level: warn }
+      - { pattern: "test-hfcx-ref2: no humidity report in 1 min - left out of the reference sensors", level: warn }
+    allow_log_patterns: ["no humidity report in 1 min - left out"]
+
+  - name: only-valid-sensors-count
+    actions:
+      - { device: test-hfcx-fresh, command: setHumidity, args: [80] }
+    within_s: 1.5
+    assert_logs:
+      - { pattern: "above activation threshold: bathroom 80(\\.0+)?% \\S+ \\(reference 50(\\.0+)?% \\+ 20%\\)", level: info }
+
+  - name: activation-delay-completes
+    within_s: 3
+    not_before_s: 1
+    assert:
+      - { device: test-hfcx-fan, attribute: switch, value: "on" }
+
+  - name: a-sensor-that-comes-back-moves-the-median
+    actions:
+      - { device: test-hfcx-stale, command: setRelativeHumidity, args: [46] }
+    within_s: 4
+    not_before_s: 1.5
+    assert_logs:
+      - { pattern: "test-hfcx-stale reports humidity again - back in the bathroom sensors", level: info }
+      - { pattern: "below deactivation threshold: bathroom 63(\\.0+)?% ", level: info }
+    assert:
+      - { device: test-hfcx-fan, attribute: switch, value: "off" }
+
+  - name: absolute-high-on-the-highest-sensor
+    setup:
+      - { device: test-hfcx-ref,   command: setHumidity, args: [50] }
+      - { device: test-hfcx-fresh, command: setHumidity, args: [45] }
+    command_spacing_seconds: 1.0
+    setup_wait_seconds: 3
+    actions:
+      - { device: test-hfcx-stale, command: setRelativeHumidity, args: [92] }
+    within_s: 4
+    not_before_s: 1.5
+    assert_logs:
+      - { pattern: "above activation threshold: bathroom 92(\\.0+)?% \\(highest sensor\\) \\S+ absolute high 90", level: info }
+    assert:
+      - { device: test-hfcx-fan, attribute: switch, value: "on" }
+
+  - name: cleanup
+    command_spacing_seconds: 1.0
+    actions:
+      - { device: test-hfcx-stale, command: setRelativeHumidity, args: [45] }
+      - { device: test-hfcx-fresh, command: setHumidity, args: [45] }
+    assert:
+      - { device: test-hfcx-fan, attribute: switch, value: "off" }
+    allow_log_patterns: ["no humidity report in 1 min - left out"]
+
+runtime_budget_seconds: 150

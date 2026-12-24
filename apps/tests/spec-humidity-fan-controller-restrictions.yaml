@@ -1,0 +1,162 @@
+# Copyright (c) 2026 PJ
+# SPDX-License-Identifier: MIT
+
+# HumidityFanController (HFC) — Mode 1, restrictions
+#
+# The main spec covers a must-be-OFF switch blocking activation and smoke. This one covers
+# the must-be-ON switch, a restriction that comes while the app's fan runs, CO, and a
+# restriction's off that the physical-run floor defers. In that last state the app owns the
+# fan while restricted, the only state where a digital off from another source reaches the
+# restricted branch of the re-assert decision: it must be left off.
+#
+# Timing: activationDelay=2s, deactivationDelay=2s. Reference 50%: activation above 70%.
+# Log text arrives HTML-escaped (> as &gt;, ' as &#39;): patterns match those with \S+.
+
+app:
+  source: apps/HumidityFanController.groovy
+  type_name: "Humidity-Based Fan Controller"
+  instance_label: test-hfc-restrictions
+  config:
+    highHumidityOffset: 20
+    normalHumidityOffset: 15
+    absoluteHighThreshold: 90
+    absoluteLowThreshold: 60
+    absoluteLowTolerance: 2
+    activationDelay: 2
+    deactivationDelay: 2
+    switchVerificationTimeout: 5
+    sensorInactivityTimeout: 65
+    referenceInactivityTimeout: 360
+    maxFanRunTime: 0
+    excessiveChangeThreshold: 50
+    slopeActivationThreshold: 0
+    physicalRunTimerEnabled: true
+    physicalRunTimerMinutes: 1
+
+inputs:
+  - { name: test-hfcr-bath,      driver: Virtual Humidity Sensor, role: bathroomHumiditySensors }
+  - { name: test-hfcr-ref,       driver: Virtual Humidity Sensor, role: referenceHumiditySensors }
+  - { name: test-hfcr-must-on,   driver: Virtual Switch,          role: restrictionSwitchesMustBeOn }
+  - { name: test-hfcr-must-off,  driver: Virtual Switch,          role: restrictionSwitchesMustBeOff }
+  - { name: test-hfcr-co,        driver: Virtual CO Detector,     role: coDetectors }
+
+outputs:
+  - { name: test-hfcr-fan, driver: Virtual Switch with Physical Events, role: fanSwitch }
+
+maker_api:
+  label: test-hfcr-maker
+
+cases:
+  - name: baseline-normal
+    setup:
+      - { device: test-hfcr-co,       command: clear }
+      - { device: test-hfcr-must-on,  command: "on" }
+      - { device: test-hfcr-must-off, command: "off" }
+      - { device: test-hfcr-ref,      command: setHumidity, args: [50] }
+      - { device: test-hfcr-bath,     command: setHumidity, args: [45] }
+      - { device: test-hfcr-fan,      command: "off" }
+    command_spacing_seconds: 0.5
+    timing: { window_s: 4, reason: "nothing should happen; no marker for a decision not to act" }
+    assert:
+      - { device: test-hfcr-fan, attribute: switch, value: "off" }
+
+  # A must-be-ON switch that is off blocks the fan; the humidity state still goes HIGH.
+  - name: must-be-on-switch-off-blocks-the-fan
+    setup:
+      - { device: test-hfcr-must-on, command: "off" }
+    setup_wait_seconds: 1
+    actions:
+      - { device: test-hfcr-bath, command: setHumidity, args: [75] }
+    until: { log: "Humidity state: PENDING_HIGH \\S+ HIGH" }
+    assert:
+      - { device: test-hfcr-fan, attribute: switch, value: "off" }
+    assert_logs:
+      - { pattern: "Turning on fan", negate: true }
+
+  - name: must-be-on-switch-on-turns-the-fan-on
+    actions:
+      - { device: test-hfcr-must-on, command: "on" }
+    within_s: 2
+    assert:
+      - { device: test-hfcr-fan, attribute: switch, value: "on" }
+    assert_logs:
+      - { pattern: "Restriction lifted while humidity is high - turning on fan", level: info }
+
+  # A restriction that comes while the app's fan runs turns it off; lifting it turns it back on.
+  - name: must-be-off-switch-on-turns-the-owned-fan-off
+    actions:
+      - { device: test-hfcr-must-off, command: "on" }
+    within_s: 2
+    assert:
+      - { device: test-hfcr-fan, attribute: switch, value: "off" }
+    assert_logs:
+      - { pattern: "Restriction activated - turning off fan", level: info }
+      - { pattern: "Fan verified OFF", level: info }
+
+  - name: must-be-off-switch-off-turns-the-fan-back-on
+    actions:
+      - { device: test-hfcr-must-off, command: "off" }
+    within_s: 2
+    assert:
+      - { device: test-hfcr-fan, attribute: switch, value: "on" }
+    assert_logs:
+      - { pattern: "Restriction lifted while humidity is high - turning on fan", level: info }
+
+  - name: co-turns-the-owned-fan-off
+    actions:
+      - { device: test-hfcr-co, command: detected }
+    within_s: 2
+    assert:
+      - { device: test-hfcr-fan, attribute: switch, value: "off" }
+    assert_logs:
+      - { pattern: "Smoke or CO detected - turning off fan", level: info }
+
+  - name: co-clear-while-high-turns-the-fan-on
+    actions:
+      - { device: test-hfcr-co, command: clear }
+    within_s: 2
+    assert:
+      - { device: test-hfcr-fan, attribute: switch, value: "on" }
+    assert_logs:
+      - { pattern: "Restriction lifted while humidity is high - turning on fan", level: info }
+
+  # Physical on, then a humidity episode the app takes over, then a restriction: the floor
+  # defers the restriction's off and the app still owns the fan.
+  - name: run-floor-defers-a-restrictions-off
+    setup:
+      - { device: test-hfcr-bath, command: setHumidity, args: [30] }
+      - await: { device: test-hfcr-fan, attribute: switch, value: "off", holds: false, timeout_seconds: 8 }
+    actions:
+      - { device: test-hfcr-fan,  command: physicalOn }
+      - { device: test-hfcr-bath, command: setHumidity, args: [75] }
+      - await: { log: "Activation delay completed - transitioning to HIGH", timeout_seconds: 6 }
+      - { device: test-hfcr-must-off, command: "on" }
+    command_spacing_seconds: 1.0
+    until: { log: "Off request from \\S+restriction activated\\S+ deferred" }
+    assert:
+      - { device: test-hfcr-fan, attribute: switch, value: "on" }
+    assert_logs:
+      - { pattern: "Physical activation detected", level: info }
+      - { pattern: "Turning off fan", negate: true }
+
+  - name: digital-off-while-restricted-is-left-off
+    actions:
+      - { device: test-hfcr-fan, command: "off" }
+    timing: { window_s: 3, reason: "a re-assertion would follow the off within a second" }
+    assert:
+      - { device: test-hfcr-fan, attribute: switch, value: "off" }
+    assert_logs:
+      - { pattern: "deferred off \\(restriction activated\\) abandoned", level: info }
+      - { pattern: "turning it back on", negate: true }
+
+  - name: cleanup
+    actions:
+      - { device: test-hfcr-must-off, command: "off" }
+      - { device: test-hfcr-bath,     command: setHumidity, args: [45] }
+      - await: { device: test-hfcr-fan, attribute: switch, value: "off", holds: false, timeout_seconds: 8 }
+    command_spacing_seconds: 0.5
+    timing: { window_s: 1, reason: "the await saw the off; the fan must stay off" }
+    assert:
+      - { device: test-hfcr-fan, attribute: switch, value: "off" }
+
+runtime_budget_seconds: 60

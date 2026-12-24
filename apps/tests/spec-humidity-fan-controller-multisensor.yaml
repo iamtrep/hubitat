@@ -11,6 +11,11 @@
 # compare 75 with bath1's 20 (Δ 55) and skip the delay. Fast-climb is off
 # (slope 0) so it can't bypass instead. Own rig: a second bathroom sensor would
 # change every case of the main test.
+#
+# 0.11.3: the absolute high goes by the highest valid bathroom sensor, the relative
+# thresholds by the median. In HIGH (snapshot 50, off below 65), bath1 at 30 and bath2
+# at 92 give a median of 61: the fan stays on while bath2 is above 90, and goes off once
+# bath2 reads 90 (not above).
 
 app:
   source: apps/HumidityFanController.groovy
@@ -25,7 +30,7 @@ app:
     activationDelay: 2
     deactivationDelay: 2
     switchVerificationTimeout: 5
-    sensorInactivityTimeout: 60
+    sensorInactivityTimeout: 65
     maxFanRunTime: 0
     excessiveChangeThreshold: 50
     slopeActivationThreshold: 0
@@ -67,17 +72,38 @@ cases:
       - { pattern: "above activation threshold.*starting 2s delay", level: info }
 
   - name: activation-delay-completes
-    wait_seconds: 3
+    within_s: 3
     assert:
       - { device: test-hfcm-fan, attribute: switch, value: "on" }
+
+  - name: the-highest-sensor-above-the-absolute-high-holds-the-fan
+    command_spacing_seconds: 1.0
+    actions:
+      - { device: test-hfcm-bath2, command: setHumidity, args: [92] }
+      - { device: test-hfcm-bath1, command: setHumidity, args: [30] }
+    timing: { window_s: 4, reason: "a deactivation would log at once and switch after the 2s delay" }
+    assert:
+      - { device: test-hfcm-fan, attribute: switch, value: "on" }
+    assert_logs:
+      - { pattern: "below deactivation threshold", negate: true }
+
+  - name: at-the-absolute-high-the-median-decides
+    actions:
+      - { device: test-hfcm-bath2, command: setHumidity, args: [90] }
+    within_s: 3.5
+    not_before_s: 1.5
+    assert:
+      - { device: test-hfcm-fan, attribute: switch, value: "off" }
+    assert_logs:
+      - { pattern: "below deactivation threshold: bathroom 60(\\.0+)?% \\S+ \\(snapshot 50(\\.0+)?% \\+ 15%\\) = 65", level: info }
 
   - name: cleanup
     command_spacing_seconds: 1.0
     actions:
       - { device: test-hfcm-bath1, command: setHumidity, args: [45] }
       - { device: test-hfcm-bath2, command: setHumidity, args: [45] }
-    wait_seconds: 5
+    timing: { window_s: 3, reason: "back to the baseline" }
     assert:
       - { device: test-hfcm-fan, attribute: switch, value: "off" }
 
-runtime_budget_seconds: 40
+runtime_budget_seconds: 50

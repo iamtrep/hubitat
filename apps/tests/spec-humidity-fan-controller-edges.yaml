@@ -1,0 +1,162 @@
+# Copyright (c) 2026 PJ
+# SPDX-License-Identifier: MIT
+
+# HumidityFanController (HFC) — Mode 1, threshold edges
+#
+# Each threshold at its value and one step past it, so a < turned into <= (or the
+# reverse) fails a case. Reference 50%: activation above 70% (offset 20), deactivation
+# below 65% (snapshot + 15). Reference 30%: the relative thresholds (50%, 45%) fall under
+# the absolute floors, activation needs the bathroom at 62% (60 + 2) or more and
+# deactivation comes below 58% (60 - 2). Last, a live reference that rises during the
+# cycle above the snapshot raises the off threshold. Fast climb and excessive change are
+# off (slope 0, change 50), so only thresholds decide.
+
+app:
+  source: apps/HumidityFanController.groovy
+  type_name: "Humidity-Based Fan Controller"
+  instance_label: test-hfc-edges
+  config:
+    highHumidityOffset: 20
+    normalHumidityOffset: 15
+    absoluteHighThreshold: 90
+    absoluteLowThreshold: 60
+    absoluteLowTolerance: 2
+    activationDelay: 2
+    deactivationDelay: 2
+    switchVerificationTimeout: 5
+    sensorInactivityTimeout: 65
+    referenceInactivityTimeout: 360
+    maxFanRunTime: 0
+    excessiveChangeThreshold: 50
+    slopeActivationThreshold: 0
+
+inputs:
+  - { name: test-hfce-bath, driver: Virtual Humidity Sensor, role: bathroomHumiditySensors }
+  - { name: test-hfce-ref,  driver: Virtual Humidity Sensor, role: referenceHumiditySensors }
+
+outputs:
+  - { name: test-hfce-fan, driver: Virtual Switch, role: fanSwitch }
+
+maker_api:
+  label: test-hfce-maker
+
+cases:
+  - name: baseline-normal
+    setup:
+      - { device: test-hfce-fan,  command: "off" }
+      - { device: test-hfce-ref,  command: setHumidity, args: [50] }
+      - { device: test-hfce-bath, command: setHumidity, args: [45] }
+    command_spacing_seconds: 0.5
+    timing: { window_s: 4, reason: "nothing should happen; no marker for a decision not to act" }
+    assert:
+      - { device: test-hfce-fan, attribute: switch, value: "off" }
+
+  - name: at-the-activation-threshold-stays-normal
+    actions:
+      - { device: test-hfce-bath, command: setHumidity, args: [70] }
+    timing: { window_s: 4, reason: "an activation would log at once and switch after the 2s delay" }
+    assert:
+      - { device: test-hfce-fan, attribute: switch, value: "off" }
+    assert_logs:
+      - { pattern: "above activation threshold", negate: true }
+
+  - name: above-the-activation-threshold-activates
+    actions:
+      - { device: test-hfce-bath, command: setHumidity, args: [71] }
+    within_s: 3.5
+    not_before_s: 1.5
+    assert:
+      - { device: test-hfce-fan, attribute: switch, value: "on" }
+    assert_logs:
+      - { pattern: "above activation threshold: bathroom 71(\\.0+)?% \\S+ \\(reference 50(\\.0+)?% \\+ 20%\\) = 70", level: info }
+
+  - name: at-the-deactivation-threshold-stays-high
+    actions:
+      - { device: test-hfce-bath, command: setHumidity, args: [65] }
+    timing: { window_s: 4, reason: "a deactivation would log at once and switch after the 2s delay" }
+    assert:
+      - { device: test-hfce-fan, attribute: switch, value: "on" }
+    assert_logs:
+      - { pattern: "below deactivation threshold", negate: true }
+
+  - name: below-the-deactivation-threshold-deactivates
+    actions:
+      - { device: test-hfce-bath, command: setHumidity, args: [64] }
+    within_s: 3.5
+    not_before_s: 1.5
+    assert:
+      - { device: test-hfce-fan, attribute: switch, value: "off" }
+    assert_logs:
+      - { pattern: "below deactivation threshold: bathroom 64(\\.0+)?% \\S+ \\(snapshot 50(\\.0+)?% \\+ 15%\\) = 65", level: info }
+
+  # Reference 30%: the relative activation threshold is 50%, the floor 62%.
+  - name: below-the-activation-floor-stays-normal
+    setup:
+      - { device: test-hfce-bath, command: setHumidity, args: [45] }
+      - { device: test-hfce-ref,  command: setHumidity, args: [30] }
+    command_spacing_seconds: 0.5
+    actions:
+      - { device: test-hfce-bath, command: setHumidity, args: [61] }
+    timing: { window_s: 4, reason: "an activation would log at once and switch after the 2s delay" }
+    assert:
+      - { device: test-hfce-fan, attribute: switch, value: "off" }
+    assert_logs:
+      - { pattern: "above activation threshold", negate: true }
+
+  - name: at-the-activation-floor-activates
+    actions:
+      - { device: test-hfce-bath, command: setHumidity, args: [62] }
+    within_s: 3.5
+    not_before_s: 1.5
+    assert:
+      - { device: test-hfce-fan, attribute: switch, value: "on" }
+    assert_logs:
+      - { pattern: "above activation threshold: bathroom 62(\\.0+)?% \\S+ \\(reference 30(\\.0+)?% \\+ 20%\\) = 50", level: info }
+
+  # Snapshot 30%: the relative off threshold is 45%, the floor 58%.
+  - name: at-the-deactivation-floor-stays-high
+    actions:
+      - { device: test-hfce-bath, command: setHumidity, args: [58] }
+    timing: { window_s: 4, reason: "a deactivation would log at once and switch after the 2s delay" }
+    assert:
+      - { device: test-hfce-fan, attribute: switch, value: "on" }
+    assert_logs:
+      - { pattern: "below deactivation threshold", negate: true }
+
+  - name: below-the-deactivation-floor-deactivates
+    actions:
+      - { device: test-hfce-bath, command: setHumidity, args: [57] }
+    within_s: 3.5
+    not_before_s: 1.5
+    assert:
+      - { device: test-hfce-fan, attribute: switch, value: "off" }
+    assert_logs:
+      - { pattern: "below deactivation threshold: bathroom 57(\\.0+)?% \\S+ deactivation floor 58", level: info }
+
+  # Snapshot 50%, then the reference rises to 60%: the off threshold is 75%, not 65%.
+  - name: a-rising-live-reference-raises-the-off-threshold
+    setup:
+      - { device: test-hfce-ref,  command: setHumidity, args: [50] }
+      - { device: test-hfce-bath, command: setHumidity, args: [80] }
+      - await: { device: test-hfce-fan, attribute: switch, value: "on", holds: false, timeout_seconds: 6 }
+      - { device: test-hfce-ref,  command: setHumidity, args: [60] }
+    command_spacing_seconds: 0.5
+    actions:
+      - { device: test-hfce-bath, command: setHumidity, args: [72] }
+    within_s: 3.5
+    not_before_s: 1.5
+    assert:
+      - { device: test-hfce-fan, attribute: switch, value: "off" }
+    assert_logs:
+      - { pattern: "below deactivation threshold: bathroom 72(\\.0+)?% \\S+ \\(live ref 60(\\.0+)?% \\+ 15%\\) = 75", level: info }
+
+  - name: cleanup
+    actions:
+      - { device: test-hfce-ref,  command: setHumidity, args: [50] }
+      - { device: test-hfce-bath, command: setHumidity, args: [45] }
+    command_spacing_seconds: 0.5
+    timing: { window_s: 3, reason: "back to the baseline" }
+    assert:
+      - { device: test-hfce-fan, attribute: switch, value: "off" }
+
+runtime_budget_seconds: 60
