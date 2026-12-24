@@ -13,6 +13,7 @@ Hubitat Elevation drivers for ThirdReality Zigbee devices.
 - `ThirdReality_3RDP01072Z.groovy` — **Third Reality Dual Smart Plug (3RDP01072Z)**: Zigbee dual-outlet plug with per-outlet power monitoring; each outlet is a component child. Shared line voltage/frequency live on the parent. Requires the outlet component driver below.
 - `ThirdReality_Outlet_Component.groovy` — **Third Reality Outlet (Component)**: child device for one outlet of the 3RDP01072Z — switch plus per-outlet power, current, energy, and power factor
 - `ThirdReality_3RPL01084Z.groovy` — **ThirdReality Presence Sensor R3 (3RPL01084Z)**: 60 GHz mmWave presence sensor with RGB night-light, illuminance, and TVOC air quality (Zigbee 3.0)
+- `ThirdReality_3RWS18BZ.groovy` — **Third Reality Water Leak Sensor (3RWS18BZ)**: wet/dry, battery level and voltage, siren on/off and duration (firmware 1.00.66 or later), siren test, optional online/offline health status (off by default). The sensor sleeps, so a siren change reaches it after its next check-in, or when its button is pressed
 
 ## License
 

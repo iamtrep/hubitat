@@ -2500,6 +2500,32 @@
             ]
         }
     },
+    "drivers/thirdreality/ThirdReality_3RWS18BZ.groovy": {
+        "logging-driver": {
+            "version": 1,
+            "items": [
+                "logp",
+                "logRx",
+                "logCmd",
+                "logCfg",
+                "logNet",
+                "logSched",
+                "logOta",
+                "logVer",
+                "logWarn",
+                "logError",
+                "logTrace",
+                "logInfo",
+                "logDebug"
+            ]
+        },
+        "logs-off-driver": {
+            "version": 1,
+            "items": [
+                "logsOff"
+            ]
+        }
+    },
     "drivers/thirdreality/ThirdReality_Outlet_Component.groovy": {
         "logging-driver": {
             "version": 1,
