@@ -197,6 +197,7 @@ The name rule and what each call does with a bad name differ *(probed 2.5.2.135â
   - A `dir` entry's `size` is `"0"` and it has no `date`: `toMap()` holds only `id`, `type`, `name`, `size` *(probed 2.5.3.153, C-8 Pro, throwaway app)*.
   - `getHubFiles(folder)` lists that folder's files and subfolders, the same entry shapes; `folder/` lists the same, and `folder/sub` a nested folder *(probed 2.5.3.153, C-8 Pro, throwaway app)*.
   - An empty byte array writes an empty file, and null bytes do not throw.
+  - A file's `size` in the list is its byte count as soon as `uploadHubFile` returns, for a new file of 0 bytes to 300 KB and for an overwrite that shrinks it (1,000 to 5 bytes) *(probed 2.5.3.158, C-8 Pro, throwaway app)*.
 - **App code cannot read, write or delete a file inside a folder.** A name with a `/` is outside the rule *(probed 2.5.3.153, C-8 Pro, throwaway app)*:
   - `uploadHubFile("folder/name", bytes)` throws nothing and writes nothing, neither in the folder nor at the top, and does not create a missing folder.
   - `downloadHubFile` and `deleteHubFile` with `folder/name` throw `IllegalArgumentException` "Invalid file name folder/name valid characters are: a-z, A-Z, 0-9, - and _".
