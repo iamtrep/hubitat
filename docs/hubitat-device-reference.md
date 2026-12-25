@@ -19,6 +19,7 @@ Every fact carries an evidence mark ([EVIDENCE.md](EVIDENCE.md)).
 - [Stelpro Allia (HT402)](#stelpro-allia-ht402)
 - [Stelpro Orléans (ST218)](#stelpro-orléans-st218)
 - [IKEA window blinds](#ikea-window-blinds)
+- [IKEA TRADFRI LED drivers](#ikea-tradfri-led-drivers)
 - [Fujitsu / Ayla (FGLair)](#fujitsu--ayla-fglair)
 - [Blink (cloud)](#blink-cloud)
 - [Philips Hue](#philips-hue)
@@ -360,6 +361,15 @@ sent 0–100 *(inferred: from the driver change that added the 23079631 check, m
 Zigbee2MQTT puts the TREDANSEN cut-over from 0–100 to 0–200 at 24.4.13
 *(community: [zigbee-herdsman-converters `src/lib/ikea.ts`](https://github.com/Koenkk/zigbee-herdsman-converters/blob/master/src/lib/ikea.ts))*.
 
+## IKEA TRADFRI LED drivers
+
+**TRADFRI Driver 10W and 30W on firmware 1.0.4 (`117C-4109-01000004`) act as concentrators.** Each broadcasts a many-to-one Route Request about every 61 s, which the other routers relay. Three of them made 13 % of the frames and about 20 % of the Zigbee airtime on a mesh of about 105 devices, where all Zigbee traffic together filled 2.7 % of the time *(probed 2.5.3.161, C-8 Pro, over-the-air capture of one mesh, 10 h, one 10W and two 30W)*.
+
+- Two Zigbee2MQTT users report it: one names the frames ([issue 21951](https://github.com/Koenkk/zigbee2mqtt/issues/21951)), another sees an ICPSHC24-10EU-IL-2 on 1.0.4 transmit every 60 s ([issue 24431](https://github.com/Koenkk/zigbee2mqtt/issues/24431)) *(community: [21951](https://github.com/Koenkk/zigbee2mqtt/issues/21951) and [24431](https://github.com/Koenkk/zigbee2mqtt/issues/24431), no capture shown)*.
+- The older ICPSHC24-10EU-IL-1 did not do it, on 1.2.245 or 2.3.086 *(community: [issue 24431](https://github.com/Koenkk/zigbee2mqtt/issues/24431))*.
+- 1.0.4 is the newest image for type `0x4109` in IKEA's firmware feed, read 2026-12-25 *(community: [IKEA's firmware feed](https://fw.ota.homesmart.ikea.com/DIRIGERA/version_info.json))*. Neither thread gives a setting or fix that stops the broadcasts *(community: [21951](https://github.com/Koenkk/zigbee2mqtt/issues/21951) and [24431](https://github.com/Koenkk/zigbee2mqtt/issues/24431))*.
+- Harm is not shown: one user blamed the drivers for an unstable mesh of about 80 devices and removed them, another saw no slowdown *(community: [issue 21951](https://github.com/Koenkk/zigbee2mqtt/issues/21951))*.
+
 ## Fujitsu / Ayla (FGLair)
 
 Fujitsu HVAC units on the Ayla cloud use two different temperature representations, and the
@@ -566,6 +576,17 @@ isn't also a heavy talker so contention stays local, or (c) replace the device. 
 suggest "tune the reporting interval" or "configure Reportable Change" — there's no lever *(staff: [mike.maxwell](https://community.hubitat.com/t/third-reality-vibration-sensor-affecting-zigbee-devices/160289/41); inferred: from the section above)*.
 
 **Untested:** the herdsman schema lists a writable `coolDownTime` (`0xFFF1/0x0004`, UINT16, up to 7200 s in Zigbee2MQTT). It is unconfirmed whether it throttles the stream; we have not written it *(community: [zigbee-herdsman-converters `third_reality.ts`](https://github.com/Koenkk/zigbee-herdsman-converters/blob/master/src/devices/third_reality.ts))*.
+
+**A sensor can keep asking for firmware and never collect the answer.** Two 3RVS01031Z on file version `0x37` (55) repeat OTA Query Next Image Requests, and the hub answers each one *(probed 2.5.3.161, C-8 Pro, over-the-air capture of one mesh, 10 h)*.
+
+- One (battery 100 %) polled its parent router 1,767 times and took the answers, often late *(probed 2.5.3.161, C-8 Pro, over-the-air capture of one mesh, 10 h)*.
+- The other (battery 33 %) sent 475 requests, polled 11 times and took 5 answers, so the hub repeated 919 of them and searched for a route 407 times *(probed 2.5.3.161, C-8 Pro, over-the-air capture of one mesh, 10 h)*.
+- **Fresh batteries ended it.** The sensor's last reports before the change were 2.5 V (`0x0001:0x0020` = `0x19`) and 33 % (`0x0021` = `0x42`), and it had read 2.5 V for at least 5 days; after it, 3.3 V and 100 % *(probed 2.5.3.161, C-8 Pro, over-the-air capture and Zigbee log, one sensor)*.
+  - In the 28 min before, it sent 24 requests and no poll, and the hub repeated 46 answers. In the 13 min after, it polled about every 15 s once settled, and the hub repeated 1 *(probed 2.5.3.161, C-8 Pro, over-the-air capture and Zigbee log, one sensor)*.
+  - It still sent a burst of requests every 5 min, so those are not the sign *(probed 2.5.3.161, C-8 Pro, over-the-air capture and Zigbee log, one sensor)*.
+  - The change also restarted it, and it moved from a router to the hub as parent, so a stuck state or the old link is not ruled out *(inferred: three things changed at once)*.
+- **A sensor that reports but hardly polls may need batteries,** while its reported level still looks usable. Compare the Xfinity sensor below, whose failing cell showed as discovery frames only *(inferred: from one sensor)*. The hub's Zigbee log shows only the repeated requests; the missing polls need a sniffer *(probed 2.5.3.161, C-8 Pro, over-the-air capture and Zigbee log, one sensor)*.
+- Version 55 is the newest published, read 2026-12-25 *(community: [Zigbee2MQTT OTA index](https://github.com/Koenkk/zigbee-OTA))*.
 
 ## Linptech / Moes ES1 (Tuya TS0225 presence sensor)
 
