@@ -26,7 +26,7 @@
  *
  *  Notice from the current author:
  *
- *      Updates/refactoring by iamtrep
+ *      Updates/refactoring by PJ
  *      Operating state bug fix code from https://github.com/SmartThingsCommunity/SmartThingsPublic (author unknown)
  *
  */
