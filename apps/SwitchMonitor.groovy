@@ -127,10 +127,6 @@ Map mainPage() {
             }
         }
 
-        section("App Label") {
-            label title: "Name this instance", required: false
-        }
-
         section("Device Groups") {
             List<Integer> groups = (List<Integer>)(state.groups ?: [])
             if (groups.isEmpty()) {
@@ -165,6 +161,10 @@ Map mainPage() {
             if (settings.enableDebug) {
                 input "enableTrace", "bool", title: "Enable trace logging (verbose)", defaultValue: false
             }
+        }
+
+        section("App Label") {
+            label title: "Name this instance", required: false
         }
     }
 }
