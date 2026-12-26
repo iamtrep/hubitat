@@ -19,6 +19,7 @@
  * v0.0.2 - Drop voltage and current: the thermostat stores a fixed voltage and derives current from power
  * v0.0.3 - Report an unchanged setpoint hourly, not every 5 minutes: a change still reports at once
  * v0.0.5 - Report power at most every 30 s and on a 100 W change, not every 10 s on 5 W
+ * v0.0.6 - Report a mode change made on the thermostat; report energy at most every 30 minutes
  *
  */
 
@@ -26,7 +27,7 @@ import groovy.transform.Field
 import groovy.transform.CompileStatic
 import java.math.RoundingMode
 
-@Field static final String CODE_VERSION = "0.0.5"
+@Field static final String CODE_VERSION = "0.0.6"
 
 @Field static final List<String> SUPPORTED_THERMOSTAT_MODES     = ['"off"', '"heat"']
 @Field static final List<String> SUPPORTED_THERMOSTAT_FAN_MODES = ['"auto"']
@@ -149,9 +150,11 @@ void configure() {
     cmds += zigbee.configureReporting(0x0201, 0x0000, 0x29, 30, 580, (int) (prefMinTempChange ?: 50))   // local temperature
     cmds += zigbee.configureReporting(0x0201, 0x0008, 0x20, 59, 590, (int) (prefMinPIChange ?: 5))      // PI heating demand
     cmds += zigbee.configureReporting(0x0201, 0x0012, 0x29, 15, 3600, 40)                                // occupied heating setpoint
-    cmds += zigbee.configureReporting(0x0204, 0x0000, 0x30, 1, 0)                                       // temperature display mode (change-of-value only, 1s debounce)
-    cmds += zigbee.configureReporting(0x0204, 0x0001, 0x30, 1, 0)                                       // keypad lockout (change-of-value only, 1s debounce)
-    cmds += zigbee.configureReporting(0x0702, 0x0000, 0x25, 59, 1799, (int) (prefMinEnergyChange ?: 10)) // Energy reading
+    cmds += zigbee.configureReporting(0x0201, 0x001C, 0x30, 1, 3600)                                    // system mode
+    // The first generation refuses to report the keypad lockout (UNREPORTABLE_ATTRIBUTE); refresh() reads it
+    if (isG2Model()) cmds += zigbee.configureReporting(0x0204, 0x0001, 0x30, 1, 0)                      // keypad lockout (change-of-value only, 1s debounce)
+    // Energy is a running total, so a report every 30 minutes loses nothing
+    cmds += zigbee.configureReporting(0x0702, 0x0000, 0x25, 1800, 3600, (int) (prefMinEnergyChange ?: 10)) // Energy reading
     // 30 s / 100 W as other Hubitat TH112x drivers use: at 5 W a load whose reading moves in 10 W steps reported every step,
     // and energy has its own reports
     cmds += zigbee.configureReporting(0x0B04, 0x050B, 0x29, 30, 600, 100)                               // measured active power (W)

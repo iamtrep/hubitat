@@ -18,6 +18,7 @@
  *  for the specific language governing permissions and limitations under the License.
  *
  * v0.0.1 - Initial version
+ * v0.0.29 - Report a mode change made on the thermostat; report energy at most every 30 minutes
  * v0.0.27 - Control mode and floor sensor type are written only when set; unset leaves the thermostat's own setting
  * v0.0.26 - Report an unchanged setpoint hourly, not every 5 minutes: a change still reports at once
  *
@@ -27,7 +28,7 @@ import groovy.transform.Field
 import groovy.transform.CompileStatic
 import java.math.RoundingMode
 
-@Field static final String CODE_VERSION = "0.0.28"
+@Field static final String CODE_VERSION = "0.0.29"
 
 @Field static final List<String> SUPPORTED_THERMOSTAT_MODES     = ['"off"', '"heat"']
 @Field static final List<String> SUPPORTED_THERMOSTAT_FAN_MODES = ['"auto"']
@@ -160,9 +161,10 @@ void configure() {
     cmds += zigbee.configureReporting(0x0201, 0x0000, 0x29, 30, 580, (int) (prefMinTempChange ?: 50))   // local temperature
     cmds += zigbee.configureReporting(0x0201, 0x0008, 0x20, 59, 590, (int) (prefMinPIChange ?: 5))      // PI heating demand
     cmds += zigbee.configureReporting(0x0201, 0x0012, 0x29, 15, 3600, 40)                                // occupied heating setpoint
-    cmds += zigbee.configureReporting(0x0204, 0x0000, 0x30, 1, 0)                                       // temperature display mode (change-of-value only, 1s debounce)
-    cmds += zigbee.configureReporting(0x0204, 0x0001, 0x30, 1, 0)                                       // keypad lockout (change-of-value only, 1s debounce)
-    cmds += zigbee.configureReporting(0x0702, 0x0000, 0x25, 59, 1799, (int) (prefMinEnergyChange ?: 10)) // Energy reading
+    cmds += zigbee.configureReporting(0x0201, 0x001C, 0x30, 1, 3600)                                    // system mode
+    // The keypad lockout is not configured: the thermostat refuses to report it (UNREPORTABLE_ATTRIBUTE); refresh() reads it
+    // Energy is a running total, so a report every 30 minutes loses nothing
+    cmds += zigbee.configureReporting(0x0702, 0x0000, 0x25, 1800, 3600, (int) (prefMinEnergyChange ?: 10)) // Energy reading
     cmds += zigbee.configureReporting(0xFF01, 0x0115, 0x30, 10, 3600, 1, [mfgCode: '0x119C'])           // gfci status
     cmds += zigbee.configureReporting(0xFF01, 0x010C, 0x30, 10, 3600, 1, [mfgCode: '0x119C'])           // floor limit status
     cmds += zigbee.configureReporting(0xFF01, 0x0200, 0x1b, 10, 3600, 0x60, [mfgCode: '0x119C'])        // device status bitmap — watch bits 5 (floor) + 6 (temp)

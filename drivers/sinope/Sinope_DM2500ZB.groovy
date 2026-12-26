@@ -15,7 +15,7 @@ import com.hubitat.app.ChildDeviceWrapper
 import com.hubitat.hub.domain.Event
 import java.math.RoundingMode
 
-@Field static final String CODE_VERSION = "0.0.35"
+@Field static final String CODE_VERSION = "0.0.36"
 // The values commands asked for, for the event type (shared block digital-type).
 @Field static final ConcurrentHashMap<String, Map> DIGITAL_EXPECTED = new ConcurrentHashMap<>()
 // How long level reports after a command count as digital: the device fades in steps.
@@ -268,10 +268,10 @@ void refresh() {
     sendZigbeeCommands(cmds)
 }
 
+// Energy is not read here: the device reports it at least every 30 minutes (configure())
 void refreshEnergyReport() {
     List<String> cmds = []
     cmds += zigbee.readAttribute(0x0002, 0x0000) // device temperature
-    cmds += zigbee.readAttribute(0x0702, 0x0000) // energy (Wh)
     cmds += zigbee.readAttribute(0xFF01, 0x0090, [mfgCode: "0x119C"]) // on-time (s)
     sendZigbeeCommands(cmds)
     runIn(1800, "refreshEnergyReport")
