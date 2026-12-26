@@ -21,7 +21,7 @@
  *            On/Off commands rather than power reports, and metering-only mode (0x0050);
  *            firmware before 1.00.63 accepts writes to them and ignores them.
  *
- *  v0.0.13 A switch report is digital only when it is the value a command asked for
+ *  v0.0.14 An unchanged switch state is reported every hour instead of every 10 minutes
  */
 
 import groovy.transform.Field
@@ -32,7 +32,7 @@ import hubitat.zigbee.zcl.DataType
 import java.math.RoundingMode
 import java.util.concurrent.ConcurrentHashMap
 
-@Field static final String CODE_VERSION = "0.0.13"
+@Field static final String CODE_VERSION = "0.0.14"
 
 // The values commands asked for, for the event type (shared block digital-type).
 @Field static final ConcurrentHashMap<String, Map> DIGITAL_EXPECTED = new ConcurrentHashMap<>()
@@ -366,7 +366,7 @@ void configure() {
     // configureReporting reportableChange is Integer-only; 10 kWh * 3.6M < 2^31
     int energyDeltaRaw  = Math.max(1, (energyDelta  * ENERGY_DIVISOR).intValue())
 
-    cmds += zigbee.configureReporting(zigbee.ON_OFF_CLUSTER,          ATTR_ON_OFF,        DataType.BOOLEAN, 0,           600)
+    cmds += zigbee.configureReporting(zigbee.ON_OFF_CLUSTER,          ATTR_ON_OFF,        DataType.BOOLEAN, 0,           3600)
     cmds += zigbee.configureReporting(zigbee.ELECTRICAL_MEASUREMENT_CLUSTER, ATTR_ACTIVE_POWER,  DataType.INT16,   minInterval, maxInterval, powerDeltaRaw)
     cmds += zigbee.configureReporting(zigbee.ELECTRICAL_MEASUREMENT_CLUSTER, ATTR_RMS_CURRENT,   DataType.UINT16,  minInterval, maxInterval, currentDeltaRaw)
     cmds += zigbee.configureReporting(zigbee.ELECTRICAL_MEASUREMENT_CLUSTER, ATTR_RMS_VOLTAGE,   DataType.UINT16,  minInterval, maxInterval, voltageDeltaRaw)
