@@ -302,6 +302,9 @@ A power report every 10–30 s at a 5 W reportable change is these one-percent s
 
 - Device Temperature `0x0002`/`0x0000`: an RM3250ZB and an SW2500ZB answer `0x8C` (UNREPORTABLE_ATTRIBUTE), so the value changes only when read. An RM3500ZB accepts it, and with minimum interval 0 and no reportable change it then reported every 0.5 s, the same value each time; minimum 60 s with change 1 stopped it. *(probed 2.5.2.139, C-7, `/zigbeeLogsocket`)*
 - Thermostat UI `0x0204` (display mode, keypad lockout): a TH1124ZB answers `0x8C`; a TH1123ZB-G2 accepts both. *(probed 2.5.2.139, C-7, `/zigbeeLogsocket`)*
+- Keypad lockout, manufacturer copy `0xFF01`/`0x0002` (code `0x119C`): a TH1124ZB and a TH1320ZB-04 answer `0x8C` to Read Reporting Configuration, for this attribute and for `0x0204`/`0x0001`, so neither copy reports a lock change on them. *(probed 2.5.3.161, C-8 Pro, one device of each model)*
+- System mode `0x0201`/`0x001C`: a TH1123ZB-G2 accepts it (type `0x30`, 1 s to 300 s) and then sent it unasked after 5 minutes. *(probed 2.5.3.161, C-8 Pro, one device, `/zigbeeLogsocket`)* A TH1124ZB and a TH1320ZB-04 answer Read Reporting Configuration for it with SUCCESS, intervals 0 and 0; configuring it was not tried on them. *(probed 2.5.3.161, C-8 Pro, one device of each model)*
+- A TH1123ZB-G2 answers Read Reporting Configuration with `0x8B` (NOT_FOUND) for any attribute not configured, reportable or not, so on that model the read doesn't show what can report. *(probed 2.5.3.161, C-8 Pro, one device, six attributes)*
 - RMS voltage `0x0B04`/`0x0505`: a TH1123ZB-G2 answers `0x8D` (INVALID_DATA_TYPE) to type `0x29` (int16); the attribute is uint16 (`0x21`). *(probed 2.5.2.139, C-7, `/zigbeeLogsocket`)*
 - A TH1123ZB-G2 with seven entries configured answered `0x89` (INSUFFICIENT_SPACE) to an eighth *(probed 2.5.2.139, C-7, `/zigbeeLogsocket`)*. Z2M notes the G2 holds at most 8 reporting entries *(community: [zigbee-herdsman-converters `sinope.ts`](https://github.com/Koenkk/zigbee-herdsman-converters/blob/72398c3/src/devices/sinope.ts), TH1123ZB-G2 `configure`)*. That device also sent active-power reports that none of the drivers it ran configure, so entries set earlier stay on the device and count against the limit *(inferred: from the unsolicited `0x050B` reports)*.
 - A TH1123ZB-G2 answers `0x86` (UNSUPPORTED_ATTRIBUTE) to a read of ConnectedLoad `0xFF01`/`0x0119`; a TH1124ZB returns it. *(probed 2.5.2.139, C-7, `/zigbeeLogsocket`)*
@@ -322,6 +325,13 @@ bit) with status 0x00 and the types above, and a 0x4001 value the hub wrote read
 so the driver's reads, writes and reporting setup need no manufacturer code. Whether
 `configureReporting` on 0x4008/0x4009 is accepted was not checked; the device reported 0 W at the
 time, so no report was expected *(probed 2.5.2.134, one HT402, frames from `/zigbeeLogsocket` during `refresh()`)*.
+
+**An Allia asks the hub for the outdoor temperature when the value written to `0x4001` gets old.** *(probed 2.5.3.155, C-7, four HT402, `/zigbeeLogsocket` beside the device event history)*
+
+- The request is Read Attributes for Temperature Measurement `0x0402`/`0x0000`, two copies milliseconds apart, 239 to 240 minutes after the last write. *(probed 2.5.3.155, C-7, four HT402, `/zigbeeLogsocket`)*
+- Three gaps of over 4 hours between writes each drew it from all four thermostats. One thermostat also asked about 13 s after a setpoint change. *(probed 2.5.3.155, C-7, four HT402, `/zigbeeLogsocket`)*
+- Writing `0x4001` again within 4 hours should avoid the request. *(inferred: from that timing)*
+- On the SMT402, a related Stelpro model, the outdoor display clears after 4 hours without an update. *(community: [Zigbee2MQTT SMT402](https://www.zigbee2mqtt.io/devices/SMT402.html))*
 
 ## Stelpro Orléans (ST218)
 
