@@ -19,7 +19,9 @@ Switches are organized in groups. Each group has its own target state, devices, 
 
 **Power outage** (optional). Select a switch that is on during an outage, or a device with the PowerSource capability that reports something other than mains. During an outage the app stops correcting must-stay-on groups and clears low-load alerts. When power returns it refreshes every monitored switch and checks them again.
 
-The top of the app's page lists switches in the wrong state, with a button to correct each one, and **Check all devices now**.
+**Pause.** To cut a monitored switch on purpose, open **Pause** on the app's page, choose one or more switches and 1, 4 or 24 hours. A paused switch is not corrected and raises no low-load alert; the other switches in its group stay protected. The pause ends when the time is up, when you press **Resume monitoring**, or when the switch returns to its target state. If the switch is still in the wrong state when the pause ends, the app turns it back, once its grace period has passed.
+
+The top of the app's page lists switches in the wrong state, with a button to correct each one, and **Check all devices now**. The State column shows `no report` for a switch that has never sent its state. A switch in the wrong state shows how long it has been there, and a low load shows how long it has been low. In groups with load monitoring, the Load column shows `n/a` for a switch that does not measure power, and `no report` for one that does but has not reported a value yet. Hover over a load to see when it last changed and when the device was last active; a steady load can go a long time without changing.
 
 ## Settings
 

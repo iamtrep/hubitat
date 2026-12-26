@@ -35,6 +35,12 @@
  3. If still below threshold and switch is on: notify user
  4. Re-notify at the configured reminder interval until power recovers
 
+ == Pausing a switch ==
+
+ A paused switch is not corrected and raises no low-load alert; the rest of its group stays
+ protected. The pause ends at its set time, from the Resume button, or when the switch returns to its
+ target state. A switch still in the wrong state when the pause ends is corrected as usual.
+
  == State-based (startup / preferences saved) ==
 
  1. Refresh all switches that support it (startup only)
@@ -54,7 +60,7 @@ import groovy.transform.CompileStatic
 import groovy.transform.Field
 
 @Field static final String APP_NAME = "Switch Monitor"
-@Field static final String CODE_VERSION = "3.0.8"
+@Field static final String CODE_VERSION = "3.0.9"
 
 @Field static final Integer DEFAULT_GRACE_MINUTES = 5
 @Field static final Integer DEFAULT_GRACE_SECONDS = 0
@@ -103,7 +109,22 @@ Map mainPage() {
                         title: "${cmd} ${entry.displayName}"
                 }
             }
+            getPausedSwitches().each { dev ->
+                input "btnResume_${dev.id}", "button", title: "Resume monitoring ${dev.displayName}"
+            }
             href "checkNowPage", title: "Check all devices now", description: "Run a full evaluation of all switches and load levels"
+        }
+
+        List pausable = getAllMonitoredSwitches().findAll { !isPaused(it.id.toString()) }
+        if (pausable) {
+            section("Pause", hideable: true, hidden: !settings.pauseDevices) {
+                paragraph "Stop correcting a switch for a while, for example to cut a monitored plug on purpose. The pause also ends when the switch returns to its target state. A switch still in the wrong state when the pause ends is turned back."
+                input "pauseDevices", "enum", title: "Switches to pause", multiple: true, required: false, submitOnChange: true,
+                    options: pausable.collectEntries { [(it.id.toString()): it.displayName] }
+                input "pauseHours", "enum", title: "Pause for", options: ["1": "1 hour", "4": "4 hours", "24": "24 hours"],
+                    defaultValue: "1", required: false, submitOnChange: true
+                if (settings.pauseDevices) input "btnPause", "button", title: "Pause"
+            }
         }
 
         section("App Label") {
@@ -273,6 +294,12 @@ void appButtonHandler(String btn) {
         Integer newNum = groups ? (groups.max() + 1) : 1
         groups << newNum
         state.groups = groups
+    } else if (btn == "btnPause") {
+        pauseSwitches([settings.pauseDevices].flatten().findAll { it }.collect { it.toString() }, (settings.pauseHours ?: "1") as int)
+        app.removeSetting("pauseDevices")
+    } else if (btn.startsWith("btnResume_")) {
+        resumeSwitch(btn - "btnResume_", "resumed from the app page")
+        schedulePauseEnd()
     } else if (btn.startsWith("btnFix_")) {
         List parts = (btn - "btnFix_").split("_") as List
         String deviceId = parts[0]
@@ -376,6 +403,11 @@ void initialize() {
     }
     state.groupState = allGroupState
 
+    Set monitoredIds = getAllMonitoredSwitches().collect { it.id.toString() } as Set
+    state.pausedSwitches = ((Map)(state.pausedSwitches ?: [:])).findAll { monitoredIds.contains(it.key) }
+    dropExpiredPauses()     // evaluateGroups below picks these switches up
+    schedulePauseEnd()
+
     subscribe(location, "systemStart", "systemStartHandler")
     // Watchdog for the recovery chain (ARCHITECTURE.md, Shared hub resources, rule 6); random offset.
     Random rng = new Random()
@@ -431,6 +463,8 @@ void systemStartHandler(evt) {
 
 void startupCheck() {
     checkVersion()
+    dropExpiredPauses()
+    schedulePauseEnd()
     evaluateGroups("Startup check")
 }
 
@@ -438,6 +472,10 @@ void switchDeviatedHandler(evt) {
     checkVersion()
     logTrace "switchDeviatedHandler fired: ${evt.displayName} (${evt.device.id}) -> ${evt.value}"
     String devId = evt.device.id.toString()
+    if (isPaused(devId)) {
+        logInfo "${evt.displayName} turned ${evt.value} while paused — not correcting it"
+        return
+    }
     // Determine which target state this event deviates FROM
     String deviatedTarget = (evt.value == "off") ? "on" : "off"
     List<Integer> groups = findGroupsForDevice(devId, deviatedTarget)
@@ -465,6 +503,10 @@ void switchRestoredHandler(evt) {
     // Determine which target state this event restores TO
     String restoredTarget = evt.value
     List<Integer> groups = findGroupsForDevice(devId, restoredTarget)
+    if (groups && isPaused(devId)) {
+        resumeSwitch(devId, "turned back ${evt.value}")
+        schedulePauseEnd()
+    }
 
     groups.each { Integer groupNum ->
         String groupLabel = getGroupLabel(groupNum)
@@ -477,7 +519,7 @@ void switchRestoredHandler(evt) {
 
         Map gs = getGroupState(groupNum)
         if (gs.recoveryActive) {
-            logInfo "[${groupLabel}] All switches are back ${targetState} — recovery complete"
+            logInfo "[${groupLabel}] All switches are back ${targetState} — recovery complete${getPausedNote()}"
         }
         gs.recoveryActive = false
         gs.gaveUp = false
@@ -548,10 +590,103 @@ void postOutageCheck() {
     evaluateGroups("Power restored")
 }
 
+// ── Pause ────────────────────────────────────────────────────────────────────
+
+// state.pausedSwitches: device id -> end of the pause (epoch ms). A pause whose end has passed no
+// longer counts, even if its job was lost.
+private boolean isPaused(String devId) {
+    Long until = ((Map)(state.pausedSwitches ?: [:]))[devId] as Long
+    return until != null && until > now()
+}
+
+private List getPausedSwitches() {
+    return getAllMonitoredSwitches().findAll { isPaused(it.id.toString()) }
+}
+
+private String getPausedNote() {
+    int count = getPausedSwitches().size()
+    return count ? " (${count} paused)" : ""
+}
+
+private void pauseSwitches(List<String> devIds, int hours) {
+    long until = now() + hours * 3600000L
+    Map paused = (Map)(state.pausedSwitches ?: [:])
+    getAllMonitoredSwitches().findAll { devIds.contains(it.id.toString()) }.each { dev ->
+        String devId = dev.id.toString()
+        paused[devId] = until
+        findLoadMonitoringGroupsForDevice(devId).each { Integer groupNum ->
+            Map gs = getGroupState(groupNum)
+            Map lowLoad = (Map)(gs.lowLoadDevices ?: [:])
+            lowLoad.remove(devId)
+            gs.lowLoadDevices = lowLoad
+            saveGroupState(groupNum, gs)
+        }
+        logInfo "${dev.displayName} paused for ${hours} hour(s)"
+    }
+    state.pausedSwitches = paused
+    schedulePauseEnd()
+}
+
+// One job, for the pause that ends first.
+private void schedulePauseEnd() {
+    Map paused = (Map)(state.pausedSwitches ?: [:])
+    if (paused.isEmpty()) {
+        unschedule("endExpiredPauses")
+        return
+    }
+    long soonest = paused.values().collect { it as long }.min()
+    runIn(Math.max(1, (int) Math.ceil((soonest - now()) / 1000.0)), "endExpiredPauses", [misfire: "ignore"])
+}
+
+void endExpiredPauses() {
+    checkVersion()
+    dropExpiredPauses().each { String devId -> resumeSwitch(devId, "time is up") }
+    schedulePauseEnd()
+}
+
+private List<String> dropExpiredPauses() {
+    Map paused = (Map)(state.pausedSwitches ?: [:])
+    List<String> expired = paused.findAll { (it.value as long) <= now() }.collect { it.key.toString() }
+    expired.each { paused.remove(it) }
+    state.pausedSwitches = paused
+    return expired
+}
+
+// Ends a switch's pause. In the wrong state it is corrected now, or once its grace period has run.
+private void resumeSwitch(String devId, String reason) {
+    Map paused = (Map)(state.pausedSwitches ?: [:])
+    paused.remove(devId)
+    state.pausedSwitches = paused
+
+    List<Integer> groups = ((List<Integer>)(state.groups ?: [])).findAll { Integer groupNum ->
+        getGroupDevices(groupNum)?.any { it.id.toString() == devId }
+    }
+    groups.eachWithIndex { Integer groupNum, int idx ->
+        List devices = getGroupDevices(groupNum).findAll { it.id.toString() == devId }
+        if (idx == 0) logInfo "${devices[0].displayName}: pause ended (${reason})"
+        getActionableSwitches(devices, getGroupTargetState(groupNum)).each { dev ->
+            Long sinceMs = dev.currentState("switch")?.date?.time as Long
+            long graceMs = getGroupGracePeriodSeconds(groupNum) * 1000L
+            long nowMs = now()
+            Map data = [groupNum: groupNum, pauseEnded: true]
+            if (graceElapsed(sinceMs, nowMs, graceMs)) {
+                startRecovery(data)
+            } else {
+                int delaySecs = (int) Math.ceil((graceMs - (nowMs - sinceMs)) / 1000.0)
+                runIn(delaySecs, "startRecovery", [data: data, overwrite: false, misfire: "ignore"])
+            }
+        }
+        if (!state.powerOutage && getGroupTargetState(groupNum) == "on" && getBoolGroupSetting(groupNum, "enableLoadMonitoring")) {
+            evaluateGroupLoad(groupNum)
+        }
+    }
+}
+
 // Cron every 30 min: a switch past its grace period with no live recovery chain (a lost job, an
 // exception before the re-arm) gets one. A group that gave up stays given up, as before.
 void recoveryWatchdog() {
     checkVersion()
+    if (state.pausedSwitches) endExpiredPauses()
     long nowMs = now()
     ((List<Integer>)(state.groups ?: [])).each { Integer groupNum ->
         String targetState = getGroupTargetState(groupNum)
@@ -647,7 +782,8 @@ void startRecovery(Map data) {
     String names = due.collect { it.displayName }.join(", ")
     logInfo "[${groupLabel}] ${names} stayed ${targetState == 'on' ? 'off' : 'on'} for ${getGroupGracePeriodLabel(groupNum)} — starting recovery"
     if (getBoolGroupSetting(groupNum, "notifyOnRecovery", true)) {
-        sendGroupNotification(groupNum, "${names} turned ${targetState == 'on' ? 'off' : 'on'} — turning back ${targetState}")
+        String lead = data.pauseEnded ? "Pause ended: " : ""
+        sendGroupNotification(groupNum, "${lead}${names} turned ${targetState == 'on' ? 'off' : 'on'} — turning back ${targetState}")
     }
 
     gs.recoveryActive = true
@@ -676,7 +812,7 @@ void attemptRecovery(Map data) {
     List devices = getGroupDevices(groupNum)
     List actionable = getActionableSwitches(devices, targetState)
     if (actionable.isEmpty()) {
-        logInfo "[${groupLabel}] All switches are ${targetState} — recovery complete"
+        logInfo "[${groupLabel}] All switches are ${targetState} — recovery complete${getPausedNote()}"
         Map gs = getGroupState(groupNum)
         gs.recoveryActive = false
         gs.retryCount = 0
@@ -724,7 +860,7 @@ void verifyRecovery(Map data) {
     List devices = getGroupDevices(groupNum)
     List actionable = getActionableSwitches(devices, targetState)
     if (actionable.isEmpty()) {
-        logInfo "[${groupLabel}] All switches verified ${targetState} — recovery complete"
+        logInfo "[${groupLabel}] All switches verified ${targetState} — recovery complete${getPausedNote()}"
         Map gs = getGroupState(groupNum)
         gs.recoveryActive = false
         gs.retryCount = 0
@@ -752,6 +888,7 @@ void powerHandler(evt) {
     if (state.powerOutage) return
 
     String devId = evt.device.id.toString()
+    if (isPaused(devId)) return
     List<Integer> groups = findLoadMonitoringGroupsForDevice(devId)
 
     groups.each { Integer groupNum ->
@@ -798,7 +935,7 @@ private void evaluateGroupLoad(int groupNum) {
 
     devices.findAll { it.hasCapability("PowerMeter") }.each { dev ->
         String devId = dev.id.toString()
-        if (dev.currentSwitch == "off") return
+        if (dev.currentSwitch == "off" || isPaused(devId)) return
         BigDecimal currentPower = dev.currentValue("power") as BigDecimal
         if (currentPower != null && currentPower < threshold) {
             if (!lowLoad.containsKey(devId)) {
@@ -867,7 +1004,7 @@ void checkLowLoad(Map data) {
             return
         }
 
-        if (dev.currentSwitch == "off") {
+        if (dev.currentSwitch == "off" || isPaused(devId)) {
             recovered << devId
             return
         }
@@ -928,7 +1065,7 @@ private void evaluateGroups(String context) {
     }
 
     if (!anyActionable) {
-        logInfo "${context}: all monitored switches are in their target state"
+        logInfo "${context}: all monitored switches are in their target state${getPausedNote()}"
     }
 }
 
@@ -1088,7 +1225,7 @@ private void migrateLoadMonitoringSettings(int g, List devices) {
 private List getActionableSwitches(List devices, String targetState) {
     if (!devices) return []
     String wrongState = (targetState == "on") ? "off" : "on"
-    return devices.findAll { it.currentSwitch == wrongState }
+    return devices.findAll { it.currentSwitch == wrongState && !isPaused(it.id.toString()) }
 }
 
 private List<Integer> findGroupsForDevice(String deviceId, String targetState) {
@@ -1267,29 +1404,27 @@ private String getStatusText() {
         if (loadMonitoring) {
             sb.append('<th style="padding:4px 8px">Load</th>')
         }
-        sb.append('<th style="padding:4px 8px">Since</th>')
         sb.append('</tr>')
 
         Map lowLoadDevices = (Map)(gs.lowLoadDevices ?: [:])
 
         devices.each { dev ->
             String devId = dev.id.toString()
-            boolean isWrong = (dev.currentSwitch != targetState)
+            boolean paused = isPaused(devId)
+            String current = dev.currentSwitch
+            boolean isWrong = current != null && current != targetState && !paused
             boolean hasPower = dev.hasCapability("PowerMeter")
             BigDecimal power = hasPower ? dev.currentValue("power") as BigDecimal : null
             boolean isLowLoad = lowLoadDevices.containsKey(devId)
 
             String stateCell = isWrong ?
-                "<span style=\"color:var(--hubitat-validation-color, #d32f2f)\"><b>${dev.currentSwitch.toUpperCase()}</b></span>" :
-                "<span style=\"color:var(--hubitat-success-color, #356700)\">${dev.currentSwitch}</span>"
+                "<span style=\"color:var(--hubitat-validation-color, #d32f2f)\"><b>${current.toUpperCase()}</b>${durationSince(' for ', dev.currentState("switch")?.date?.time as Long, nowMs)}</span>" :
+                "<span style=\"color:var(--hubitat-success-color, #356700)\">${current}</span>"
+            if (current == null) stateCell = "no report"    // the switch has never sent its state
 
-            String sinceCell = ""
-            if (isWrong) {
-                Long sinceMs = dev.currentState("switch")?.date?.time
-                if (sinceMs) sinceCell = "<span style=\"color:var(--hubitat-validation-color, #d32f2f)\">${formatDuration(nowMs - sinceMs)}</span>"
-            } else if (isLowLoad) {
-                Long sinceMs = lowLoadDevices[devId] as Long
-                if (sinceMs) sinceCell = "<span style=\"color:var(--hubitat-validation-color, #d32f2f)\">${formatDuration(nowMs - sinceMs)}</span>"
+            if (paused) {
+                long until = ((Map) state.pausedSwitches)[devId] as long
+                stateCell = "${current ?: 'no report'} (paused until ${new Date(until).format('MMM d HH:mm', location.timeZone)})"
             }
 
             String rowStyle = (isWrong || isLowLoad) ? ' style="background:color-mix(in srgb, var(--hubitat-validation-color, #d32f2f) 12%, transparent)"' : ''
@@ -1297,15 +1432,18 @@ private String getStatusText() {
             sb.append("<td style=\"padding:4px 8px\"><a href=\"/device/edit/${dev.id}\" target=\"_blank\">${dev.displayName}</a></td>")
             sb.append("<td style=\"padding:4px 8px\">${stateCell}</td>")
             if (loadMonitoring) {
-                String loadCell = ""
+                String loadCell = "n/a"
+                String loadTip = "This switch does not measure power"
                 if (hasPower && power != null) {
-                    loadCell = isLowLoad ? "<span style=\"color:var(--hubitat-validation-color, #d32f2f)\"><b>${power}W</b></span>" : "${power}W"
+                    loadCell = isLowLoad ? "<span style=\"color:var(--hubitat-validation-color, #d32f2f)\"><b>${power}W</b>${durationSince(', low for ', lowLoadDevices[devId] as Long, nowMs)}</span>" : "${power}W"
+                    // The state date moves only when the value changes; lastActivity moves on any event, repeats included.
+                    loadTip = "Load last changed: ${tipTime(dev.currentState("power")?.date)}. Device last active: ${tipTime(dev.getLastActivity())}."
                 } else if (hasPower) {
-                    loadCell = "\u2014"
+                    loadCell = "no report"
+                    loadTip = "Measures power, but has not sent a value yet"
                 }
-                sb.append("<td style=\"padding:4px 8px\">${loadCell}</td>")
+                sb.append("<td style=\"padding:4px 8px\"><span title=\"${loadTip}\" style=\"cursor:help\">${loadCell}</span></td>")
             }
-            sb.append("<td style=\"padding:4px 8px\">${sinceCell}</td>")
             sb.append('</tr>')
         }
 
@@ -1314,6 +1452,14 @@ private String getStatusText() {
 
     sb.append("<i style=\"font-size:12px\">Last updated: ${new Date().format('yyyy-MM-dd HH:mm:ss')}</i>")
     return sb.toString()
+}
+
+private String tipTime(Date d) {
+    return d ? d.format('MMM d HH:mm:ss', location.timeZone) : "unknown"
+}
+
+private static String durationSince(String lead, Long sinceMs, long nowMs) {
+    return sinceMs ? lead + formatDuration(nowMs - sinceMs) : ""
 }
 
 @CompileStatic
