@@ -568,9 +568,15 @@ ThirdReality vibration sensors (mfr `1233`) emit a flood of `FFF1:0000/0001/0002
 Attributes frames whenever the device is shaking (e.g. a dryer or washer cycle) — on the order
 of ~1000+ frames per cycle *(reported: [forum topic 160289](https://community.hubitat.com/t/third-reality-vibration-sensor-affecting-zigbee-devices/160289/19), posts 19 and 23, Zigbee log counts; community: [zigbee-herdsman-converters `third_reality.ts`](https://github.com/Koenkk/zigbee-herdsman-converters/blob/master/src/devices/third_reality.ts))*.
 
-**The report cadence is device-firmware-decided and NOT tunable from the hub.** Zigbee2MQTT's converter does no `bind()` or `configureReporting()` on FFF1, and the firmware gates streaming on trigger state with no user interval *(community: [zigbee-herdsman-converters `third_reality.ts`](https://github.com/Koenkk/zigbee-herdsman-converters/blob/master/src/devices/third_reality.ts); staff: [mike.maxwell](https://community.hubitat.com/t/third-reality-vibration-sensor-affecting-zigbee-devices/160289/41))*. From Hubitat the
-device refuses both: an FFF1 unbind answers `NO_ENTRY`, and configureReporting answers
+**The report cadence is device-firmware-decided and NOT tunable from the hub.** Zigbee2MQTT's converter does no `bind()` or `configureReporting()` on FFF1, and the firmware gates streaming on trigger state with no user interval *(community: [zigbee-herdsman-converters `third_reality.ts`](https://github.com/Koenkk/zigbee-herdsman-converters/blob/master/src/devices/third_reality.ts); staff: [mike.maxwell](https://community.hubitat.com/t/third-reality-vibration-sensor-affecting-zigbee-devices/160289/41))*. In one
+earlier test the device refused both: an FFF1 unbind answered `NO_ENTRY`, and configureReporting answered
 `UNSUPPORTED_ATTRIBUTE` with the manufacturer code and `NOT_SUPPORTED` without it *(probed firmware not recorded, our [forum post](https://community.hubitat.com/t/160289/29))*.
+
+**On 1.00.55 a reporting configuration for X, Y and Z is accepted and stored, but does not slow the reports** (sent without a manufacturer code):
+
+- Before any was sent, `0x0000`–`0x0003` answered Read Reporting Configuration with `NOT_FOUND`; after it, X, Y and Z read back the minimum, maximum and change sent *(probed 2.5.3.161, C-8 Pro, `/zigbeeLogsocket`, two sensors on 1.00.55)*.
+- With a 60 s minimum, a 3600 s maximum and a change of 100, 0 or 1 mg on all three axes, a running dryer still gave a frame every 1.0 s (median) *(probed 2.5.3.161, C-8 Pro, `/zigbeeLogsocket`, one sensor on 1.00.55)*.
+- **No way was found to clear it.** On X, minimum 65535 with maximum 0 (the ZCL "back to default") answered `SUCCESS` but left 60 and 3600 in place and changed only the reportable change; minimum 0 with maximum 65535 was stored as sent, and X was still reported every second *(probed 2.5.3.161, C-8 Pro, `/zigbeeLogsocket`, one sensor on 1.00.55)*.
 
 The only mitigations are hub-side: (a) accept the burst, (b) ensure the sensor's parent router
 isn't also a heavy talker so contention stays local, or (c) replace the device. Do **not**
