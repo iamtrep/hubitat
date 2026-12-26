@@ -32,7 +32,7 @@ import hubitat.device.Protocol
 import hubitat.zigbee.clusters.iaszone.ZoneStatus
 import hubitat.zigbee.zcl.DataType
 
-@Field static final String CODE_VERSION = "0.0.2"
+@Field static final String CODE_VERSION = "0.0.3"
 
 @Field static final int CLUSTER_SIREN = 0xFF01
 @Field static final Map MFG = [mfgCode: "0x1233"]
@@ -69,6 +69,8 @@ metadata {
         command "stopSiren", [[name: "Silences the siren, during a leak too"]]
 
         fingerprint profileId: "0104", endpointId: "01", inClusters: "0000,FF01,FF00,0001,0500", outClusters: "0019,0006",
+            model: "3RWS18BZ", manufacturer: "Third Reality, Inc", controllerType: "ZGB"
+        fingerprint profileId: "0104", endpointId: "01", inClusters: "0000,FF01,FF00,0003,0001,0500,0006", outClusters: "0019,0006",
             model: "3RWS18BZ", manufacturer: "Third Reality, Inc", controllerType: "ZGB"
         fingerprint profileId: "0104", endpointId: "01", inClusters: "0000,0001,0500", outClusters: "0019,0006",
             model: "3RWS18BZ", manufacturer: "Third Reality, Inc", controllerType: "ZGB"
@@ -135,19 +137,21 @@ void testSiren() {
     }
     logCmd "siren test"
     // recorded first: if the off command or the job below is lost, the next message sends it
-    state.sirenOff = [by: "test", after: now() + SIREN_TEST_S * 1000L]
+    state.sirenOff = [after: now() + SIREN_TEST_S * 1000L]
     forgetTries("sirenOff")
     runIn(SIREN_TEST_S, "endSirenTest")
     sendZigbeeCommands(zigbee.command(0x0006, 0x01))
 }
 
 void endSirenTest() {
-    if (state.sirenOff) sendDue(true)
+    if (device.currentValue("water") == "wet") return
+    state.sirenOff = [after: 0L]    // again: a message parsed during testSiren() can have undone its state
+    sendDue(true)
 }
 
 void stopSiren() {
     logCmd "siren off"
-    state.sirenOff = [by: "user", after: 0L]
+    state.sirenOff = [after: 0L]
     forgetTries("sirenOff")
     sendDue(true)
 }
@@ -307,6 +311,11 @@ private void parseAttributeReport(Map descMap) {
         return
     }
     String key = "${descMap.cluster}/${descMap.attrId}"
+    // Before the conversion: other attributes can hold text (firmware 1.00.80 reports 0000/0010 as "undefined")
+    if (!REFRESH_READS.contains(key) && key != "0006/0000") {
+        logTrace "unhandled attribute ${key} value ${descMap.value}"
+        return
+    }
     int raw = Integer.parseInt(descMap.value as String, 16)
     markRead(key)
 
@@ -340,8 +349,6 @@ private void parseAttributeReport(Map descMap) {
             if (sirenMinutes == null) device.updateSetting("sirenMinutes", [value: raw, type: "number"])
             confirmSetting(ATTR_SIREN_MINUTES, raw, wantedSirenMinutes(), "siren duration is ${raw ? raw + ' min' : 'unlimited'}")
             break
-        default:
-            logTrace "unhandled attribute ${key} value ${descMap.value}"
     }
 }
 
@@ -365,12 +372,13 @@ private void confirmSetting(int attr, int raw, Integer wanted, String text) {
 
 private void handleWater(boolean wet) {
     String value = wet ? "wet" : "dry"
-    if (device.currentValue("water") == value) logRx "check-in, ${value}"
+    boolean changed = device.currentValue("water") != value
+    if (!changed) logRx "check-in, ${value}"
     else if (wet) logWarn "water detected"
     else logInfo "is dry"
     sendEvent(name: "water", value: value, type: "physical", descriptionText: "${device.displayName} is ${value}")
-    // a leak during a siren test keeps the siren on; stopSiren still applies
-    if (wet && (state.sirenOff as Map)?.by == "test") state.remove("sirenOff")
+    // An off not yet delivered, from a siren test or stopSiren, must not silence a leak that starts after it
+    if (wet && changed) state.remove("sirenOff")
 }
 
 private void handleSirenState(boolean on) {
