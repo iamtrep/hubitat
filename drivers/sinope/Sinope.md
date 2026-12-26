@@ -17,7 +17,7 @@ Hubitat Elevation drivers for Sinopé Zigbee devices.
 - `Sinope_TH13X0ZB.groovy` — **Sinope Floor Thermostat (TH13X0ZB)**: Zigbee floor-heating thermostat (TH1300ZB, TH1320ZB-04)
 - `Sinope_VA422xZB.groovy` — **Sinope Water Valve (VA422xZB)**: Zigbee water valve with optional flow sensor support
 
-The TH112xZB, RM3250ZB and RM3500ZB drivers are not in HPM: install them from their import URLs. The HPM package "Zigbee Driver for Sinope device" by Samuel C Auclair also covers these three devices.
+The RM3250ZB and RM3500ZB drivers are not in HPM: install them from their import URLs. The HPM package "Zigbee Driver for Sinope device" by Samuel C Auclair also covers these two devices and the TH1123ZB / TH1124ZB thermostats.
 
 ## License
 

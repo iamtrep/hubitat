@@ -19,7 +19,7 @@ Hubitat Elevation drivers for Sinopé Zigbee devices.
 - `Sinope_TH1400ZB.groovy` — **Sinope Low Voltage Thermostat (TH1400ZB)**: Zigbee 24 VAC thermostat with main and auxiliary outputs for hydronic, electric floor (via relay), baseboard (via relay) and furnace heating. Output polarity is set on the thermostat. Prototype, not yet run on a device; reports from owners are welcome
 - `Sinope_VA422xZB.groovy` — **Sinope Water Valve (VA422xZB)**: Zigbee water valve with optional flow sensor support
 
-The TH112xZB, RM3250ZB and RM3500ZB drivers are not in HPM: install them from their import URLs. The HPM package "Zigbee Driver for Sinope device" by Samuel C Auclair also covers these three devices.
+The RM3250ZB and RM3500ZB drivers are not in HPM: install them from their import URLs. The HPM package "Zigbee Driver for Sinope device" by Samuel C Auclair also covers these two devices and the TH1123ZB / TH1124ZB thermostats.
 
 ## Reference notes
 

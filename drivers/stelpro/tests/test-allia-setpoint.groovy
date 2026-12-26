@@ -25,6 +25,8 @@ String extract(String text, String signature) {
 
 List<String> SIGNATURES = [
     'private static int hexToSignedInt16(String hex) {',
+    'private static Integer getHeatingDemand(String value) {',
+    'private static String operatingStateForDemand(int demand) {',
     'private static int setpointHundredths(BigDecimal celsius) {',
     'private static BigDecimal celsiusFromScale(BigDecimal degrees, String scale) {',
     'private static BigDecimal reportedSetpointCelsius(String hex) {',
@@ -36,6 +38,12 @@ int pass = 0, fail = 0
 def check = { String name, boolean cond ->
     if (cond) { pass++; println "  [PASS] ${name}" } else { fail++; println "  [FAIL] ${name}" }
 }
+
+println 'Heating demand: percent from hex, heating from 5 %'
+check 'hex 0F is 15 %', h.getHeatingDemand('0F') == 15
+check 'hex 64 is 100 %', h.getHeatingDemand('64') == 100
+check '4 % is idle', h.operatingStateForDemand(4) == 'idle'
+check '5 % is heating', h.operatingStateForDemand(5) == 'heating'
 
 println 'K-2: remembered setpoint is Celsius and keeps half degrees'
 check '20.5 C restored as 20.5', h.restoreSetpointCelsius(20.5G, 19.0G, 5.0G, 30.0G) == 20.5G

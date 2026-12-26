@@ -33,7 +33,7 @@ import groovy.transform.CompileStatic
 import groovy.transform.Field
 import groovy.json.JsonOutput
 
-@Field static final String CODE_VERSION = "0.0.13"
+@Field static final String CODE_VERSION = "0.0.14"
 
 metadata {
     definition (name: "Stelpro Allia Zigbee Thermostat",
@@ -55,6 +55,7 @@ metadata {
         attribute "temperatureAlarm", "enum", ["cleared", "freeze", "heat", "sensor"]
         attribute "keypadLockout", "string"
         attribute "outdoorTemperature", "number"
+        attribute "heatingDemand", "number"
 
         command 'setKeypadLockoutMode', [ [name: "lockoutMode*",
                                            type: "ENUM",
@@ -488,10 +489,11 @@ private void parseAttributeReport(Map descMap) {
                     break
 
                 case "0008":
+                    Integer demand = getHeatingDemand(descMap.value)
+                    sendEvent(name: "heatingDemand", value: demand, unit: "%", descriptionText: "${device.displayName} is heating at ${demand}% of its capacity")
                     map.name = "thermostatOperatingState"
-                    //map.value = constThermostatModes[descMap.value]
-                    if (descMap.value < "10") {
-                        map.value = "idle"
+                    map.value = operatingStateForDemand(demand)
+                    if (map.value == "idle") {
                         final int interval = (settings.refreshScheduleIdle as Integer) ?: 0
                         if (interval > 0 && map.value != device.currentValue("thermostatOperatingState")) {
                             logInfo "scheduling refresh every ${interval} minutes"
@@ -499,7 +501,6 @@ private void parseAttributeReport(Map descMap) {
                             runIn(5, 'refresh')
                         }
                     } else {
-                        map.value = "heating"
                         final int interval = (settings.refreshScheduleHeating as Integer) ?: 0
                         if (interval > 0 && map.value != device.currentValue("thermostatOperatingState")) {
                             logInfo "scheduling refresh every ${interval} minutes"
@@ -507,7 +508,7 @@ private void parseAttributeReport(Map descMap) {
                             runIn(5, 'refresh')
                         }
                     }
-                    map.descriptionText = "Operating state is ${map.value}"
+                    map.descriptionText = "Operating state is ${map.value}, at ${demand}% heating demand"
                     break
 
                 case "0012":
@@ -698,6 +699,18 @@ private BigDecimal getTemperature(String value) {
         BigDecimal fahrenheit = celsiusToFahrenheit(celsius)
         return fahrenheit.setScale(1, BigDecimal.ROUND_HALF_UP)
     }
+}
+
+// PI heating demand (cluster 0x0201 attribute 0x0008) in percent.
+@CompileStatic
+private static Integer getHeatingDemand(String value) {
+    return value == null ? null : Integer.parseInt(value, 16)
+}
+
+// Same threshold as the Sinope thermostat drivers.
+@CompileStatic
+private static String operatingStateForDemand(int demand) {
+    return demand < 5 ? "idle" : "heating"
 }
 
 // Pure helpers for the remembered setpoint, which is always degrees Celsius.

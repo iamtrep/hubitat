@@ -34,14 +34,14 @@
 import groovy.transform.CompileStatic
 import groovy.transform.Field
 
-@Field static final String CODE_VERSION = "0.1.9"
+@Field static final String CODE_VERSION = "0.1.10"
 
 metadata {
     definition (
-        name: "Stelpro Ki ZigBee Thermostat",
+        name: "Stelpro Ki and Orleans Zigbee Thermostat",
         namespace: "iamtrep",
         author: "pj",
-        description: "Zigbee thermostat for Stelpro Ki",
+        description: "Zigbee thermostat for Stelpro Ki (STZB402+) and Orléans convectors (ST218)",
         importUrl: "https://raw.githubusercontent.com/iamtrep/hubitat/refs/heads/main/drivers/stelpro/StelproKi.groovy"
     ) {
         capability "Configuration"
@@ -51,6 +51,7 @@ metadata {
 
         attribute "temperatureAlarm", "enum", ["cleared", "freeze", "heat", "sensor"]
         attribute "temperatureDisplayMode", "enum", ["celsius", "fahrenheit"]
+        attribute "heatingDemand", "number"
 
         command "eco"
         command "increaseHeatSetpoint"
@@ -420,13 +421,10 @@ private void parseAttributeReport(Map descMap) {
                     break
 
                 case "0008": // PI heat demand
+                    Integer demand = getHeatingDemand(descMap.value)
+                    sendEvent(name: "heatingDemand", value: demand, unit: "%", descriptionText: "${device.displayName} is heating at ${demand}% of its capacity")
                     map.name = "thermostatOperatingState"
-                    if (descMap.value < "10") {
-                        map.value = "idle"
-                    }
-                    else {
-                        map.value = "heating"
-                    }
+                    map.value = operatingStateForDemand(demand)
                     map = validateOperatingStateBugFix(map)
 				    // Check to see if this was changed, if so make sure we have the correct heating setpoint
 				    if (map.data?.correctedValue) {
@@ -615,6 +613,18 @@ private BigDecimal getTemperature(String value) {
         logError "getTemperature: Cannot parse '${value}' as hex: ${e}"
         return null
     }
+}
+
+// PI heating demand (cluster 0x0201 attribute 0x0008) in percent.
+@CompileStatic
+private static Integer getHeatingDemand(String value) {
+    return value == null ? null : Integer.parseInt(value, 16)
+}
+
+// Same threshold as the Sinope thermostat drivers.
+@CompileStatic
+private static String operatingStateForDemand(int demand) {
+    return demand < 5 ? "idle" : "heating"
 }
 
 @CompileStatic

@@ -9,7 +9,7 @@ Hubitat Elevation drivers for Stelpro (and the Hilo / Allia OEM variants) Zigbee
 
 ## Drivers
 
-- `StelproKi.groovy` — **Stelpro Ki ZigBee Thermostat**: Zigbee thermostat for the Stelpro Ki line
+- `StelproKi.groovy` — **Stelpro Ki and Orleans Zigbee Thermostat**: Zigbee thermostat for the Stelpro Ki (STZB402+) and the thermostat built into Orléans convectors (ST218)
 - `StelproAllia.groovy` — **Stelpro Allia Zigbee Thermostat**: Zigbee thermostat for Allia / Stello Hilo HT402
 
 ## Reference notes
