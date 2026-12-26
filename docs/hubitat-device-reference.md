@@ -27,6 +27,7 @@ Every fact carries an evidence mark ([EVIDENCE.md](EVIDENCE.md)).
 - [ThirdReality 3RSP plugs](#thirdreality-3rsp-plugs)
 - [ThirdReality 3RDP01072Z dual plug](#thirdreality-3rdp01072z-dual-plug)
 - [ThirdReality vibration sensor](#thirdreality-vibration-sensor)
+- [ThirdReality 3RWS18BZ leak sensor](#thirdreality-3rws18bz-leak-sensor)
 - [Linptech / Moes ES1 (Tuya TS0225 presence sensor)](#linptech--moes-es1-tuya-ts0225-presence-sensor)
 - [Universal Electronics / Visonic URC4460BC0 (Xfinity contact sensor)](#universal-electronics--visonic-urc4460bc0-xfinity-contact-sensor)
 - [Ring Alarm contact sensors (Z-Wave)](#ring-alarm-contact-sensors-z-wave)
@@ -575,7 +576,36 @@ The only mitigations are hub-side: (a) accept the burst, (b) ensure the sensor's
 isn't also a heavy talker so contention stays local, or (c) replace the device. Do **not**
 suggest "tune the reporting interval" or "configure Reportable Change" — there's no lever *(staff: [mike.maxwell](https://community.hubitat.com/t/third-reality-vibration-sensor-affecting-zigbee-devices/160289/41); inferred: from the section above)*.
 
-**Untested:** the herdsman schema lists a writable `coolDownTime` (`0xFFF1/0x0004`, UINT16, up to 7200 s in Zigbee2MQTT). It is unconfirmed whether it throttles the stream; we have not written it *(community: [zigbee-herdsman-converters `third_reality.ts`](https://github.com/Koenkk/zigbee-herdsman-converters/blob/master/src/devices/third_reality.ts))*.
+**`coolDownTime` (`0xFFF1`/`0x0004`, UINT16, 0 to 7200 s) holds the vibrating state after the last movement, on top of about 3 s of the sensor's own** *(probed 2.5.3.161, C-8 Pro, `/zigbeeLogsocket`, two sensors on 1.00.55)*.
+
+- The clear came 63 s after the last axis frame with 60 written, and 33 s after it with 30 *(probed 2.5.3.161, C-8 Pro, `/zigbeeLogsocket`, two sensors on 1.00.55)*. With 0, as found on both, the shortest spell is 3 s *(probed 2.5.3.161, C-8 Pro, `/zigbeeLogsocket`, two sensors on 1.00.55)*.
+- Each movement starts it over: at 30, a 16 s pause sent no clear *(probed 2.5.3.161, C-8 Pro, `/zigbeeLogsocket`, one sensor)*.
+- It does not slow the axes, about one frame a second while the sensor moves *(probed 2.5.3.161, C-8 Pro, `/zigbeeLogsocket`, two sensors on 1.00.55)*.
+- It is written and read back without a manufacturer code *(probed 2.5.3.161, C-8 Pro, `/zigbeeLogsocket`, two sensors on 1.00.55)*.
+- **It makes one bump last as long as a run.** A rule that waits for 30 s of `active` is set off by a single movement when the cool-down is 27 or more *(inferred: from the 3 s above)*.
+- Newer firmware ships with other values: 1 on file version 66, 5 on 70 *(reported: diagnostics in [PR 5460](https://github.com/zigpy/zha-device-handlers/pull/5460) and [PR 6079](https://github.com/zigpy/zha-device-handlers/pull/6079))*.
+
+**Frames of a 3RVS01031Z on file version `0x37` (1.00.55)** *(probed 2.5.3.152–2.5.3.161, C-7 and C-8 Pro, `/zigbeeLogsocket` on three hubs, five sensors, over 40,000 frames)*:
+
+- **Vibration is bit 0 of the IAS zone status**: `0x0011` vibrating, `0x0020` still. The battery and tamper bits were never set, also at 2.5 V *(probed 2.5.3.152–2.5.3.161, C-7 and C-8 Pro, `/zigbeeLogsocket` on three hubs, five sensors)*.
+- **`0xFFF1`/`0x0000` says the same**, in a standard report without a manufacturer code: INT16 `1` together with `0x0001`–`0x0003` (X, Y, Z, INT16, mg) in one frame while vibrating, UINT16 `0` alone when still. The two come a few ms apart *(probed 2.5.3.152–2.5.3.161, C-7 and C-8 Pro, `/zigbeeLogsocket` on three hubs, five sensors)*.
+- **A change of state is repeated** about 2, 10, 42 and 170 s later, and the state is sent every 10 min. While vibration goes on the axes keep coming, about one frame a second, but the zone status stops after the last repeat: one stretch had 599 s of axes without it *(probed 2.5.3.152–2.5.3.161, C-7 and C-8 Pro, `/zigbeeLogsocket` on three hubs, five sensors)*.
+- **A running dryer reads as many short spells**: 3 s at the least, half of them under 9 s on one dryer, with half of the pauses under 1.5 s. A rule that waits for 30 s of `active` can miss a run; joining pauses of up to 30 s cut 891 changes to 95 *(probed 2.5.3.152–2.5.3.161, C-7 and C-8 Pro, `/zigbeeLogsocket` on three hubs, five sensors)*.
+- **Battery percentage (half-percent steps) and voltage come about every 5 h** with no reporting configured *(probed 2.5.3.152–2.5.3.161, C-7 and C-8 Pro, `/zigbeeLogsocket` on three hubs, five sensors)*.
+
+**It polls its parent every 15 s, whatever it reports** *(probed 2.5.3.161, C-8 Pro, over-the-air capture of one mesh, 40 h, two sensors)*.
+
+- With the hub as parent, a poll came within 7 s of 61 of 143 reports and within 21 s of all of them *(probed 2.5.3.161, C-8 Pro, over-the-air capture of one mesh, one sensor)*.
+- A parent keeps a message for 7.68 s at most *(spec: IEEE 802.15.4, macTransactionPersistenceTime)*. So one command gets through about half the time, and repeats over 18 s cover the interval *(inferred: from the poll interval and that limit)*.
+- The 3RWS18BZ leak sensor differs: one on 1.00.58 polled within 1 s of all 31 check-ins seen *(probed 2.5.3.161, C-8 Pro, over-the-air capture of one mesh, one sensor)*.
+
+**The sensitivity (Very High, High, Medium, Low) and the beeper are switches inside the case** *(spec: [ThirdReality user manual](https://tr-common-us-prod.s3.us-west-1.amazonaws.com/product/manual/VibrationSensorQSG.pdf), 1.00.55)*. Newer firmware, not on the maker's release page on 2026-12-26, adds an On/Off cluster (seen on file version 66) and, on 1.00.70, a writable "siren zone ID" (`0xFFF1`/`0x0008`, UINT8) *(reported: [zha-device-handlers PR 6079](https://github.com/zigpy/zha-device-handlers/pull/6079) and its diagnostics file)*.
+
+**At the highest sensitivity, 1.00.55 triggers above 128 mg**, or below it on three interrupts within one second *(reported: [changelog in the maker's Homey app](https://github.com/hwzolin/com.thirdreality.app/blob/HEAD/drivers/vibration/driver.firmware.compose.json))*.
+
+**The battery percentage can stay high on a low cell**: a 1.00.55 sensor showed 100 % at 2.2 V *(reported: a state dump in [Zigbee2MQTT issue 32451](https://github.com/Koenkk/zigbee2mqtt/issues/32451))*. One of the two values may be old *(inferred: the two are reported apart)*.
+
+**The built-in driver does not pass on repeats**: two sensors that checked in every 10 min had a `lastActivity` 19 and 23 h old, the time of their last battery event *(probed 2.5.3.152, C-7, `/zigbeeLogsocket` beside `lastActivity`)*.
 
 **A sensor can keep asking for firmware and never collect the answer.** Two 3RVS01031Z on file version `0x37` (55) repeat OTA Query Next Image Requests, and the hub answers each one *(probed 2.5.3.161, C-8 Pro, over-the-air capture of one mesh, 10 h)*.
 
@@ -587,6 +617,12 @@ suggest "tune the reporting interval" or "configure Reportable Change" — there
   - The change also restarted it, and it moved from a router to the hub as parent, so a stuck state or the old link is not ruled out *(inferred: three things changed at once)*.
 - **A sensor that reports but hardly polls may need batteries,** while its reported level still looks usable. Compare the Xfinity sensor below, whose failing cell showed as discovery frames only *(inferred: from one sensor)*. The hub's Zigbee log shows only the repeated requests; the missing polls need a sniffer *(probed 2.5.3.161, C-8 Pro, over-the-air capture and Zigbee log, one sensor)*.
 - Version 55 is the newest published, read 2026-12-25 *(community: [Zigbee2MQTT OTA index](https://github.com/Koenkk/zigbee-OTA))*.
+
+## ThirdReality 3RWS18BZ leak sensor
+
+**Firmware 1.00.80 (`0x50`) reports Basic LocationDescription (`0x0000`/`0x0010`) as the text `undefined`**, every 12 h (23:00, 11:00, 23:00) *(probed 2.5.3.155, C-7, one sensor, `/zigbeeLogsocket` and the driver's log)*. A driver that converts every value to a number throws on it *(probed 2.5.3.155, C-7, our driver 0.0.2)*.
+
+**File version 81 has a writable "siren zone ID"**, `0xFF01`/`0x0004`, UINT8, 0 to 255, reading 101 *(reported: [zha-device-handlers PR 6078](https://github.com/zigpy/zha-device-handlers/pull/6078) and its diagnostics)*. Its use is not stated there. Do not confuse it with the vibration sensor's `0xFFF1`/`0x0004` *(inferred: a different cluster)*.
 
 ## Linptech / Moes ES1 (Tuya TS0225 presence sensor)
 
