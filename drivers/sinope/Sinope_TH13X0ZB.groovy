@@ -18,6 +18,7 @@
  *  for the specific language governing permissions and limitations under the License.
  *
  * v0.0.1 - Initial version
+ * v0.0.31 - Power is the thermostat's own report, not heating demand times the highest power; drop the heating cycle setting
  * v0.0.30 - Backlight modes named Always on, Bedroom and On demand, and the command saves the preference; drop the outdoor temperature switch
  * v0.0.29 - Report a mode change made on the thermostat; report energy at most every 30 minutes
  * v0.0.27 - Control mode and floor sensor type are written only when set; unset leaves the thermostat's own setting
@@ -29,7 +30,7 @@ import groovy.transform.Field
 import groovy.transform.CompileStatic
 import java.math.RoundingMode
 
-@Field static final String CODE_VERSION = "0.0.30"
+@Field static final String CODE_VERSION = "0.0.31"
 
 @Field static final List<String> SUPPORTED_THERMOSTAT_MODES     = ['"off"', '"heat"']
 @Field static final List<String> SUPPORTED_THERMOSTAT_FAN_MODES = ['"auto"']
@@ -99,12 +100,11 @@ metadata
         input name: 'prefMaxFloorTemperature', type: 'number', title:'Floor high limit (5C to 36C / 41F to 97F)', description: 'The maximum temperature limit of the floor when in ambient control mode.', range:'5..97', required: false
         input name: 'prefMinHeatingSetpoint', type: 'number', title: 'Min heat setpoint (5C to 36C / 41F to 97F)', description: 'Clamps the lowest heat setpoint the device will accept.', range: '5..97', required: false
         input name: 'prefMaxHeatingSetpoint', type: 'number', title: 'Max heat setpoint (5C to 36C / 41F to 97F)', description: 'Clamps the highest heat setpoint the device will accept.', range: '5..97', required: false
-        input name: 'prefCycleLength', type: 'enum', title: 'Heating cycle length', options: ['short': 'Short (15s)', 'long': 'Long (15 min)'], required: false
         input name: 'prefTempCalibration', type: 'number', title: 'Local temperature calibration', description: 'Offset applied to the local temperature reading (±2.5 °C / ±4.5 °F).', range: '-5..5', required: false
         input name: 'prefDynamicRatingPI', type: 'enum', title: 'Limit PI heating', description: 'Limit PI heating when DR Icon is on', options:[255: '100 (default)', 75: '75', 50: '50', 25: '25'], defaultValue: '255', required: true
 
         input name: 'prefMinTempChange', type: 'number', title: 'Temperature change', description: 'Minumum change of temperature reading to trigger report in Celsius/100, 5..50', range: '5..50', defaultValue: 50
-        input name: 'prefMinPIChange', type: 'number', title: 'Heating change', description: 'Minimum change in the PI heating in % to trigger power and PI heating reporting, 1..25', range: '1..25', defaultValue: 5
+        input name: 'prefMinPIChange', type: 'number', title: 'Heating change', description: 'Minimum change in the PI heating in % to trigger PI heating reporting, 1..25', range: '1..25', defaultValue: 5
         input name: 'prefMinEnergyChange', type: 'number', title: 'Energy increment', description: 'Minimum increment of the energy meter in Wh to trigger energy reporting, 10..', range: '10..', defaultValue: 10
         input name: 'txtEnable',   type: 'bool', title: 'Enable info logging', defaultValue: true
         input name: 'debugEnable', type: 'bool', title: 'Enable debug level logging', defaultValue: false, submitOnChange: true
@@ -118,8 +118,6 @@ metadata
 @Field static final Map<String, Integer> constBacklightModes = [ 'On demand': 0x0, 'Always on': 0x1 ]
 @Field static final Map constSecondTempDisplayModes =  [ 0x0 : 'auto', 0x01: 'setpoint', 0x02: 'outdoor', 0x04: 'roomTemperature',
                                                         'auto': 0x0, 'setpoint': 0x1, 'outdoor': 0x2, 'roomTemperature': 0x4 ]
-@Field static final Map constThermostatCycles = [ 'short': 0x000F, 'long': 0x0384,
-                                                 0x000F: 'short', 0x0384: 'long']
 
 @Field static final Map constThermostatModes = [ '00': 'off', '04': 'heat' ]
 
@@ -165,6 +163,9 @@ void configure() {
     // The keypad lockout is not configured: the thermostat refuses to report it (UNREPORTABLE_ATTRIBUTE); refresh() reads it
     // Energy is a running total, so a report every 30 minutes loses nothing
     cmds += zigbee.configureReporting(0x0702, 0x0000, 0x25, 1800, 3600, (int) (prefMinEnergyChange ?: 10)) // Energy reading
+    // The relay gives full load or nothing, so power changes only when it switches. Heating demand is the share of the
+    // 15-minute cycle, not of the power, and reads 0 in the off part
+    cmds += zigbee.configureReporting(0x0B04, 0x050B, 0x29, 30, 600, 50)                                // active power (W)
     cmds += zigbee.configureReporting(0xFF01, 0x0115, 0x30, 10, 3600, 1, [mfgCode: '0x119C'])           // gfci status
     cmds += zigbee.configureReporting(0xFF01, 0x010C, 0x30, 10, 3600, 1, [mfgCode: '0x119C'])           // floor limit status
     cmds += zigbee.configureReporting(0xFF01, 0x0200, 0x1b, 10, 3600, 0x60, [mfgCode: '0x119C'])        // device status bitmap — watch bits 5 (floor) + 6 (temp)
@@ -198,6 +199,7 @@ void configure() {
     // Outdoor temperature expiry: 3 hours. What the second line shows is prefSecondTempDisplay's choice alone.
     cmds += zigbee.writeAttribute(0xFF01, 0x0011, 0x21, 10800, [mfgCode: '0x119C'])
     device.removeSetting('prefDisplayOutdoorTemp')  // the switch earlier versions had for it
+    device.removeSetting('prefCycleLength')         // likewise: the thermostat keeps its own 15-minute cycle
 
     //Set the control heating mode
     // Control mode and sensor type are written only when set, so a choice made on the thermostat's own menu stays.
@@ -279,13 +281,6 @@ void configure() {
             : prefMaxHeatingSetpoint.toInteger()
         maxSetpoint = Math.min(Math.max(5, maxSetpoint), 36) * 100
         cmds += zigbee.writeAttribute(0x0201, 0x0016, 0x29, maxSetpoint)
-    }
-
-    if (prefCycleLength) {
-        Integer cycleAttr = constThermostatCycles[prefCycleLength] as Integer
-        if (cycleAttr != null) {
-            cmds += zigbee.writeAttribute(0x0201, 0x0401, 0x21, cycleAttr, [mfgCode: '0x119C'])
-        }
     }
 
     if (prefTempCalibration != null) {  // delta, scale linearly °F↔°C
@@ -533,11 +528,6 @@ private void parseAttributeReport(Map descMap) {
                     map.name = 'thermostatOperatingState'
                     map.value = getHeatingDemand(descMap.value)
                     map.descriptionText = "${device.displayName} is at ${map.value}% heating demand"
-                    if (device.currentValue('maxPower') != null) {
-                        Integer maxPowerValue = device.currentValue('maxPower').toInteger()
-                        long powerValue = Math.round(maxPowerValue * (map.value as Number).doubleValue() / 100)
-                        sendEvent(name: 'power', value: powerValue, unit: 'W', descriptionText: "${device.displayName} is heating at ${powerValue}W")
-                    }
                     sendEvent(name: 'heatingDemand', value: map.value, unit: '%', descriptionText: "${device.displayName} is heating at ${map.value}% of its capacity")
                     map.value = (map.value < 5) ? 'idle' : 'heating'
                     break
@@ -572,12 +562,8 @@ private void parseAttributeReport(Map descMap) {
                     }
                     break
 
-                case 0x0401: // thermostat cycle
-                    String cycleLabel = constThermostatCycles[Integer.parseInt(descMap.value, 16)]
-                    logTrace("Thermostat cycle length is ${cycleLabel}")
-                    if (cycleLabel != null) {
-                        device.updateSetting('prefCycleLength', [value: cycleLabel, type: 'enum'])
-                    }
+                case 0x0401: // heating cycle length, seconds; a TH1320ZB-04 refuses 15 s (INVALID_VALUE), so there is no setting for it
+                    logTrace("Thermostat cycle length is ${Integer.parseInt(descMap.value, 16)} s")
                     break
 
                 case 0x0402: // display backlight echo: the preference decides, so it is not updated from here
@@ -920,18 +906,6 @@ private void setSecondTempDisplay(String mode = (prefSecondTempDisplay ?: 'auto'
         sendZigbeeCommands(cmds)
     } else {
         logWarn("invalid secondary temperature display mode ${mode}")
-    }
-}
-
-private void setThermostatCycle(String cycle = prefCycleLength) {
-    Integer shortCycleAttr = constThermostatCycles[cycle] as Integer
-
-    if (shortCycleAttr != null) {
-        logDebug("setting thermostat cycle to ${cycle} (${shortCycleAttr})")
-
-        List<String> cmds = []
-        cmds += zigbee.writeAttribute(0x0201, 0x0401, 0x21, shortCycleAttr, [mfgCode: '0x119C'])
-        sendZigbeeCommands(cmds)
     }
 }
 
