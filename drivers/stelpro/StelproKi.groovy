@@ -339,11 +339,14 @@ void parse(String description) {
 
     if (descMap.attrId != null) {
         // device attribute report
-        parseAttributeReport(descMap)
+        Object lastDemand = device.currentValue("heatingDemand")
+        Map reported = [:]
+        parseAttributeReport(descMap, reported)
         descMap.additionalAttrs?.each { add ->
             add.cluster = descMap.cluster
-            parseAttributeReport(add)
+            parseAttributeReport(add, reported)
         }
+        if (reported) updateOperatingState(reported, lastDemand)
     } else if (descMap.profileId == "0000") {
         // ZigBee Device Object (ZDO) command
         logTrace("Unhandled ZDO command: cluster=${descMap.clusterId} command=${descMap.command} value=${descMap.value} data=${descMap.data}")
@@ -363,7 +366,8 @@ void parse(String description) {
     }
 }
 
-private void parseAttributeReport(Map descMap) {
+// @param reported filled with the values the operating state depends on
+private void parseAttributeReport(Map descMap, Map reported) {
     Map map = [:]
 
     // Main switch over all available cluster IDs
@@ -406,14 +410,14 @@ private void parseAttributeReport(Map descMap) {
                             // also update temperature alarm state
                             updateTemperatureAlarm(map.value, map.unit)
 
-                            updateOperatingState(temperature: map.value)
+                            reported.temperature = map.value
                             break
                     }
                     break
 
                 case "0008": // PI heat demand
                     Integer demand = getHeatingDemand(descMap.value)
-                    updateOperatingState(heatingDemand: demand)   // before the event: it compares with the last demand
+                    reported.heatingDemand = demand
                     sendEvent(name: "heatingDemand", value: demand, unit: "%", descriptionText: "${device.displayName} is heating at ${demand}% of its capacity")
                     return
 
@@ -431,7 +435,7 @@ private void parseAttributeReport(Map descMap) {
                     // also send separate thermostatSetpoint event
                     sendEvent(name:"thermostatSetpoint", value:map.value, unit:map.unit, descriptionText:"Thermostat setpoint is ${map.value}${map.unit}")
 
-                    updateOperatingState(heatingSetpoint: map.value)
+                    reported.heatingSetpoint = map.value
                     break
 
                 case "001C": // system mode
@@ -442,7 +446,7 @@ private void parseAttributeReport(Map descMap) {
                         map.name = "thermostatMode"
                         map.value = "off"
                         map.descriptionText = "Thermostat mode is set to ${map.value}"
-                        updateOperatingState(thermostatMode: map.value)
+                        reported.thermostatMode = map.value
                     } else {
                         // System mode "04" (heat) could be heat or eco — need setpoint mode to decide.
                         // Store and request the manufacturer-specific setpoint mode attribute.
@@ -460,7 +464,7 @@ private void parseAttributeReport(Map descMap) {
                         map.value = constModeMap[descMap.value]
                         map.descriptionText = "Thermostat mode is set to ${map.value}"
                         logRx "Setpoint mode ${descMap.value} resolved final mode to ${map.value}"
-                        updateOperatingState(thermostatMode: map.value)
+                        reported.thermostatMode = map.value
                     } else {
                         // System was off — ignore the setpoint mode
                         logRx "Ignoring setpoint mode ${descMap.value} because system mode is ${state.storedSystemMode}"
@@ -570,13 +574,14 @@ private void updateTemperatureAlarm(BigDecimal temperature, String unit) {
 
 /**
  * Work out thermostatOperatingState from the demand, setpoint, room temperature and mode.
- * @param reported what the current message brought, not yet in the device's attributes
+ * @param reported everything the current message brought: an event is not readable right after it is sent
+ * @param lastDemand the demand before that message
  */
-private void updateOperatingState(Map reported) {
+private void updateOperatingState(Map reported, Object lastDemand) {
     Closure<Object> latest = { String name -> reported.containsKey(name) ? reported[name] : device.currentValue(name) }
     Object demand = latest("heatingDemand")
     if (demand == null) return
-    boolean demandChanged = (demand as Integer) != (device.currentValue("heatingDemand") as Integer)
+    boolean demandChanged = (demand as Integer) != (lastDemand as Integer)
     String current = device.currentValue("thermostatOperatingState")
     String opState = latest("thermostatMode") == "off" ? "idle" :
         operatingStateFor(demand as Integer, demandChanged, latest("heatingSetpoint") as BigDecimal, latest("temperature") as BigDecimal, getTemperatureScale(), current)
