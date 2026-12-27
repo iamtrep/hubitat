@@ -415,7 +415,8 @@ function relTime(ts){
   return new Date(ts).toLocaleDateString();
 }
 
-function hubLink(path){ return S.hubBase ? `${S.hubBase}${path}` : path }
+// For href attributes in markup, so escaped here.
+function hubLink(path){ return h(S.hubBase ? `${S.hubBase}${path}` : path) }
 
 function statesSummary(d, max=3){
   const states=(d.currentStates||[]).slice(0,max);
