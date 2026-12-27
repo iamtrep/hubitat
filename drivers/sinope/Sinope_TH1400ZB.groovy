@@ -27,7 +27,7 @@
 import groovy.transform.Field
 import groovy.transform.CompileStatic
 
-@Field static final String CODE_VERSION = "0.0.2"
+@Field static final String CODE_VERSION = "0.0.3"
 
 @Field static final List<String> SUPPORTED_THERMOSTAT_MODES     = ['"off"', '"heat"']
 @Field static final List<String> SUPPORTED_THERMOSTAT_FAN_MODES = ['"auto"']
@@ -97,8 +97,8 @@ metadata
         input name: 'prefMaxFloorTemperature', type: 'number', title:'Floor high limit (5C to 36C / 41F to 97F)', description: 'The maximum temperature limit of the floor when in ambient control mode.', range:'5..97', required: false
         input name: 'prefMinHeatingSetpoint', type: 'number', title: 'Min heat setpoint (5C to 36C / 41F to 97F)', description: 'Clamps the lowest heat setpoint the device will accept.', range: '5..97', required: false
         input name: 'prefMaxHeatingSetpoint', type: 'number', title: 'Max heat setpoint (5C to 36C / 41F to 97F)', description: 'Clamps the highest heat setpoint the device will accept.', range: '5..97', required: false
-        input name: 'prefCycleLength', type: 'enum', title: 'Main output cycle length', description: 'Leave unset to keep the thermostat setting. 15 seconds is for electronic relays and solid-state relays only.', options: ['15': '15 seconds (electronic relay / SSR)', '300': '5 minutes', '600': '10 minutes', '900': '15 minutes', '1200': '20 minutes', '1800': '30 minutes'], required: false
-        input name: 'prefAuxCycleLength', type: 'enum', title: 'Auxiliary output cycle length', description: 'Leave unset to keep the thermostat setting.', options: ['15': '15 seconds (electronic relay / SSR)', '300': '5 minutes', '600': '10 minutes', '900': '15 minutes', '1200': '20 minutes', '1800': '30 minutes', '65535': 'Off'], required: false
+        input name: 'prefCycleLength', type: 'enum', title: 'Main output cycle length', description: 'Leave unset to keep the thermostat setting. 15 seconds is for electronic relays and solid-state relays only.', options: ['15': '15 seconds (electronic relay / SSR)', '300': '5 minutes', '600': '10 minutes', '900': '15 minutes', '1200': '20 minutes', '1500': '25 minutes', '1800': '30 minutes'], required: false
+        input name: 'prefAuxCycleLength', type: 'enum', title: 'Auxiliary output cycle length', description: 'Leave unset to keep the thermostat setting.', options: ['15': '15 seconds (electronic relay / SSR)', '300': '5 minutes', '600': '10 minutes', '900': '15 minutes', '1200': '20 minutes', '1500': '25 minutes', '1800': '30 minutes', '65535': 'Off'], required: false
         input name: 'prefAuxOutputMode', type: 'enum', title: 'Auxiliary output mode', description: 'Leave unset to keep the thermostat setting.', options: ['0': 'Off', '1': 'On, 15 minute cycle', '2': 'On, 15 second cycle', '3': 'Expansion module (TR1310)'], required: false
         input name: 'prefAuxConnectedLoad', type: 'number', title: 'Auxiliary connected load (W)', description: '0 to 20000 W, 0 turns the auxiliary load off. Leave blank to keep the thermostat setting.', range: '0..20000', required: false
         input name: 'prefPumpProtection', type: 'bool', title: 'Pump protection', description: 'Runs the main output for 1 minute every 24 hours to keep a circulator from seizing. Shows the thermostat setting after a refresh.', required: false
@@ -122,9 +122,9 @@ metadata
 // Cycle lengths in seconds (0x0201 0x0401 main, 0x0201 0x0404 auxiliary); 15 s is for electronic/solid-state relays.
 // The preferences block cannot see @Field constants, so the same lists are repeated in the input options there.
 @Field static final Map constMainCycleOptions = [ '15': '15 seconds (electronic relay / SSR)', '300': '5 minutes', '600': '10 minutes',
-                                                 '900': '15 minutes', '1200': '20 minutes', '1800': '30 minutes' ]
+                                                 '900': '15 minutes', '1200': '20 minutes', '1500': '25 minutes', '1800': '30 minutes' ]
 @Field static final Map constAuxCycleOptions = [ '15': '15 seconds (electronic relay / SSR)', '300': '5 minutes', '600': '10 minutes',
-                                                '900': '15 minutes', '1200': '20 minutes', '1800': '30 minutes', '65535': 'Off' ]   // 0xFFFF = auxiliary output off
+                                                '900': '15 minutes', '1200': '20 minutes', '1500': '25 minutes', '1800': '30 minutes', '65535': 'Off' ]   // 0xFFFF = auxiliary output off
 @Field static final Map constAuxOutputModes = [ 0: 'off', 1: 'on 15 min cycle', 2: 'on 15 sec cycle', 3: 'expansion module' ]
 
 @Field static final Map constThermostatModes = [ '00': 'off', '04': 'heat' ]
