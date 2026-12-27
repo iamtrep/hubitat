@@ -33,7 +33,7 @@ import groovy.transform.CompileStatic
 import groovy.transform.Field
 import groovy.json.JsonOutput
 
-@Field static final String CODE_VERSION = "0.0.15"
+@Field static final String CODE_VERSION = "0.0.16"
 
 metadata {
     definition (name: "Stelpro Allia Zigbee Thermostat",
@@ -148,8 +148,12 @@ void configure(){
         powerReport = 30 as int
     if (reportingSeconds == null)
         reportingSeconds = "60"
-    if (state.thermostatIsOn == null)
-        state.thermostatIsOn = true
+    if (state.thermostatIsOn == null) {
+        // A driver switch clears state, but the mode attribute stays. No off() of ours is pending, so any setpoint
+        // reported above 5 C means the thermostat is heating.
+        state.thermostatIsOn = device.currentValue("thermostatMode") != "off"
+        if (!state.thermostatIsOn) state.offConfirmed = true
+    }
     if (device.currentValue("thermostatMode") == null) {
         sendEvent(name: "thermostatMode", value: state.thermostatIsOn ? "heat" : "off")
     }
@@ -344,8 +348,20 @@ private void writeSetpointCelsius(BigDecimal celsius) {
 
 // Custom commands
 
+// The setpoint a step starts from, in the hub's scale. While off the thermostat reports 5 C, so it is the remembered one.
+private BigDecimal setpointToStep() {
+    BigDecimal setpoint = device.currentValue("heatingSetpoint") as BigDecimal
+    if (state.thermostatIsOn == false) {
+        BigDecimal stored = state.lastHeatingSetpoint as BigDecimal
+        setpoint = stored == null ? null : (temperatureScaleIsCelsius() ? stored : (celsiusToFahrenheit(stored) as BigDecimal).setScale(1, BigDecimal.ROUND_HALF_UP))
+    }
+    if (setpoint == null) logWarn "no setpoint to step from yet"
+    return setpoint
+}
+
 void increaseHeatSetpoint() {
-    BigDecimal currentSetpoint = device.currentValue("heatingSetpoint")
+    BigDecimal currentSetpoint = setpointToStep()
+    if (currentSetpoint == null) return
     Map range = constSetpointRange[getTemperatureScale()]
 
     if (currentSetpoint < range.max) {
@@ -354,7 +370,8 @@ void increaseHeatSetpoint() {
 }
 
 void decreaseHeatSetpoint() {
-    BigDecimal currentSetpoint = device.currentValue("heatingSetpoint")
+    BigDecimal currentSetpoint = setpointToStep()
+    if (currentSetpoint == null) return
     Map range = constSetpointRange[getTemperatureScale()]
 
     if (currentSetpoint > range.min) {

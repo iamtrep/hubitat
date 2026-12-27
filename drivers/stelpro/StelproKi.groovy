@@ -33,7 +33,7 @@
 import groovy.transform.CompileStatic
 import groovy.transform.Field
 
-@Field static final String CODE_VERSION = "0.1.11"
+@Field static final String CODE_VERSION = "0.1.12"
 
 metadata {
     definition (
@@ -51,6 +51,7 @@ metadata {
         attribute "temperatureAlarm", "enum", ["cleared", "freeze", "heat", "sensor"]
         attribute "temperatureDisplayMode", "enum", ["celsius", "fahrenheit"]
         attribute "heatingDemand", "number"
+        attribute "keypadLockout", "string"
 
         command "eco"
         command "increaseHeatSetpoint"
