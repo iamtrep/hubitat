@@ -33,7 +33,7 @@ import groovy.transform.CompileStatic
 import groovy.transform.Field
 import groovy.json.JsonOutput
 
-@Field static final String CODE_VERSION = "0.0.14"
+@Field static final String CODE_VERSION = "0.0.15"
 
 metadata {
     definition (name: "Stelpro Allia Zigbee Thermostat",
@@ -74,10 +74,6 @@ metadata {
         input name: "tempChange", type: "number", title: "Temperature change", description: "Minimum temperature reading change to trigger report in Celsius/100, 10..200", range: "10..200", defaultValue: 100
         input name: "powerReport", type: "number", title: "Power change", description: "Minimum wattage difference to trigger power report (1..*)",  range: "1..*", defaultValue: 30
         input name: "reportingSeconds", type: "enum", title: "Status reporting", description: "Maximum time between status reports, even when no change", options:[0: "never", 60: "1 minute", 600:"10 minutes", 3600:"1 hour", 21600:"6 hours", 43200:"12 hours", 86400:"24 hours"], defaultValue: 21600, multiple: false, required: true
-        input name: 'refreshScheduleHeating', type: 'enum', title: '<b>Refresh Interval while heating</b>', options: constRefreshIntervalOpts.options, defaultValue: constRefreshIntervalOpts.defaultValueHeating, description:\
-            '<i>Changes how often the hub calls a refresh while the thermostat is in heating mode.</i>'
-        input name: 'refreshScheduleIdle', type: 'enum', title: '<b>Refresh Interval while idle</b>', options: constRefreshIntervalOpts.options, defaultValue: constRefreshIntervalOpts.defaultValueIdle, description:\
-            '<i>Changes how often the hub calls a refresh while the thermostat is in idle mode.</i>'
 
         input name: 'infoEnable', type: 'bool', title: 'Enable info logging', defaultValue: true
         input name: 'debugEnable', type: 'bool', title: 'Enable debug level logging', defaultValue: false, submitOnChange: true
@@ -88,13 +84,6 @@ metadata {
 }
 
 @Field static final Map<String,Integer> constZigbeeManufacturerCodes = [ "Stelpro": 0x1185, "Stello": 0x1297 ]
-
-@Field static final Map constRefreshIntervalOpts = [
-    defaultValueIdle: 00,
-    defaultValueHeating: 00,
-    options: [ 1: 'Every 1 Min', 5: 'Every 5 Mins', 10: 'Every 10 Mins', 15: 'Every 15 Mins', 59: 'Every Hour', 00: 'Disabled' ]
-]
-
 
 @Field static final Map constThermostatModes = [ "00":"off", "04":"heat", "05":"eco" ]
 @Field static final Map constFanModes = [ "00":"off" ]
@@ -145,10 +134,12 @@ void configure(){
     // Left behind by the getNeighbors/getRoutes commands removed in June 2026.
     state.remove('neighborTable')
     state.remove('routeTable')
+    // Settings of the refresh schedule removed in 0.0.15; unschedule() below drops its job.
+    device.removeSetting('refreshScheduleHeating')
+    device.removeSetting('refreshScheduleIdle')
 
     unschedule()
     if (debugEnable || traceEnable) runIn(1800, "logsOff")
-    rearmRefreshSchedule()
 
     // Configure Default values if null
     if (tempChange == null)
@@ -159,7 +150,9 @@ void configure(){
         reportingSeconds = "60"
     if (state.thermostatIsOn == null)
         state.thermostatIsOn = true
-
+    if (device.currentValue("thermostatMode") == null) {
+        sendEvent(name: "thermostatMode", value: state.thermostatIsOn ? "heat" : "off")
+    }
 
     // Set unused default values (for Google Home Integration)
     sendEvent(name: "coolingSetpoint", value:getTemperature("0BB8")) // 0x0BB8 =  30 Celsius
@@ -283,10 +276,8 @@ void setThermostatMode(String thermostatMode) {
                 }
                 logDebug("heat() setpoint will be ${setpoint} C")
                 writeSetpointCelsius(setpoint)
-
-                sendEvent(name:"thermostatMode", value:thermostatMode, descriptionText: "Thermostat mode set to ${thermostatMode}")
-
             }
+            sendEvent(name:"thermostatMode", value:thermostatMode, descriptionText: "Thermostat mode set to ${thermostatMode}")
             break
 
         case "off":
@@ -298,6 +289,7 @@ void setThermostatMode(String thermostatMode) {
                 writeSetpointCelsius(constHeatOffSetpoint as BigDecimal)
 
                 state.thermostatIsOn = false
+                state.remove('offConfirmed')
                 sendEvent(name:"thermostatMode", value:thermostatMode, descriptionText: "Thermostat mode set to ${thermostatMode}")
             }
             break
@@ -475,12 +467,7 @@ private void parseAttributeReport(Map descMap) {
                             break
                         default:
                             map.name = "temperature"
-                            if (intVal > 0x8000) {
-                                // Two's complement: unsigned int16 to signed, then hundredths to degrees
-                                map.value = new BigDecimal(intVal - 65536).divide(100).setScale(1, BigDecimal.ROUND_HALF_UP)
-                            } else {
-                                map.value = getTemperature(descMap.value)
-                            }
+                            map.value = getTemperature(descMap.value)
                             map.unit = location.temperatureScale
                             map.descriptionText = "Temperature is ${map.value}${map.unit}"
                             updateTemperatureAlarm(map.value, map.unit)
@@ -493,21 +480,6 @@ private void parseAttributeReport(Map descMap) {
                     sendEvent(name: "heatingDemand", value: demand, unit: "%", descriptionText: "${device.displayName} is heating at ${demand}% of its capacity")
                     map.name = "thermostatOperatingState"
                     map.value = operatingStateForDemand(demand)
-                    if (map.value == "idle") {
-                        final int interval = (settings.refreshScheduleIdle as Integer) ?: 0
-                        if (interval > 0 && map.value != device.currentValue("thermostatOperatingState")) {
-                            logInfo "scheduling refresh every ${interval} minutes"
-                            scheduleRefresh(interval)
-                            runIn(5, 'refresh')
-                        }
-                    } else {
-                        final int interval = (settings.refreshScheduleHeating as Integer) ?: 0
-                        if (interval > 0 && map.value != device.currentValue("thermostatOperatingState")) {
-                            logInfo "scheduling refresh every ${interval} minutes"
-                            scheduleRefresh(interval)
-                            runIn(5, 'refresh')
-                        }
-                    }
                     map.descriptionText = "Operating state is ${map.value}, at ${demand}% heating demand"
                     break
 
@@ -529,6 +501,7 @@ private void parseAttributeReport(Map descMap) {
                     if (reportedCelsius != null) {
                         state.lastHeatingSetpoint = reportedCelsius
                     }
+                    if (state.thermostatIsOn == false) followKeypadWhileOff(descMap.value, reportedCelsius)
                     break
 
                 case "001C": // system mode - not used on this model
@@ -537,9 +510,6 @@ private void parseAttributeReport(Map descMap) {
                 case "4001":
                     map.name = "outdoorTemperature"
                     map.value = getTemperature(descMap.value)
-                    if (map.value > 100) {
-                        map.value = map.value - 655.36 // handle negative temperatures
-                    }
                     map.unit = location.temperatureScale
                     map.descriptionText = "Outdoor temperature is ${map.value}${map.unit}"
                     break
@@ -629,6 +599,25 @@ private void updateTemperatureAlarm(BigDecimal temperature, String unit) {
     }
 }
 
+/**
+ * The thermostat has no off mode: a setpoint raised at its keypad while "off" really starts the heat, so the mode
+ * goes back to heat. Only once the thermostat has reported the 5 C of off(): a report of the previous setpoint can
+ * still arrive after the command.
+ * @param reportedCelsius the reported setpoint, null for the "off" value and the 0x8000 sentinel
+ */
+private void followKeypadWhileOff(String hex, BigDecimal reportedCelsius) {
+    if (reportedCelsius == null) {
+        if (!hex.equalsIgnoreCase("8000")) state.offConfirmed = true
+        return
+    }
+    if (!state.offConfirmed) return
+    state.thermostatIsOn = true
+    state.remove('offConfirmed')
+    String text = "Thermostat mode is heat, setpoint raised at the thermostat"
+    logInfo(text)
+    sendEvent(name: "thermostatMode", value: "heat", type: "physical", descriptionText: text)
+}
+
 private void autoConfigure() {
     logVer "Detected driver version change"
     configure()
@@ -637,29 +626,6 @@ private void autoConfigure() {
 private String getDescriptionText(String msg) {
     logInfo(msg)
     return "${device.displayName} : ${msg}"
-}
-
-/**
- * Schedule a refresh
- * @param intervalMin interval in minutes
- */
-/**
- * configure() cancels every job, and the 0x0008 handler only schedules the poll when the
- * operating state changes, so re-arm it from the state the device last reported. With no
- * reported state yet, the refresh() at the end of configure() arms it on the first report.
- */
-private void rearmRefreshSchedule() {
-    String opState = device.currentValue("thermostatOperatingState") as String
-    if (opState == null) return
-    Integer interval = (opState == "heating" ? settings.refreshScheduleHeating : settings.refreshScheduleIdle) as Integer
-    if (interval) scheduleRefresh(interval)
-}
-
-private void scheduleRefresh(final int intervalMin) {
-    final Random rnd = new Random()
-    unschedule('refresh')
-    logSched "${rnd.nextInt(59)} ${rnd.nextInt(intervalMin)}-59/${intervalMin} * ? * * *"
-    schedule("${rnd.nextInt(59)} ${rnd.nextInt(intervalMin)}-59/${intervalMin} * ? * * *", 'refresh')
 }
 
 private Integer getPower(String value)

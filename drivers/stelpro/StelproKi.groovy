@@ -27,14 +27,13 @@
  *  Notice from the current author:
  *
  *      Updates/refactoring by PJ
- *      Operating state bug fix code from https://github.com/SmartThingsCommunity/SmartThingsPublic (author unknown)
  *
  */
 
 import groovy.transform.CompileStatic
 import groovy.transform.Field
 
-@Field static final String CODE_VERSION = "0.1.10"
+@Field static final String CODE_VERSION = "0.1.11"
 
 metadata {
     definition (
@@ -80,7 +79,7 @@ metadata {
 // Constants
 
 @Field static final List<String> constSupportedFanModes = ["\"auto\""]
-@Field static final List<String> constSupportedThermostatModes = ["\"emergency heat\"", "\"heat\"", "\"off\""]
+@Field static final List<String> constSupportedThermostatModes = ["\"eco\"", "\"emergency heat\"", "\"heat\"", "\"off\""]
 
 @Field static final Map constModeMap = [ "00": "off", "04": "heat", "05": "eco" ]
 @Field static final Map constKeypadLockoutModes = [ "Yes": 0x01, "No": 0x00 ]
@@ -93,7 +92,6 @@ metadata {
 @Field static final int constHeatThresholdCelsius = 50
 
 @Field static final int constReadbackDelay = 500
-@Field static final int constOperatingStateCooldownMs = 30000  // 30 seconds between operating state requests
 
 
 // Device installation
@@ -132,7 +130,6 @@ void configure() {
     logTrace("configure()")
 
     state.clear()
-    state.lastOperatingStateRequest = 0
     state.codeVersion = CODE_VERSION
     // Left behind by the getNeighbors/getRoutes commands removed in June 2026.
     state.remove("neighborTable")
@@ -401,39 +398,23 @@ private void parseAttributeReport(Map descMap) {
                             break
                         default:
                             map.name = "temperature"
-                            if (intVal > 0x8000) {
-                                // Two's complement: unsigned int16 to signed, then hundredths to degrees
-                                map.value = new BigDecimal(intVal - 65536).divide(100).setScale(1, BigDecimal.ROUND_HALF_UP)
-                            } else {
-                                map.value = getTemperature(descMap.value)
-                            }
-                            state.rawTemp = map.value
+                            map.value = getTemperature(descMap.value)
                             map.unit = getTemperatureScale()
                             map.descriptionText = "Temperature is ${map.value}${map.unit}"
 
                             // also update temperature alarm state
                             updateTemperatureAlarm(map.value, map.unit)
 
-                            // ensure operating state stays in sync
-                            handleOperatingStateBugFix()
+                            updateOperatingState(temperature: map.value)
                             break
                     }
                     break
 
                 case "0008": // PI heat demand
                     Integer demand = getHeatingDemand(descMap.value)
+                    updateOperatingState(heatingDemand: demand)   // before the event: it compares with the last demand
                     sendEvent(name: "heatingDemand", value: demand, unit: "%", descriptionText: "${device.displayName} is heating at ${demand}% of its capacity")
-                    map.name = "thermostatOperatingState"
-                    map.value = operatingStateForDemand(demand)
-                    map = validateOperatingStateBugFix(map)
-				    // Check to see if this was changed, if so make sure we have the correct heating setpoint
-				    if (map.data?.correctedValue) {
-                        List<String> cmds = []
-                        cmds += zigbee.readAttribute(0x0201, 0x0012)
-					    sendZigbeeCommands(cmds)
-				    }
-                    map.descriptionText = "Operating state set to ${map.value}"
-                    break
+                    return
 
                 case "0012": // heating setpoint
                     map.name = "heatingSetpoint"
@@ -443,15 +424,13 @@ private void parseAttributeReport(Map descMap) {
                     else {
                         map.value = getTemperature(descMap.value)
                     }
-                    state.rawSetpoint = map.value
                     map.unit = getTemperatureScale()
                     map.descriptionText = "Heating setpoint is ${map.value}${map.unit}"
 
                     // also send separate thermostatSetpoint event
                     sendEvent(name:"thermostatSetpoint", value:map.value, unit:map.unit, descriptionText:"Thermostat setpoint is ${map.value}${map.unit}")
 
-                    // ensure operating state is in sync
-                    handleOperatingStateBugFix()
+                    updateOperatingState(heatingSetpoint: map.value)
                     break
 
                 case "001C": // system mode
@@ -462,6 +441,7 @@ private void parseAttributeReport(Map descMap) {
                         map.name = "thermostatMode"
                         map.value = "off"
                         map.descriptionText = "Thermostat mode is set to ${map.value}"
+                        updateOperatingState(thermostatMode: map.value)
                     } else {
                         // System mode "04" (heat) could be heat or eco — need setpoint mode to decide.
                         // Store and request the manufacturer-specific setpoint mode attribute.
@@ -479,6 +459,7 @@ private void parseAttributeReport(Map descMap) {
                         map.value = constModeMap[descMap.value]
                         map.descriptionText = "Thermostat mode is set to ${map.value}"
                         logRx "Setpoint mode ${descMap.value} resolved final mode to ${map.value}"
+                        updateOperatingState(thermostatMode: map.value)
                     } else {
                         // System was off — ignore the setpoint mode
                         logRx "Ignoring setpoint mode ${descMap.value} because system mode is ${state.storedSystemMode}"
@@ -527,8 +508,8 @@ private void parseAttributeReport(Map descMap) {
     }
 
     if (map) {
-        // The thermostat re-reports its heat demand and setpoint often: info logs the changes only.
-        boolean repeat = map.name in ['thermostatOperatingState', 'heatingSetpoint'] && map.value == device.currentValue(map.name)
+        // The thermostat re-reports its setpoint often: info logs the changes only.
+        boolean repeat = map.name == 'heatingSetpoint' && map.value == device.currentValue(map.name)
         sendEvent(map)
         if (map.descriptionText) {
             if (repeat) logDebug("${map.descriptionText}")
@@ -586,6 +567,24 @@ private void updateTemperatureAlarm(BigDecimal temperature, String unit) {
     }
 }
 
+/**
+ * Work out thermostatOperatingState from the demand, setpoint, room temperature and mode.
+ * @param reported what the current message brought, not yet in the device's attributes
+ */
+private void updateOperatingState(Map reported) {
+    Closure<Object> latest = { String name -> reported.containsKey(name) ? reported[name] : device.currentValue(name) }
+    Object demand = latest("heatingDemand")
+    if (demand == null) return
+    boolean demandChanged = (demand as Integer) != (device.currentValue("heatingDemand") as Integer)
+    String current = device.currentValue("thermostatOperatingState")
+    String opState = latest("thermostatMode") == "off" ? "idle" :
+        operatingStateFor(demand as Integer, demandChanged, latest("heatingSetpoint") as BigDecimal, latest("temperature") as BigDecimal, getTemperatureScale(), current)
+    String text = "Operating state set to ${opState}"
+    if (opState == current) logDebug(text)
+    else logInfo(text)
+    sendEvent(name: "thermostatOperatingState", value: opState, descriptionText: text)
+}
+
 private void autoConfigure() {
     logVer "Detected driver version change"
     configure()
@@ -621,85 +620,22 @@ private static Integer getHeatingDemand(String value) {
     return value == null ? null : Integer.parseInt(value, 16)
 }
 
-// Same threshold as the Sinope thermostat drivers.
+// Heating from 5 % demand, as in the Sinope thermostat drivers, with one correction: once the setpoint is below the
+// room, the thermostat can go on reporting its last demand for hours instead of 0. Half a degree Celsius or more below
+// is therefore idle. Closer than that it may heat at a partial demand (the room comes in steps of half a degree), so
+// the state then changes only with the demand: a frozen one stays idle while the room cools down to the setpoint.
 @CompileStatic
-private static String operatingStateForDemand(int demand) {
-    return demand < 5 ? "idle" : "heating"
+private static String operatingStateFor(int demand, boolean demandChanged, BigDecimal setpoint, BigDecimal room, String scale, String current) {
+    if (demand < 5) return "idle"
+    if (setpoint == null || room == null || setpoint >= room) return "heating"
+    if (room.subtract(setpoint) >= (scale == "F" ? 0.9G : 0.5G)) return "idle"
+    return demandChanged || current == null ? "heating" : current
 }
 
 @CompileStatic
 private static int hexToSignedInt16(String hex) {
     int v = Integer.parseInt(hex, 16)
     return v > 0x7FFF ? v - 0x10000 : v
-}
-
-// Due to a bug in this model's firmware, sometimes we don't get
-// an updated operating state; so we need some special logic to verify the accuracy.
-// TODO: Add firmware version check when change versions are known
-// The logic between these two functions works as follows:
-//   In temperature and heatingSetpoint events check to see if we might need to request
-//   the current operating state and request it with handleOperatingStateBugfix.
-//
-//   In operatingState events validate the data we received from the thermostat with
-//   the current environment, adjust as needed. If we had to make an adjustment, then ask
-//   for the setpoint again just to make sure we didn't miss data somewhere.
-//
-// There is a risk of false positives where we receive a new valid operating state before the
-// new setpoint, so we basically toss it. When we come to receiving the setpoint or temperature
-// (temperature roughly every minute) then we should catch the problem and request an update.
-// I think this is a little easier than outright managing the operating state ourselves.
-// All comparisons are made using the raw integer from the thermostat (unrounded Celsius decimal * 100)
-// that is stored in temperature and setpoint events.
-
-/**
- * Check if we should request the operating state, and request it if so
- */
-private void handleOperatingStateBugFix() {
-    if (state.rawSetpoint == null || state.rawTemp == null || device.currentValue("thermostatMode") == "off")
-        return
-
-    // Rate limit: don't request more than once per cooldown period
-    long nowMs = now()
-    if (state.lastOperatingStateRequest && (nowMs - state.lastOperatingStateRequest) < constOperatingStateCooldownMs)
-        return
-
-    String currOpState = device.currentValue("thermostatOperatingState")
-    boolean shouldBeIdle = (state.rawSetpoint <= state.rawTemp)
-    boolean isInconsistent = (shouldBeIdle && currOpState != "idle") || (!shouldBeIdle && currOpState != "heating")
-
-    if (isInconsistent) {
-        state.lastOperatingStateRequest = nowMs
-        List<String> cmds = []
-        cmds += zigbee.readAttribute(0x0201, 0x0008) // PI heat demand
-        sendZigbeeCommands(cmds)
-        logDebug "Operating state inconsistent (current: ${currOpState}, expected: ${shouldBeIdle ? 'idle' : 'heating'}), requesting update"
-    }
-}
-
-/**
- * Given an operating state event, check its validity against the current environment
- * @param map An operating state to validate
- * @return The passed map if valid, or a corrected map and a new param data.correctedValue if invalid
- */
-private Map validateOperatingStateBugFix(Map map) {
-    // If we don't have historical data, we will take the value we get,
-    // otherwise validate if the difference is > 1
-    if (state.rawSetpoint != null && state.rawTemp != null) {
-        String oldVal = map.value
-
-        if (state.rawSetpoint <= state.rawTemp || device.currentValue("thermostatMode") == "off") {
-            map.value = "idle"
-        } else {
-            map.value = "heating"
-        }
-
-        // Indicate that we have made a change
-        if (map.value != oldVal) {
-            map.data = [correctedValue: true]
-        }
-    }
-
-    return map
 }
 
 // ── Logging ───────────────────────────────────────────────────────────

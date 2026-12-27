@@ -12,6 +12,16 @@ Hubitat Elevation drivers for Stelpro (and the Hilo / Allia OEM variants) Zigbee
 - `StelproKi.groovy` — **Stelpro Ki and Orleans Zigbee Thermostat**: Zigbee thermostat for the Stelpro Ki (STZB402+) and the thermostat built into Orléans convectors (ST218)
 - `StelproAllia.groovy` — **Stelpro Allia Zigbee Thermostat**: Zigbee thermostat for Allia / Stello Hilo HT402
 
+## Allia: off and heat
+
+The thermostat has no off mode, so `off` sets it to 5 °C and the driver remembers the previous setpoint for `heat`. That setpoint is lost if you switch the device to another driver; `heat` then uses the room temperature.
+
+A setpoint sent by the hub while off is kept for the next `heat`. A setpoint raised at the thermostat while off starts the heat, and the mode goes back to `heat`.
+
+## Ki and Orléans: heating state
+
+`heatingDemand` is what the thermostat reports. When the setpoint drops below the room temperature, it can go on reporting its last demand for hours instead of 0 (seen on two Orléans). `thermostatOperatingState` is therefore `heating` from 5 % demand, unless the setpoint is at least 0.5 °C below the room temperature. Closer than that, it changes only when the demand does.
+
 ## Reference notes
 
 - `Stelpro_orleans_specs.groovy` — Zigbee node-descriptor reference for the Stelpro Orleans hardware (commented reference data; not a driver)

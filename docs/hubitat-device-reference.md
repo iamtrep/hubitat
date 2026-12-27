@@ -374,6 +374,11 @@ time, so no report was expected *(probed 2.5.2.134, one HT402, frames from `/zig
 
 A Stelpro Orléans convector (model `ST218`) in off mode reports `heatingSetpoint` 5.0 °C *(probed firmware not recorded, ST218 units, device attribute values)*. It reads as a freeze-protection floor, not a lost or wrong setpoint, so check `thermostatMode` before treating 5 °C as a fault. The [installation manual](https://www.stelpro.com/wp-content/uploads/produits/documents/INS/INS_SOR_EN.pdf) does not mention it *(inferred from the value appearing only in off mode)*.
 
+**The reported heating demand can freeze when the setpoint goes below the room temperature.** *(probed 2.5.3.161, two ST218 with application versions 6A and 6D, five days of `/zigbeeLogsocket`)*
+
+- `0x0201`/`0x0008` then repeats its last value about every 15 minutes instead of 0: 38 % for almost 4 hours while the room cooled from 18 to about 15 °C. It does not happen every time. *(probed 2.5.3.161, two ST218 with application versions 6A and 6D, five days of `/zigbeeLogsocket`)*
+- A setpoint raised above the room temperature brings a new demand report, usually within 2 seconds, 11 at most. *(probed 2.5.3.161, two ST218 with application versions 6A and 6D, five days of `/zigbeeLogsocket`)*
+
 ## IKEA window blinds
 
 A PRAKTLYSING cellular blind (firmware `24040013`) lists only 0x0000, 0x0007, 0x0008, 0x0010–0x0013,
