@@ -122,6 +122,9 @@ Read back on a C-8 Pro with a throwaway app and driver; they gave the same resul
 - A device created with `/device/save` has the preference defaults saved when it is created, so a driver reads every preference its `preferences {}` block declares from the first execution on, `installed()` included: a saved value, else the input's `defaultValue` (a `number` as `Long`, a `decimal` as `Double`, a `bool` as `Boolean`, `string` and `enum` as `String`), else null *(probed 2.5.2.135–2.5.3.102, C-8 Pro, throwaway driver)*.
   - `settings.keySet()` lists all of them, the ones with no default included, and the device page shows the defaults.
   - A driver that tests `prefX != null` to detect "the user chose something" therefore sees true on a new device whenever the input has a default *(inferred: the defaults read as set values)*.
+  - A condition on `device` around an input does not limit its default: give the input no default in either branch, and apply the fallback in code *(inferred: the probe below)*.
+    - With `if (device && <model is G3>)` declaring a number input without a default, and the `else` branch the same input with `defaultValue: 100`, a device whose model was already G3 read 100 in `refresh()`, also after the model was changed and changed back. The device page showed no default and the value 100 *(probed 2.5.3.161, C-8 Pro, throwaway driver on a device made with `/device/save`)*.
+    - Pairing is expected to give the same result *(inferred: not tried on a paired Zigbee device)*.
   - An input added by a later code push to an existing device has no saved setting: `settings.m` reads null and `settings.keySet()` omits it until the preferences are saved, while the `fullJson` settings row shows value null and the `defaultValue` (7 for `input "m", "number", defaultValue: 7`) and the device page displays 7 *(probed 2.5.2.135–2.5.3.102, C-8 Pro, throwaway driver)*.
 
 ## Smaller platform facts for drivers
