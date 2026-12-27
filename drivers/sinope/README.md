@@ -41,6 +41,6 @@ The TH112xZB, TH13X0ZB and TH1400ZB drivers set the screen's backlight mode with
 
 ## License
 
-Mixed. Each file's header is authoritative. `Sinope_TH112xZB.groovy`, `Sinope_TH13X0ZB.groovy` and `Sinope_VA422xZB.groovy` derive from upstream community work and remain under the **Apache License 2.0**; the rest are released under the **MIT License**.
+Mixed. Each file's header is authoritative. `Sinope_TH112xZB.groovy`, `Sinope_TH13X0ZB.groovy`, `Sinope_TH1400ZB.groovy` and `Sinope_VA422xZB.groovy` derive from upstream community work and remain under the **Apache License 2.0**; the rest are released under the **MIT License**.
 
 See the [full driver index](../README.md).
