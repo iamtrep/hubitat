@@ -106,6 +106,10 @@ Read-only inventory, hub settings, location and hub-variable admin, backups and 
 
 These `GET` requests change a hub setting or start work on the hub:
 
+- **The hub's own LED.** `GET /hub/debug/setLEDs?red=<bool>&green=<bool>&blue=<bool>` turns each color on or off and answers `done` *(probed 2.5.3.161, C-7 and C-8 Pro; staff: [gopher.ny](https://community.hubitat.com/t/165384))*. Red and blue together show magenta *(probed 2.5.3.161, C-7)*.
+  - `GET /hub/advanced/blinkLED`, sent by Hub Details → Identify (blink LED), cycles the LED through several colors for a few seconds *(source: vue-hub2-hub-details-drawer.min.js, 2.5.3.161; docs: [Hub Details](https://docs2.hubitat.com/en/user-interface/settings/hub-details))*.
+  - The hub's own use of the colors: red is shut down, blue is the operating system running, green is the platform running *(reported: a hub owner, model and firmware not recorded)*.
+  - Not tested: hub models other than the C-7 and C-8 Pro, whether the hub sets the LED again while running, and when during startup it turns green.
 - `GET /hub/advanced/limitAccess?subnets=<CIDR,…>` or `?addresses=<IP,…>` sets the UI access limit and answers `done, access limited effective immediately`; `=none` clears it. *(docs: [2.3.9 release notes](https://community.hubitat.com/t/release-2-3-9-available/138312/18))*
   - A list containing `100.64.0.0/10` was refused with `invalid subnets, use CIDR notation (like 192.168.4.3/24)`; `/24` and `/28` lists were accepted *(probed 2.5.3.107, C-8 Pro)*.
     - Once set, `getLimitedAccessAddresses` returns the entries separated by `<br/>` (`<html><body>192.0.2.0/28<br/>198.51.100.0/28</body></html>`), so code that strips tags must turn `<br/>` into a separator first. `GET /hub/allowSubnets` still answered `Not set` with a subnet limit in force: it does not report this setting.
