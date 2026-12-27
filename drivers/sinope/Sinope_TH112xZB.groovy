@@ -416,8 +416,9 @@ private void warnRefusedReport(Map descMap) {
     List<String> data = descMap.data
     if (!data || data[0] == '00') return
     String attribute = data.size() >= 4 ? "${data[3]}${data[2]}" : 'unknown'
-    String reason = data[0] == '89' ? ', its reporting list is full' : ''
-    logWarn("the thermostat refused to report cluster ${descMap.clusterId} attribute ${attribute} (status ${data[0]}${reason})")
+    boolean full = data[0] == '89'
+    logWarn("the thermostat refused to report cluster ${descMap.clusterId} attribute ${attribute} (status ${data[0]}${full ? ', its reporting list is full' : ''})" +
+            (full ? '. To clear the list, factory reset the thermostat and pair it again, without removing it from the hub' : ''))
 }
 
 private void parseAttributeReport(Map descMap) {

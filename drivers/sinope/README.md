@@ -35,6 +35,12 @@ The TH112xZB, TH13X0ZB and TH1400ZB drivers set the screen's backlight mode with
 - The floor (TH13X0ZB) and low-voltage (TH1400ZB) thermostats have Always on and On demand. How bright their screens get in each mode has not been checked.
 - For a first-generation thermostat in a bedroom, either choose On demand, or have an automation call `setBacklightMode` with `On demand` at night and `Always on` in the morning.
 
+## "Its reporting list is full" warning (TH112xZB)
+
+A G2 thermostat has room for a limited number of reports (8, according to Zigbee2MQTT). Reports set up by another driver or an earlier version stay on the thermostat and take up room, so it can refuse one this driver needs. The driver then logs a warning containing `status 89, its reporting list is full`. The refused value is no longer sent when it changes: for the system mode (cluster 0201, attribute 001C), turning the thermostat off at its keypad doesn't show on the hub until a refresh.
+
+To clear the list, factory reset the thermostat and pair it again, without removing it from the hub: it keeps its device entry, and the driver sets up its reports again. This worked on a TH1123ZB-G2. Changing the driver or clicking Configure doesn't free any room.
+
 ## Reference notes
 
 - `Sinope_switch_specs.groovy` — Zigbee node-descriptor reference for the Sinopé switch/dimmer hardware (commented reference data; not a driver)
