@@ -35,7 +35,7 @@ import com.hubitat.app.ChildDeviceWrapper
 //import com.hubitat.hub.domain.Capability // only available from 2.4.3.148 onward
 import com.hubitat.hub.domain.Event
 
-@Field static final String CODE_VERSION = "0.4.2"
+@Field static final String CODE_VERSION = "0.4.3"
 @Field static final Integer QUIET_FLOOR_MIN = 30
 @Field static final Integer MIN_GAPS = 5
 @Field static final Integer KEEP_GAPS = 48
@@ -72,7 +72,7 @@ Map mainPage() {
         }
         section("Aggregation") {
             input name: "aggregationMethod", type: "enum", options: ["average", "median", "min", "max"], title: "Select aggregation method", defaultValue: "average", required: true, submitOnChange: true
-            input name: "excludeAfter", type: "number", title: "Exclude a sensor after at least this many minutes without activity (learned gaps can lengthen it)", defaultValue: 60, range: "0..1440", submitOnchange: true
+            input name: "excludeAfter", type: "number", title: "Exclude a sensor after at least this many minutes without a report of its value (learned gaps can lengthen it)", defaultValue: 60, range: "0..1440", submitOnchange: true
         }
         section("Operation") {
             input name: "forceUpdate", type: "button", title: "Force update aggregate value"
@@ -146,7 +146,8 @@ void initialize() {
     if (inputSensors && selectedSensorCapability) {
         String attributeName = CAPABILITY_ATTRIBUTES[selectedSensorCapability]?.attribute
         if (attributeName) {
-            subscribe(inputSensors, attributeName, sensorEventHandler)
+            // Repeats of the same value are reports too
+            subscribe(inputSensors, attributeName, sensorEventHandler, [filterEvents: false])
             logTrace "Subscribed to ${attributeName} events for ${inputSensors.collect { it.displayName}}."
         }
     }
@@ -160,7 +161,7 @@ void initialize() {
 // A driver's healthStatus decides whether its sensor counts, so a change re-evaluates at once.
 void healthHandler(evt) { logEvt "${evt.device.displayName} health ${evt.value}"; checkSensors() }
 
-// Reads cached activity and values only; never commands the sensors.
+// Reads cached report times and values only; never commands the sensors.
 void checkSensors() {
     checkVersion()
     logSched "check"
@@ -229,6 +230,12 @@ void appButtonHandler(String buttonName) {
 void sensorEventHandler(Event evt=null) {
     checkVersion()
     if (evt != null) logTrace "sensorEventHandler() called: ${evt?.name} ${evt?.getDevice().getLabel()} ${evt?.value} ${evt?.descriptionText}"
+    if (evt != null) {
+        String id = evt.deviceId.toString()
+        recordReport(id, evt.date?.time)
+        // A repeat moves the aggregate only when it brings an excluded sensor back
+        if (!evt.isStateChange && !(id in (state.excludedSensors ?: []))) return
+    }
 
 	if (computeAggregateSensorValue()) publishAggregate()
 }
@@ -292,7 +299,7 @@ private ChildDeviceWrapper fetchChildDevice() {
 private List<DeviceWrapper> refreshIncludedSensors() {
     Long t = now()
     String attributeName = CAPABILITY_ATTRIBUTES[selectedSensorCapability]?.attribute
-    sampleActivity()
+    sampleReports(attributeName)
     Map all = (state.sensors ?: [:]) as Map
 
     List<DeviceWrapper> includedSensors = []
@@ -304,10 +311,10 @@ private List<DeviceWrapper> refreshIncludedSensors() {
         String inclusion = inclusionOf(all[id] as Map, t, limit, it.currentValue(attributeName), healthOf(it))
         if (inclusion == 'included') {
             includedSensors << it
-            logTrace("Including sensor ${it.getLabel()} (${it.currentValue(attributeName)}) - last activity ${it.getLastActivity()}")
+            logTrace("Including sensor ${it.getLabel()} (${it.currentValue(attributeName)}) - last report ${lastReport(all[id] as Map)}")
         } else if (inclusion == 'excluded') {
             excludedSensors << it
-            logTrace("Excluding sensor ${it.getLabel()} (${it.currentValue(attributeName)}) - no activity in ${limit.intdiv(60000L)} min (last active ${it.getLastActivity()})")
+            logTrace("Excluding sensor ${it.getLabel()} (${it.currentValue(attributeName)}) - no ${attributeName} report in ${limit.intdiv(60000L)} min (last ${lastReport(all[id] as Map)})")
         }
     }
 
@@ -318,7 +325,7 @@ private List<DeviceWrapper> refreshIncludedSensors() {
     // Check for newly excluded sensors
     List<String> newlyExcluded = currentlyExcludedIds - previouslyExcludedIds
     if (newlyExcluded.size() > 0) {
-        String message = "Sensor Aggregator '${app.label}': Sensors excluded due to inactivity: ${sensorLabels(newlyExcluded).join(', ')}"
+        String message = "Sensor Aggregator '${app.label}': Sensors excluded, no ${attributeName} report: ${sensorLabels(newlyExcluded).join(', ')}"
         if (notificationDevice && notifyOnFirstExcluded) {
             notificationDevice.deviceNotification(message)
         }
@@ -341,7 +348,7 @@ private void noteNoSensor(boolean none, List<String> excludedIds) {
     state.noSensor = none
     String change = noSensorChange(was, none)
     if (change == 'entered') {
-        String message = "Sensor Aggregator '${app.label}': All sensors excluded due to inactivity"
+        String message = "Sensor Aggregator '${app.label}': All sensors excluded, no ${CAPABILITY_ATTRIBUTES[selectedSensorCapability]?.attribute} report"
         if (notificationDevice && notifyOnAllExcluded) notificationDevice.deviceNotification(message)
         logWarn(message)
     } else if (change == 'left') {
@@ -356,22 +363,28 @@ private void noteNoSensor(boolean none, List<String> excludedIds) {
     }
 }
 
-// ── Sensor activity ───────────────────────────────────────────────────
+// ── Sensor reports ────────────────────────────────────────────────────
 
-// getLastActivity() counts every event, battery reports and check-ins included.
-private void sampleActivity() {
+// Only reports of the aggregated attribute count: a sensor can go on sending temperature or
+// battery while its humidity is frozen, and getLastActivity() can't tell.
+private void recordReport(String id, Long at) {
     Map all = (state.sensors ?: [:]) as Map
-    boolean changed = false
-    (inputSensors ?: []).each { DeviceWrapper d ->
-        Date la = d.getLastActivity()
-        if (la == null) return
-        String id = d.id.toString()
-        Map was = all[id] as Map
-        Map upd = recordActivity(was, la.time, KEEP_GAPS)
-        if (upd != was) { all[id] = upd; changed = true }
-    }
-    if (changed) state.sensors = all
+    Map was = all[id] as Map
+    Map upd = recordActivity(was, at, KEEP_GAPS)
+    if (upd == was) return
+    all[id] = upd
+    state.sensors = all
 }
+
+// The value's last change, for a sensor with no recorded report and for events missed while the hub was down.
+private void sampleReports(String attributeName) {
+    (inputSensors ?: []).each { DeviceWrapper d ->
+        Long at = d.currentState(attributeName)?.date?.time
+        if (at != null) recordReport(d.id.toString(), at)
+    }
+}
+
+private String lastReport(Map s) { s?.last != null ? new Date(s.last as Long).toString() : "never" }
 
 private Long limitFor(String id) {
     Map s = ((state.sensors ?: [:]) as Map)[id] as Map
@@ -429,7 +442,7 @@ private void logStatistics() {
     } else {
         logDebug("No aggregated sensors!")
     }
-    if (state.excludedSensors.size() > 0) logDebug("Rejected sensors with no recent activity: ${sensorLabels(state.excludedSensors).join(', ')}")
+    if (state.excludedSensors.size() > 0) logDebug("Rejected sensors with no recent report: ${sensorLabels(state.excludedSensors).join(', ')}")
 }
 
 // ── Core (pure) ───────────────────────────────────────────────────────
@@ -487,10 +500,12 @@ String healthOf(Object dev) {
 // ── Continuous core (pure) ────────────────────────────────────────────
 // Same rules as the core above; tests/test_core.groovy runs it off-hub with the core.
 
-// 'included', 'excluded' (quiet past its limit) or null (reporting, but no value yet).
-String inclusionOf(Map activity, Long now, Long limitMs, Object value, String health = null) {
-    if (isQuiet(activity, now, limitMs, health)) return 'excluded'
-    return value != null ? 'included' : null
+// 'included', 'excluded' (no report within its limit, or offline) or null (no value yet).
+// healthStatus 'online' doesn't keep a sensor in: the driver hears the device, not this value.
+String inclusionOf(Map reports, Long now, Long limitMs, Object value, String health = null) {
+    if (value == null) return null
+    if (isQuiet(reports, now, limitMs, health == 'offline' ? health : null)) return 'excluded'
+    return 'included'
 }
 
 // min and max round to 2 places, the average to 1; the deviation is taken around the
