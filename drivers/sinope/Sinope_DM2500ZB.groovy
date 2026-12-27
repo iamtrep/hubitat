@@ -15,7 +15,7 @@ import com.hubitat.app.ChildDeviceWrapper
 import com.hubitat.hub.domain.Event
 import java.math.RoundingMode
 
-@Field static final String CODE_VERSION = "0.0.36"
+@Field static final String CODE_VERSION = "0.0.37"
 // The values commands asked for, for the event type (shared block digital-type).
 @Field static final ConcurrentHashMap<String, Map> DIGITAL_EXPECTED = new ConcurrentHashMap<>()
 // How long level reports after a command count as digital: the device fades in steps.
@@ -220,7 +220,7 @@ void configure() {
     // The device answers INVALID_FIELD (0x85) to this config without a reportable change
     cmds += zigbee.configureReporting(0x0702, 0x0000, DataType.UINT48, 60, 1800, 10)  // energy (Wh)
     cmds += zigbee.configureReporting(0xFF01, 0x0054, DataType.ENUM8, 0, 0, null, [mfgCode: "0x119C"])  // button action report
-    // device rejects this report config with UNSUPPORTED_ATTRIBUTE (status 0x85 in the Configure
+    // device rejects this report config with INVALID_FIELD (status 0x85 in the Configure
     // Reporting Response); kept so the request is on record and so a future firmware that lifts
     // the restriction starts honoring it without a driver change
     cmds += zigbee.configureReporting(0xFF01, 0x0090, DataType.UINT32, 0, 1800, null, [mfgCode: "0x119C"])  // on-time
@@ -444,11 +444,12 @@ void setOffLedIntensity(Integer intensity) {
 // Device Event Parsing
 
 void parse(String description) {
-    if (state.codeVersion != CODE_VERSION) {
-        state.codeVersion = CODE_VERSION
+    // configure() records the version, so a lost job is armed again by a later frame, at most once a minute
+    if (state.codeVersion != CODE_VERSION && now() - ((state.reconfigArmedAt ?: 0L) as long) >= 60000L) {
+        state.reconfigArmedAt = now()
         state.remove('switchTypeDigital')
         state.remove('levelTypeDigital')
-        runInMillis 1500, 'autoConfigure'
+        runInMillis(1500, 'autoConfigure', [misfire: "ignore"])
     }
 
     Map descMap = zigbee.parseDescriptionAsMap(description)
@@ -620,12 +621,20 @@ private void parseAttributeReport(Map descMap) {
 
                 case "0050": // on LED color
                     String color = constLedColorMap[descMap.value]
+                    if (color == null) {  // not one the preference offers: keep the saved choice
+                        logRx("On LED color is ${descMap.value}, not one the preference offers")
+                        return
+                    }
                     device.updateSetting('prefOnLedColor', [value: "${constLedColorPrefMap[color]}", type: 'enum'])
                     logRx("On LED color was set to $color => ${constLedColorPrefMap[color]} (${descMap.value})")
                     return
 
                 case "0051": // off LED color
                     String color = constLedColorMap[descMap.value]
+                    if (color == null) {  // not one the preference offers: keep the saved choice
+                        logRx("Off LED color is ${descMap.value}, not one the preference offers")
+                        return
+                    }
                     device.updateSetting('prefOffLedColor', [value: "${constLedColorPrefMap[color]}", type: 'enum'])
                     logRx("Off LED color was set to $color => ${constLedColorPrefMap[color]} (${descMap.value})")
                     return

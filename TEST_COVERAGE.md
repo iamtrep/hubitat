@@ -98,10 +98,10 @@ Per [`TESTING.md`](TESTING.md) section 2.2, driver tests are not required by def
 | [`drivers/aqara/Aqara_MCCGQ11LM.groovy`](drivers/aqara/Aqara_MCCGQ11LM.groovy) | Zigbee | 4 | N | [`drivers/aqara/tests/battery_curve_check.groovy`](drivers/aqara/tests/battery_curve_check.groovy) | The check asserts the CR1632 battery curve constants on a copy held in the script. It does not read the driver. |
 | [`drivers/aqara/Aqara_WSDCGQ11LM.groovy`](drivers/aqara/Aqara_WSDCGQ11LM.groovy) | Zigbee | — | N | — | `parse()`-injection pattern would apply (parked). |
 | [`drivers/aqara/Aqara_WS_USC01.groovy`](drivers/aqara/Aqara_WS_USC01.groovy) | Zigbee | — | N | — | `parse()`-injection pattern would apply (parked). |
-| [`drivers/sinope/Sinope_DM2500ZB.groovy`](drivers/sinope/Sinope_DM2500ZB.groovy) | Zigbee | — | N | — | `parse()`-injection pattern would apply (parked). Shares structure with the rest of the Sinope family. |
+| [`drivers/sinope/Sinope_DM2500ZB.groovy`](drivers/sinope/Sinope_DM2500ZB.groovy) | Zigbee | 4 | N | [`drivers/sinope/tests/test-switch-helpers.groovy`](drivers/sinope/tests/test-switch-helpers.groovy) | The test covers the pure helpers. `parse()`-injection pattern would apply (parked). Shares structure with the rest of the Sinope family. |
 | [`drivers/sinope/Sinope_RM3250ZB.groovy`](drivers/sinope/Sinope_RM3250ZB.groovy) | Zigbee | — | N | — | Load controller. |
 | [`drivers/sinope/Sinope_RM3500ZB.groovy`](drivers/sinope/Sinope_RM3500ZB.groovy) | Zigbee | — | N | — | Water heater controller. |
-| [`drivers/sinope/Sinope_SW2500ZB.groovy`](drivers/sinope/Sinope_SW2500ZB.groovy) | Zigbee | — | N | — | Recommended first target if the `parse()`-injection pattern is built (parked): in production use, reasonable attribute surface. |
+| [`drivers/sinope/Sinope_SW2500ZB.groovy`](drivers/sinope/Sinope_SW2500ZB.groovy) | Zigbee | 4 | N | [`drivers/sinope/tests/test-switch-helpers.groovy`](drivers/sinope/tests/test-switch-helpers.groovy) | The test covers the pure helpers. Recommended first target if the `parse()`-injection pattern is built (parked): in production use, reasonable attribute surface. |
 | [`drivers/sinope/Sinope_TH112xZB.groovy`](drivers/sinope/Sinope_TH112xZB.groovy) | Zigbee | — | N | — | Line-voltage thermostat. |
 | [`drivers/sinope/Sinope_TH13X0ZB.groovy`](drivers/sinope/Sinope_TH13X0ZB.groovy) | Zigbee | — | N | — | Thermostat. |
 | [`drivers/sinope/Sinope_VA422xZB.groovy`](drivers/sinope/Sinope_VA422xZB.groovy) | Zigbee | — | N | — | Valve actuator. The Virtual Flow Meter fixture copies its attribute surface. |

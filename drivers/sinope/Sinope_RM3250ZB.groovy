@@ -12,7 +12,7 @@ import java.util.concurrent.ConcurrentHashMap
 import groovy.transform.CompileStatic
 import java.math.RoundingMode
 
-@Field static final String CODE_VERSION = "0.0.2"
+@Field static final String CODE_VERSION = "0.0.3"
 // The values commands asked for, for the event type (shared block digital-type).
 @Field static final ConcurrentHashMap<String, Map> DIGITAL_EXPECTED = new ConcurrentHashMap<>()
 
@@ -203,9 +203,10 @@ void keypadUnlock() {
 // Device Event Parsing
 
 void parse(String description) {
-    if (state.codeVersion != CODE_VERSION) {
-        state.codeVersion = CODE_VERSION
-        runInMillis 1500, 'autoConfigure'
+    // configure() records the version, so a lost job is armed again by a later frame, at most once a minute
+    if (state.codeVersion != CODE_VERSION && now() - ((state.reconfigArmedAt ?: 0L) as long) >= 60000L) {
+        state.reconfigArmedAt = now()
+        runInMillis(1500, 'autoConfigure', [misfire: "ignore"])
     }
 
     Map descMap = zigbee.parseDescriptionAsMap(description)

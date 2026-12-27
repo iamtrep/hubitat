@@ -258,7 +258,21 @@ Zigbee2MQTT's VA4220ZB also ignores the percentage and maps voltage linearly fro
 
 Practical note: G2-specific backlight logic is dead code on TH1300/TH1320/TH1400 (no `-G2` model string exists there) and needed on TH1123/TH1124 *(inferred: no `-G2` model exists for those lines in the references above)*.
 
-- **The G2 backlight values are 0 on demand, 1 always on, 2 adaptive.** sacua's driver used 2 for off and 0 for adaptive until its fix of 2026-09-20; claudegel's `Backlight` enum and the fixed sacua map agree, and Z2M's `backlight_auto_dim` names the same values `on_demand`, `off` (no dimming) and `sensing` *(community: [sacua/SinopeDriverHubitat `2589409`](https://github.com/sacua/SinopeDriverHubitat/commit/2589409ecd5c78140fb2196239ff03529cd1ff83), [claudegel/sinope-zha](https://github.com/claudegel/sinope-zha) at `7902729`, [zigbee-herdsman-converters `sinope.ts`](https://github.com/Koenkk/zigbee-herdsman-converters/blob/72398c3/src/devices/sinope.ts))*.
+- **What each G2 backlight value (`0x0201`/`0x0402`, manufacturer `0x119C`) does on the screen** *(probed 2.5.3.161, C-7, one TH1123ZB-G2)*:
+
+  | Value | Room lit | Button press, room lit | Room dark | Button press, room dark |
+  |---|---|---|---|---|
+  | 0 | dim | turns bright | dim | no change |
+  | 1 | bright | no change | dim | no change |
+  | 2 | bright | not recorded | off | turns on, dim |
+
+  *(probed 2.5.3.161, C-7, one TH1123ZB-G2 `119C-0034-00010400`, each value set and the screen watched with the room lit and dark)*
+
+  - A first-generation TH1124ZB never dims: at 1 the screen stays at full brightness, at 0 it is off until a button press turns it on at full brightness *(probed 2.5.3.161, C-7, TH1124ZB units, the screen watched)*.
+  - So on the G2, 1 and 2 both follow the room's light, and no value makes the screen bright in the dark, even on a press *(inferred: from the table)*.
+  - Neviweb calls two modes "Always on" ("its intensity adjusts according to the ambient light") and "On request" on the TH1123ZB / TH1124ZB; the page names neither the G2 nor a third mode *(spec: [Sinopé support, Configure your thermostat](https://support.sinopetech.com/en/neviweb/2.1.1.2.1/), read 2026-12-26)*. They match values 1 and 0 *(inferred: from the behaviour above)*.
+  - Other implementations name 0/1/2 on demand/always on/bedroom (claudegel) and on demand/off/sensing (Z2M). sacua's driver used 2 for off and 0 for adaptive until its fix of 2026-09-20 *(community: [sacua/SinopeDriverHubitat `2589409`](https://github.com/sacua/SinopeDriverHubitat/commit/2589409ecd5c78140fb2196239ff03529cd1ff83), [claudegel/sinope-zha](https://github.com/claudegel/sinope-zha) at `7902729`, [zigbee-herdsman-converters `sinope.ts`](https://github.com/Koenkk/zigbee-herdsman-converters/blob/72398c3/src/devices/sinope.ts))*.
+  - A read without the manufacturer code answers UNSUPPORTED_ATTRIBUTE *(probed 2.5.3.161, C-7, one TH1123ZB-G2)*.
 
 **Read the electrical scale from the device; it differs by model.** Electrical Measurement `0x0600`–`0x0605` (voltage, current and power multiplier and divisor) read 1/1 for voltage on an RM3250ZB and an RM3500ZB, and 1/10 on a TH1123ZB-G2 and a TH1124ZB; current is 1/1000 (mA) and power 1/1 (W) on all four *(probed 2.5.2.139, C-7: RM3250ZB `119C-000C-01030202`, RM3500ZB `119C-002F-00020300`, TH1123ZB-G2 `119C-0034-00010400`, TH1124ZB application `40`)*. A fixed divisor of 10 shows these load controllers at a tenth of their voltage *(inferred: from the divisor read)*.
 
@@ -298,6 +312,18 @@ A power report every 10–30 s at a 5 W reportable change is these one-percent s
 - The 5 s / 64800 s / change-0 entries match neither installed driver: both configure `0x0505` with type `0x29` and 30/600/1, while the attribute is uint16 `0x21` *(probed 2.5.2.139, C-7, Read Reporting Configuration and Discover Attributes)*. The entries were set by something other than these drivers *(inferred: from both drivers' `configure()` code)*. A G2's `NOT_FOUND` means no entry, so it sends electrical reports only for the entries a driver sets *(inferred: from the ZCL Read Reporting Configuration status)*.
 - A TH1124ZB answered `INSUFFICIENT_SPACE` (`0x89`) for `0x0005` and `0x4000` in one read of Basic `0x0001`–`0x0006` and `0x4000`; the attributes before them came back, and `0x4000` alone with three others read `2261`. Its model string is `TH1124ZB` padded with NUL bytes to 32 characters *(probed 2.5.2.139, C-7, two reads and the device's model data)*. Read the model attribute on its own, or a few attributes at a time *(inferred: the reply outgrew the frame)*.
 
+**Thermostat firmware identity: what the device reports and what the hub stores.** The OTA request, the Basic cluster and the hub's device data each give part of it, and Neviweb's version string is none of them directly *(probed 2.5.3.152–2.5.3.158, C-7 and C-8 Pro, the TH1124ZB and TH1123ZB-G2 below)*.
+
+- **A TH1124ZB asks for a firmware image every 4 h.** Its OTA Query Next Image Request carries manufacturer `0x119C`, image type `0x1126` and file version `0x02450200`, with field control `0x00`, so no hardware version *(probed 2.5.3.152–2.5.3.158, C-7 and C-8 Pro, six TH1124ZB, `/zigbeeLogsocket` over 3 to 4 days)*.
+- **The TH1124ZB's Basic cluster gives the rest.** ApplicationVersion `0x0001` reads 69 (`0x45`), HWVersion `0x0003` reads 3, and SWBuildID `0x4000` reads `"2261"` *(probed 2.5.3.158, C-8 Pro, one TH1124ZB, Read Attributes)*.
+- **The hub's `firmwareMT` data is `<manufacturer>-<image type>-<file version>` from the OTA request** *(probed 2.5.3.152–2.5.3.158, device data against the OTA requests above)*.
+- **Its `firmwareNumber` data (and, on a TH1124ZB, `firmwareVersion`) is the SWBuildID** *(probed 2.5.3.158, one TH1124ZB, device data against its Read Attributes)*.
+- **On a TH1124ZB, the `softwareBuild` data (`02400203`) matches neither the SWBuildID nor the file version** *(probed 2.5.3.152–2.5.3.158, six TH1124ZB, device data)*.
+- **A TH1123ZB-G2 reports image type `0x0034` and file version `0x00010400`.** Its ApplicationVersion data is `09` and its `firmwareNumber` is 1305 *(probed 2.5.3.152–2.5.3.158, eight TH1123ZB-G2, device data)*.
+- **Neviweb's version for the G2 is the file version's top three bytes.** `0x00010400` gives 0.1.4, the version a community list of Neviweb firmware gives for the TH1123ZB-G2 *(community: [claudegel/sinope-zha `firmware version.md`](https://github.com/claudegel/sinope-zha/blob/master/firmware%20version.md), read 2026-12-23)*.
+  - That reading is ours: the list doesn't give file versions *(inferred: the bytes match the list's version)*.
+  - The same reading doesn't work for the TH1124ZB, where it gives 2.69.2 against the list's 0.6.9. Its ApplicationVersion 69 may be what Neviweb shows as 0.6.9 *(inferred: 0x45 is both the ApplicationVersion and the file version's second byte, not checked against Neviweb)*.
+
 **What each device accepts in Configure Reporting** (the devices above and one SW2500ZB):
 
 - Device Temperature `0x0002`/`0x0000`: an RM3250ZB and an SW2500ZB answer `0x8C` (UNREPORTABLE_ATTRIBUTE), so the value changes only when read. An RM3500ZB accepts it, and with minimum interval 0 and no reportable change it then reported every 0.5 s, the same value each time; minimum 60 s with change 1 stopped it. *(probed 2.5.2.139, C-7, `/zigbeeLogsocket`)*
@@ -305,6 +331,7 @@ A power report every 10–30 s at a 5 W reportable change is these one-percent s
 - Keypad lockout, manufacturer copy `0xFF01`/`0x0002` (code `0x119C`): a TH1124ZB and a TH1320ZB-04 answer `0x8C` to Read Reporting Configuration, for this attribute and for `0x0204`/`0x0001`, so neither copy reports a lock change on them. *(probed 2.5.3.161, C-8 Pro, one device of each model)*
 - System mode `0x0201`/`0x001C`: TH1123ZB-G2, TH1124ZB and TH1320ZB-04 accept it (type `0x30`, 1 s to 3600 s). *(probed 2.5.3.161, C-8 Pro, six thermostats, `/zigbeeLogsocket`)*
   - A G2 whose reporting list was full answered `0x89` (INSUFFICIENT_SPACE) to it. *(probed 2.5.3.152, C-7, one device, `/zigbeeLogsocket`)*
+  - Read Reporting Configuration on a G2 without this entry returned exactly eight others, one of them set by an earlier driver. *(probed 2.5.3.161, C-7, one device)*
   - A TH1124ZB reported `00` as soon as the hub turned it off. On the unit, a short up-arrow press while off only showed the off setting; a long press that raised the setpoint turned it back to heat, and it reported `04`. *(probed 2.5.3.161, C-8 Pro, one device, `/zigbeeLogsocket` and event history)*
   - Setting the lowest setpoint, 5 °C, at the unit does not change the mode. *(probed 2.5.3.161, C-8 Pro, one TH1124ZB, `/zigbeeLogsocket`)*
 - A TH1123ZB-G2 answers Read Reporting Configuration with `0x8B` (NOT_FOUND) for any attribute not configured, reportable or not, so on that model the read doesn't show what can report. *(probed 2.5.3.161, C-8 Pro, one device, six attributes)*

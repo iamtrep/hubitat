@@ -18,6 +18,7 @@
  *  for the specific language governing permissions and limitations under the License.
  *
  * v0.0.1 - Initial version
+ * v0.0.30 - Backlight modes named Always on, Bedroom and On demand, and the command saves the preference; drop the outdoor temperature switch
  * v0.0.29 - Report a mode change made on the thermostat; report energy at most every 30 minutes
  * v0.0.27 - Control mode and floor sensor type are written only when set; unset leaves the thermostat's own setting
  * v0.0.26 - Report an unchanged setpoint hourly, not every 5 minutes: a change still reports at once
@@ -28,7 +29,7 @@ import groovy.transform.Field
 import groovy.transform.CompileStatic
 import java.math.RoundingMode
 
-@Field static final String CODE_VERSION = "0.0.29"
+@Field static final String CODE_VERSION = "0.0.30"
 
 @Field static final List<String> SUPPORTED_THERMOSTAT_MODES     = ['"off"', '"heat"']
 @Field static final List<String> SUPPORTED_THERMOSTAT_FAN_MODES = ['"auto"']
@@ -76,8 +77,8 @@ metadata
                                            constraints:["on","off"]] ]
         command 'setBacklightMode', [ [name: "backlightMode*",
                                        type: "ENUM",
-                                       description: "Set the thermostat display backlight mode",
-                                       constraints:["adaptive","on","off"]] ]
+                                       description: "Sets and saves the Display backlight preference. Always on: the screen stays lit. On demand: it lights when a button is pressed. Bedroom: this model has no such mode and is set to On demand",
+                                       constraints:["Always on","Bedroom","On demand"]] ]
         command 'setOutdoorTemperature', [ [name: "outdoorTemperature*",
                                             type: "NUMBER",
                                             description: "Outdoor temperature in ${getTemperatureScale()}"]]
@@ -88,8 +89,7 @@ metadata
     }
 
     preferences {
-        input name: 'prefBacklightMode', type: 'enum', title: 'Display backlight', options: ['off': 'On Demand', 'adaptive': 'Adaptive (default)', 'on': 'Always On'], defaultValue: 'adaptive', required: true
-        input name: 'prefDisplayOutdoorTemp', type: 'bool', title: 'Display outdoor temperature', defaultValue: true
+        input name: 'prefBacklightMode', type: 'enum', title: 'Display backlight', description: 'Always on: the screen stays lit. On demand: it lights when a button is pressed.', options: ['Always on', 'On demand'], defaultValue: 'Always on', required: true
         input name: 'prefSecondTempDisplay', type: 'enum', title: 'Secondary Temp. Display', options:['auto': 'Auto (default)', 'setpoint': 'Setpoint', 'outdoor': 'Outdoor', 'roomTemperature': 'Room'], defaultValue: 'auto', required: true
         input name: 'prefTimeFormatParam', type: 'enum', title: 'Time Format', options:['24h', '12h AM/PM'], defaultValue: '24h', multiple: false, required: true
         input name: 'prefAirFloorModeParam', type: 'enum', title: 'Control mode (Floor or Ambient temperature)', description: 'Leave unset to keep the thermostat setting. Floor mode needs a floor sensor.', options: ['Ambient', 'Floor'], multiple: false, required: false
@@ -114,8 +114,8 @@ metadata
     }
 }
 
-@Field static final Map constBacklightModes = [ 'off': 0x0, 'adaptive': 0x1, 'on': 0x1,
-                                                0x0: 'off', 0x1: 'on' ]
+// Names from Neviweb. Two modes in claudegel and Z2M, so the command turns Bedroom into On demand; the TH112x G2's own Bedroom value, 2, is untested here.
+@Field static final Map<String, Integer> constBacklightModes = [ 'On demand': 0x0, 'Always on': 0x1 ]
 @Field static final Map constSecondTempDisplayModes =  [ 0x0 : 'auto', 0x01: 'setpoint', 0x02: 'outdoor', 0x04: 'roomTemperature',
                                                         'auto': 0x0, 'setpoint': 0x1, 'outdoor': 0x2, 'roomTemperature': 0x4 ]
 @Field static final Map constThermostatCycles = [ 'short': 0x000F, 'long': 0x0384,
@@ -180,7 +180,8 @@ void configure() {
     }
 
     // Configure display mode
-    runIn(1, 'setBacklightMode')
+    renameSavedBacklightMode()
+    runIn(1, 'applyBacklightMode')
 
     // Configure secondary display
     runIn(1, 'setSecondTempDisplay')
@@ -194,13 +195,9 @@ void configure() {
         cmds += zigbee.writeAttribute(0xFF01, 0x0114, 0x30, 0x0000, [mfgCode: '0x119C'])
     }
 
-    // Configure outdoor temperature display timeout
-    if (prefDisplayOutdoorTemp) {
-        cmds += zigbee.writeAttribute(0xFF01, 0x0011, 0x21, 10800, [mfgCode: '0x119C'])  // 3 hour timeout
-    } else {
-        // 12s is the Sinopé "disabled" sentinel (below the 3600..18000s active range).
-        cmds += zigbee.writeAttribute(0xFF01, 0x0011, 0x21, 12, [mfgCode: '0x119C'])
-    }
+    // Outdoor temperature expiry: 3 hours. What the second line shows is prefSecondTempDisplay's choice alone.
+    cmds += zigbee.writeAttribute(0xFF01, 0x0011, 0x21, 10800, [mfgCode: '0x119C'])
+    device.removeSetting('prefDisplayOutdoorTemp')  // the switch earlier versions had for it
 
     //Set the control heating mode
     // Control mode and sensor type are written only when set, so a choice made on the thermostat's own menu stays.
@@ -469,10 +466,11 @@ void setThermostatMode(String value) {
 // Zigbee message parsing
 
 void parse(String description) {
-    if (state.version != CODE_VERSION) {
+    // configure() records the version, so a lost job is armed again by a later frame, at most once a minute
+    if (state.version != CODE_VERSION && now() - ((state.reconfigArmedAt ?: 0L) as long) >= 60000L) {
         logVer("new version: ${CODE_VERSION} (was: ${state.version})")
-        state.version = CODE_VERSION
-        runInMillis(1, 'configure')
+        state.reconfigArmedAt = now()
+        runInMillis(1, 'configure', [misfire: "ignore"])
     }
 
     Map descMap = zigbee.parseDescriptionAsMap(description)
@@ -582,7 +580,7 @@ private void parseAttributeReport(Map descMap) {
                     }
                     break
 
-                case 0x0402: // display backlight echo — no updateSetting; 'adaptive'/'on' collide on 0x1
+                case 0x0402: // display backlight echo: the preference decides, so it is not updated from here
                     logTrace("Display backlight echo: ${descMap.value}")
                     break
 
@@ -826,6 +824,7 @@ void setKeypadLockoutMode(String lockoutMode) {
             logError("Invalid keypad lockout request ${lockoutMode}")
             return
     }
+    cmds += zigbee.readAttribute(0x0204, 0x0001)  // not every model reports the change
 
     sendZigbeeCommands(cmds)
 }
@@ -852,12 +851,32 @@ void setOutdoorTemperature(BigDecimal outdoorTemperature) {
     sendZigbeeCommands(cmds)
 }
 
-void setBacklightMode(String mode = (prefBacklightMode ?: 'adaptive')) {
-    Integer backlightModeAttr = constBacklightModes[mode] as Integer
+// Up to 0.0.29 the modes were named off, on and adaptive. The value written stays the same.
+private void renameSavedBacklightMode() {
+    String mode = ['off': 'On demand', 'on': 'Always on', 'adaptive': 'Always on', 'Bedroom': 'On demand'][prefBacklightMode as String]
+    if (mode != null) device.updateSetting('prefBacklightMode', [value: mode, type: 'enum'])
+}
 
+// Saves the mode as the preference too, so the next configure() keeps it
+void setBacklightMode(String mode) {
+    if (mode == 'Bedroom') {
+        logInfo('this model has no Bedroom backlight mode, using On demand')
+        mode = 'On demand'
+    }
+    if (writeBacklightMode(mode)) device.updateSetting('prefBacklightMode', [value: mode, type: 'enum'])
+}
+
+void applyBacklightMode() {
+    writeBacklightMode(prefBacklightMode ?: 'Always on')
+}
+
+// False, with a warning, for a mode this model does not have
+private boolean writeBacklightMode(String mode) {
+    Map<String, Integer> modes = constBacklightModes
+    Integer backlightModeAttr = modes[mode]
     if (backlightModeAttr == null) {
-        logWarn("invalid display mode ${mode}")
-        return
+        logWarn("no backlight mode ${mode}: use ${modes.keySet().join(', ')}")
+        return false
     }
 
     logDebug("setting display backlight to ${mode} (${backlightModeAttr})")
@@ -865,6 +884,7 @@ void setBacklightMode(String mode = (prefBacklightMode ?: 'adaptive')) {
     List<String> cmds = []
     cmds += zigbee.writeAttribute(0x0201, 0x0402, 0x30, backlightModeAttr, [mfgCode: '0x119C'])
     sendZigbeeCommands(cmds)
+    return true
 }
 
 

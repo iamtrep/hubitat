@@ -40,7 +40,7 @@ import groovy.transform.CompileStatic
 import java.util.concurrent.ConcurrentHashMap
 import hubitat.zigbee.clusters.iaszone.ZoneStatus
 
-@Field static final String CODE_VERSION = "0.0.15"
+@Field static final String CODE_VERSION = "0.0.16"
 
 // The values commands asked for, for the event type (shared block digital-type).
 @Field static final ConcurrentHashMap<String, Map> DIGITAL_EXPECTED = new ConcurrentHashMap<>()
@@ -236,10 +236,11 @@ void close() {
 // Device Event Parsing
 
 void parse(String description) {
-    if (state.codeVersion != CODE_VERSION) {
-        state.codeVersion = CODE_VERSION
+    // configure() records the version, so a lost job is armed again by a later frame, at most once a minute
+    if (state.codeVersion != CODE_VERSION && now() - ((state.reconfigArmedAt ?: 0L) as long) >= 60000L) {
+        state.reconfigArmedAt = now()
         state.remove("switchTypeDigital")  // replaced by digitalUntil in 0.0.11
-        runInMillis 1500, 'autoConfigure'
+        runInMillis(1500, 'autoConfigure', [misfire: "ignore"])
     }
 
     Map descMap = zigbee.parseDescriptionAsMap(description)
@@ -523,14 +524,14 @@ void requestPowerSourceReport() {
     List<String> cmds = []
     cmds += zigbee.readAttribute(0x0000, 0x0007)
     sendZigbeeCommands(cmds)
-    runIn(prefPowerSourceSchedule*60, requestPowerSourceReport, [overwrite: true, misfire: "ignore"])
+    runIn((prefPowerSourceSchedule ?: 5) * 60, "requestPowerSourceReport", [overwrite: true, misfire: "ignore"])
 }
 
 void requestBatteryAlarmReport() {
     List<String> cmds = []
     cmds += zigbee.readAttribute(0x0001, 0x003E)
     sendZigbeeCommands(cmds)
-    runIn(prefBatteryAlarmSchedule*3600, requestBatteryAlarmReport, [overwrite: true, misfire: "ignore"])
+    runIn((prefBatteryAlarmSchedule ?: 1) * 3600, "requestBatteryAlarmReport", [overwrite: true, misfire: "ignore"])
 }
 
 // Private methods
@@ -657,13 +658,13 @@ private List<String> configureFlowSensor(String flowSensorDiameter) {
 
     if (flowSensorDiameter != "off") {
         // Read volume and flow rate directly from the device.
-        cmds += zigbee.configureReporting(0x0702, 0x0000, DataType.UINT48, 0, 1800, (int)prefMinVolumeChange) // volume delivered (in ml)
-        cmds += zigbee.configureReporting(0x0702, 0x0400, DataType.INT24, 5, 300, (int)prefMinRateChange)     // flow rate in mL/h
+        cmds += zigbee.configureReporting(0x0702, 0x0000, DataType.UINT48, 0, 1800, (int) (prefMinVolumeChange ?: 100)) // volume delivered (in ml)
+        cmds += zigbee.configureReporting(0x0702, 0x0400, DataType.INT24, 5, 300, (int) (prefMinRateChange ?: 1))     // flow rate in mL/h
         //cmds += zigbee.configureReporting(0x0404, 0x0000, DataType.UINT16, 30, 600, 1) // dormant - reference-standard flow source, validate on-premise
 
         // Abnormal flow detection setup
-        cmds += zigbee.writeAttribute(0xFF01, 0x0252, DataType.UINT32, (int)prefAbnormalFlowDuration, [mfgCode: "0x119C"])
-        cmds += zigbee.writeAttribute(0xFF01, 0x0253, DataType.BITMAP16, zigbee.swapOctets(constAbnormalFlowActions[prefAbnormalFlowAction]), [mfgCode: "0x119C"])
+        cmds += zigbee.writeAttribute(0xFF01, 0x0252, DataType.UINT32, (int) (prefAbnormalFlowDuration ?: 3600), [mfgCode: "0x119C"])
+        cmds += zigbee.writeAttribute(0xFF01, 0x0253, DataType.BITMAP16, zigbee.swapOctets(constAbnormalFlowActions[prefAbnormalFlowAction ?: "off"]), [mfgCode: "0x119C"])
 
         // IAS zone setup for water leak detection
         cmds += zigbee.enrollResponse()

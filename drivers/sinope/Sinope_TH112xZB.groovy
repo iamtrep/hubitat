@@ -20,6 +20,7 @@
  * v0.0.3 - Report an unchanged setpoint hourly, not every 5 minutes: a change still reports at once
  * v0.0.5 - Report power at most every 30 s and on a 100 W change, not every 10 s on 5 W
  * v0.0.6 - Report a mode change made on the thermostat; report energy at most every 30 minutes
+ * v0.0.7 - Backlight modes named Always on, Bedroom and On demand, and the command saves the preference; drop the outdoor temperature switch
  *
  */
 
@@ -27,7 +28,7 @@ import groovy.transform.Field
 import groovy.transform.CompileStatic
 import java.math.RoundingMode
 
-@Field static final String CODE_VERSION = "0.0.6"
+@Field static final String CODE_VERSION = "0.0.8"
 
 @Field static final List<String> SUPPORTED_THERMOSTAT_MODES     = ['"off"', '"heat"']
 @Field static final List<String> SUPPORTED_THERMOSTAT_FAN_MODES = ['"auto"']
@@ -70,8 +71,8 @@ metadata
                                            constraints:["on","off"]] ]
         command 'setBacklightMode', [ [name: "backlightMode*",
                                        type: "ENUM",
-                                       description: "Set the thermostat display backlight mode",
-                                       constraints:["adaptive","on","off"]] ]
+                                       description: "Sets and saves the Display backlight preference. Always on: G2 models dim in the dark, older models stay at full brightness. Bedroom: off in the dark on G2 models; older models have no such mode and are set to On demand. On demand: brightens when a button is pressed",
+                                       constraints:["Always on","Bedroom","On demand"]] ]
         command 'setOutdoorTemperature', [ [name: "outdoorTemperature*",
                                             type: "NUMBER",
                                             description: "Outdoor temperature in ${getTemperatureScale()}"]]
@@ -83,8 +84,7 @@ metadata
     }
 
     preferences {
-        input name: 'prefBacklightMode', type: 'enum', title: 'Display backlight', options: ['off': 'On Demand', 'adaptive': 'Adaptive (default)', 'on': 'Always On'], defaultValue: 'adaptive', required: true
-        input name: 'prefDisplayOutdoorTemp', type: 'bool', title: 'Display outdoor temperature', defaultValue: true
+        input name: 'prefBacklightMode', type: 'enum', title: 'Display backlight', description: backlightHelp(), options: isG2Model() ? ['Always on', 'Bedroom', 'On demand'] : ['Always on', 'On demand'], defaultValue: 'Always on', required: true
         input name: 'prefSecondTempDisplay', type: 'enum', title: 'Secondary Temp. Display', options:['auto': 'Auto (default)', 'setpoint': 'Setpoint', 'outdoor': 'Outdoor'], defaultValue: 'auto', required: true
         input name: 'prefTimeFormatParam', type: 'enum', title: 'Time Format', options:['24h', '12h AM/PM'], defaultValue: '24h', multiple: false, required: true
         input name: 'prefMinHeatingSetpoint', type: 'number', title: 'Min heat setpoint (5C to 30C / 41F to 86F)', description: 'Clamps the lowest heat setpoint the device will accept.', range: '5..86', required: false
@@ -103,10 +103,12 @@ metadata
     }
 }
 
-// First generation: Simplebacklight, 1 = adaptive ("sensing"); 'on' has no value of its own and maps to it.
-@Field static final Map constBacklightModes = [ 'off': 0x0, 'adaptive': 0x1, 'on': 0x1 ]
-// G2: 0 on demand, 1 always on, 2 adaptive (claudegel Backlight, sacua 2589409; Z2M's backlight_auto_dim 1 "off" = no dimming)
-@Field static final Map constBacklightModesG2 = [ 'off': 0x0, 'on': 0x1, 'adaptive': 0x2 ]
+// Names from Neviweb; claudegel's code has "bedroom" for the G2's third mode.
+// First generation, as seen on the screen: 0 off until a button press turns it on, 1 on. Full brightness either way.
+@Field static final Map<String, Integer> constBacklightModes = [ 'On demand': 0x0, 'Always on': 0x1 ]
+// G2, as seen on the screen. Lights on: 0 dim until a button press brightens it, 1 and 2 bright.
+// In the dark: 0 and 1 dim, pressed or not; 2 off until a button press turns it on, dim.
+@Field static final Map<String, Integer> constBacklightModesG2 = [ 'On demand': 0x0, 'Always on': 0x1, 'Bedroom': 0x2 ]
 @Field static final Map constSecondTempDisplayModes =  [ 0x0 : 'auto', 0x01: 'setpoint', 0x02: 'outdoor',
                                                         'auto': 0x0, 'setpoint': 0x1, 'outdoor': 0x2 ]
 @Field static final Map constThermostatCycles = [ 'short': 0x000F, 'long': 0x0384,
@@ -145,7 +147,8 @@ void configure() {
     runIn(10, 'refreshClockTime')
     runIn(120, 'refreshMaxPower')  // after the scale read below, which waits behind the reporting setup
 
-    // A G2 holds at most 8 reporting entries (Z2M) and answers INSUFFICIENT_SPACE past that; this list has 7.
+    // A G2 holds at most 8 reporting entries (Z2M) and refuses more with INSUFFICIENT_SPACE (0x89). Entries set by an earlier
+    // version or another driver stay and count, so these 7 may not all fit; parse() warns about a refused one.
     List<String> cmds = []
     cmds += zigbee.configureReporting(0x0201, 0x0000, 0x29, 30, 580, (int) (prefMinTempChange ?: 50))   // local temperature
     cmds += zigbee.configureReporting(0x0201, 0x0008, 0x20, 59, 590, (int) (prefMinPIChange ?: 5))      // PI heating demand
@@ -172,7 +175,8 @@ void configure() {
     }
 
     // Configure display mode
-    runIn(1, 'setBacklightMode')
+    renameSavedBacklightMode()
+    runIn(1, 'applyBacklightMode')
 
     // Configure secondary display
     runIn(1, 'setSecondTempDisplay')
@@ -186,13 +190,9 @@ void configure() {
         cmds += zigbee.writeAttribute(0xFF01, 0x0114, 0x30, 0x0000, [mfgCode: '0x119C'])
     }
 
-    // Configure outdoor temperature display timeout
-    if (prefDisplayOutdoorTemp != false) {
-        cmds += zigbee.writeAttribute(0xFF01, 0x0011, 0x21, 10800, [mfgCode: '0x119C'])  // 3 hour timeout
-    } else {
-        // 12s is the Sinopé "disabled" sentinel (below the 3600..18000s active range).
-        cmds += zigbee.writeAttribute(0xFF01, 0x0011, 0x21, 12, [mfgCode: '0x119C'])
-    }
+    // Outdoor temperature expiry: 3 hours. What the second line shows is prefSecondTempDisplay's choice alone.
+    cmds += zigbee.writeAttribute(0xFF01, 0x0011, 0x21, 10800, [mfgCode: '0x119C'])
+    device.removeSetting('prefDisplayOutdoorTemp')  // the switch earlier versions had for it
 
     if (prefMinHeatingSetpoint) {
         cmds += zigbee.writeAttribute(0x0201, 0x0015, 0x29, setpointLimitCelsius100(prefMinHeatingSetpoint as BigDecimal))
@@ -377,10 +377,11 @@ void setThermostatMode(String value) {
 // Zigbee message parsing
 
 void parse(String description) {
-    if (state.version != CODE_VERSION) {
+    // configure() records the version, so a lost job is armed again by a later frame, at most once a minute
+    if (state.version != CODE_VERSION && now() - ((state.reconfigArmedAt ?: 0L) as long) >= 60000L) {
         logVer("new version: ${CODE_VERSION} (was: ${state.version})")
-        state.version = CODE_VERSION
-        runInMillis(1, 'configure')
+        state.reconfigArmedAt = now()
+        runInMillis(1, 'configure', [misfire: "ignore"])
     }
 
     Map descMap = zigbee.parseDescriptionAsMap(description)
@@ -399,6 +400,7 @@ void parse(String description) {
         logTrace("Unhandled ZDO command: cluster=${descMap.clusterId} command=${descMap.command} value=${descMap.value} data=${descMap.data}")
     } else if (descMap.profileId == "0104" && descMap.clusterId != null) {
         // ZigBee Home Automation (ZHA) global command
+        if (descMap.command == '07') warnRefusedReport(descMap)
         logTrace("Unhandled ZHA global command: cluster=${descMap.clusterId} command=${descMap.command} value=${descMap.value} data=${descMap.data}")
     } else if (description?.startsWith('enroll request')) {
         logRx "Received enroll request"
@@ -407,6 +409,15 @@ void parse(String description) {
     } else {
         logWarn("Unhandled unknown command ($description): cluster=${descMap.clusterId} command=${descMap.command} value=${descMap.value} data=${descMap.data}")
     }
+}
+
+// Configure Reporting Response: 00 when all were accepted, else status, direction and attribute (low byte first) of each refused one
+private void warnRefusedReport(Map descMap) {
+    List<String> data = descMap.data
+    if (!data || data[0] == '00') return
+    String attribute = data.size() >= 4 ? "${data[3]}${data[2]}" : 'unknown'
+    String reason = data[0] == '89' ? ', its reporting list is full' : ''
+    logWarn("the thermostat refused to report cluster ${descMap.clusterId} attribute ${attribute} (status ${data[0]}${reason})")
 }
 
 private void parseAttributeReport(Map descMap) {
@@ -478,7 +489,7 @@ private void parseAttributeReport(Map descMap) {
                     }
                     break
 
-                case 0x0402: // display backlight echo — no updateSetting; 'adaptive'/'on' collide on 0x1 for first-gen
+                case 0x0402: // display backlight echo: the preference decides, so it is not updated from here
                     logTrace("Display backlight echo: ${descMap.value}")
                     break
 
@@ -675,6 +686,7 @@ void setKeypadLockoutMode(String lockoutMode) {
             logError("Invalid keypad lockout request ${lockoutMode}")
             return
     }
+    cmds += zigbee.readAttribute(0x0204, 0x0001)  // not every model reports the change
 
     sendZigbeeCommands(cmds)
 }
@@ -701,12 +713,26 @@ void setOutdoorTemperature(BigDecimal outdoorTemperature) {
     sendZigbeeCommands(cmds)
 }
 
-void setBacklightMode(String mode = (prefBacklightMode ?: 'adaptive')) {
-    Integer backlightModeAttr = (isG2Model() ? constBacklightModesG2[mode] : constBacklightModes[mode]) as Integer
+// Saves the mode as the preference too, so the next configure() keeps it
+void setBacklightMode(String mode) {
+    if (mode == 'Bedroom' && !isG2Model()) {
+        logInfo('this model has no Bedroom backlight mode, using On demand')
+        mode = 'On demand'
+    }
+    if (writeBacklightMode(mode)) device.updateSetting('prefBacklightMode', [value: mode, type: 'enum'])
+}
 
+void applyBacklightMode() {
+    writeBacklightMode(prefBacklightMode ?: 'Always on')
+}
+
+// False, with a warning, for a mode this model does not have
+private boolean writeBacklightMode(String mode) {
+    Map<String, Integer> modes = isG2Model() ? constBacklightModesG2 : constBacklightModes
+    Integer backlightModeAttr = modes[mode]
     if (backlightModeAttr == null) {
-        logWarn("invalid display mode ${mode}")
-        return
+        logWarn("no backlight mode ${mode}: use ${modes.keySet().join(', ')}")
+        return false
     }
 
     logDebug("setting display backlight to ${mode} (${backlightModeAttr})")
@@ -714,6 +740,7 @@ void setBacklightMode(String mode = (prefBacklightMode ?: 'adaptive')) {
     List<String> cmds = []
     cmds += zigbee.writeAttribute(0x0201, 0x0402, 0x30, backlightModeAttr, [mfgCode: '0x119C'])
     sendZigbeeCommands(cmds)
+    return true
 }
 
 
@@ -745,8 +772,23 @@ private void setSecondTempDisplay(String mode = (prefSecondTempDisplay ?: 'auto'
     }
 }
 
+private String backlightHelp() {
+    if (!isG2Model()) return 'Always on: full brightness, day and night. On demand: off until a button is pressed.'
+    return 'Always on: bright with the lights on, dim in the dark. Bedroom: the same, but off in the dark until a button is pressed. On demand: dim; with the lights on, a button press brightens it.'
+}
+
+// Up to 0.0.6 the modes were named off, on and adaptive. A saved mode keeps the value it wrote.
+// Bedroom saved on an older unit can only come from a G2 it replaced.
+private void renameSavedBacklightMode() {
+    // adaptive and Bedroom depend on the generation: wait for a configure() that knows the model
+    if (prefBacklightMode in ['adaptive', 'Bedroom'] && !device.getDataValue('model')) return
+    String mode = ['off': 'On demand', 'on': 'Always on', 'adaptive': isG2Model() ? 'Bedroom' : 'Always on',
+                   'Bedroom': isG2Model() ? null : 'On demand'][prefBacklightMode as String]
+    if (mode != null) device.updateSetting('prefBacklightMode', [value: mode, type: 'enum'])
+}
+
 private boolean isG2Model() {
-    return device.getDataValue('model')?.contains('-G2') ?: false
+    return device?.getDataValue('model')?.contains('-G2') ?: false
 }
 
 private int setpointLimitCelsius100(BigDecimal degrees) {
