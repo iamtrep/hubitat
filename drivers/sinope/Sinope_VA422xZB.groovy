@@ -620,41 +620,32 @@ private boolean isFlowSensorEnabled() {
 }
 
 
-// Flow sensor configuration as byte arrays.
-//
-// Encoding 0x48 = Array
-//
-// 200C00C21100008877000001000000
-// 20 = array element type uint8
-//   0C00 be = 00 0C le = length of array is 12
-//       C2110000 be = 000011C2 le = 4546
-//               88770000 be = 00007788 le = 30600
-//                       01000000 be = 00000001 le = 1
-//
-// 200C009F2600004C55010001000000
-// 20 = array element type uint8
-//   0C00 be = 00 0C le = length of array is 12
-//       9F260000 be = 0000269F le = 9887
-//               4C550100 be = 1050C504 le = 87372
-//                       01000000 be = 00000001 le = 1
-//
-@Field static final Map constFlowSensorConfigs = ["3/4" : "200C00C21100008877000001000000", //  [ "multiplier": 4546, "offset": 30600, "divisor" : 1 ]
-                                                    "1" : "200C009F2600004C55010001000000", //  [ "multiplier": 9887, "offset": 87372, "divisor" : 1 ]
-                                                  "off" : "200C00000000000000000001000000"] //  [ "multiplier": 0,    "offset": 0,     "divisor" : 1 ]
+// Flow meter calibration, written to 0xFF01/0x0240. "off" is the setting for no meter.
+@Field static final Map<String, Map<String, Integer>> FLOW_METERS = [
+    "off": [multiplier: 0,    offset: 0,     divisor: 1],
+    "3/4": [multiplier: 4546, offset: 30600, divisor: 1],  // FS4220
+    "1"  : [multiplier: 9887, offset: 87372, divisor: 1]   // FS4221
+]
 
+// ZCL array: element type uint8 (20), element count 12 (0C00), then three uint32. All low byte first.
+@CompileStatic
+private static String encodeFlowMeter(Map<String, Integer> meter) {
+    return "200C00" + [meter.multiplier, meter.offset, meter.divisor].collect { Integer v ->
+        String.format("%08X", Integer.reverseBytes(v))
+    }.join("")
+}
 
 private List<String> configureFlowSensor(String flowSensorDiameter) {
     List<String> cmds = []
 
     // Support for FS422x (if attached)
-    String flowSensorConfigMsg = constFlowSensorConfigs[flowSensorDiameter]
-    if (flowSensorConfigMsg == null) {
+    Map<String, Integer> meter = FLOW_METERS[flowSensorDiameter]
+    if (meter == null) {
         logError("Invalid Flow Sensor selection - ${flowSensorDiameter}")
         return cmds
     }
 
-    List<String> configCmd = zigbee.writeAttribute(0xFF01, 0x0240, DataType.ARRAY, flowSensorConfigMsg, [mfgCode: "0x119C"])
-    cmds += configCmd
+    cmds += zigbee.writeAttribute(0xFF01, 0x0240, DataType.ARRAY, encodeFlowMeter(meter), [mfgCode: "0x119C"])
 
     if (flowSensorDiameter != "off") {
         // Read volume and flow rate directly from the device.
