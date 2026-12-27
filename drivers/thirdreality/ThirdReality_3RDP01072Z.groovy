@@ -36,7 +36,7 @@ import hubitat.zigbee.zcl.DataType
 import java.math.RoundingMode
 import java.util.concurrent.ConcurrentHashMap
 
-@Field static final String CODE_VERSION = "0.0.7"
+@Field static final String CODE_VERSION = "0.0.8"
 
 // The values commands asked for, for the event type (shared block digital-type).
 @Field static final ConcurrentHashMap<String, Map> DIGITAL_EXPECTED = new ConcurrentHashMap<>()
@@ -138,7 +138,7 @@ metadata {
         capability "VoltageMeasurement"   // shared line voltage — both outlets read identical
 
         attribute "frequency",    "number"
-        attribute "healthStatus", "enum", ["unknown", "offline", "online"]
+        attribute "healthStatus", "enum", ["online", "offline"]   // only with a health check interval
         attribute "childStatus",  "enum", ["ok", "replacementNeeded"]
 
         command "replaceOutletChildren", [[name: "confirm", type: "STRING",
@@ -165,10 +165,10 @@ metadata {
             [["1", "left/bottom"], ["2", "right/top"]].each { List o ->
                 input(name: "prefPowerRiseThreshold${o[0]}".toString(), type: "number", title: "<b>Outlet ${o[0]} Power Rise Alert (W)</b>",
                       range: "1..3200",
-                      description: "Outlet ${o[0]} (${o[1]}) reports power at once when it rises by this many watts. 3200 = off. Plug firmware 1.00.52 or later; leave empty otherwise.")
+                      description: "Outlet ${o[0]} (${o[1]}) sends an On command to the hub or a bound device when power rises by this many watts; it does not report power sooner. Taken from the single plug, not tested on this one. 3200 = off. Plug firmware 1.00.52 or later; leave empty otherwise.")
                 input(name: "prefPowerDropThreshold${o[0]}".toString(), type: "number", title: "<b>Outlet ${o[0]} Power Drop Alert (W)</b>",
                       range: "1..3200",
-                      description: "Outlet ${o[0]} (${o[1]}) reports power at once when it drops by this many watts. 3200 = off. Plug firmware 1.00.52 or later; leave empty otherwise.")
+                      description: "Outlet ${o[0]} (${o[1]}) sends an Off command to the hub or a bound device when power drops by this many watts; it does not report power sooner. Taken from the single plug, not tested on this one. 3200 = off. Plug firmware 1.00.52 or later; leave empty otherwise.")
                 input(name: "prefMeteringOnly${o[0]}".toString(), type: "bool", title: "<b>Outlet ${o[0]} Metering Only Mode</b>",
                       description: "Keeps outlet ${o[0]}'s relay on: it only measures, and on/off has no effect. Plug firmware 1.00.52 or later.")
             }
@@ -224,7 +224,6 @@ void installed() {
     state.codeVersion = CODE_VERSION
     state.lastRx = 0
     state.lastTx = 0
-    sendEvent(name: "healthStatus", value: "unknown")
     ensureChildren()
     updated()
 }
@@ -326,9 +325,8 @@ void replaceOutletChildren(String confirm) {
 
 private void createChild(String ep, String label) {
     logCfg "creating child for endpoint ${ep}"
-    DeviceWrapper cd = addChildDevice("iamtrep", CHILD_TYPE, childDni(ep),
+    addChildDevice("iamtrep", CHILD_TYPE, childDni(ep),
         [name: "${device.displayName} EP${ep}", label: label, isComponent: false])
-    cd?.sendEvent(name: "switch", value: "off")
 }
 
 private String childDni(String ep) { "${device.id}-${ep}" }
@@ -348,6 +346,9 @@ void configure() {
     logTrace "configure()"
     state.codeVersion = CODE_VERSION
     state.remove("reconfigArmedAt")
+    // Left by the energy offset removed in 0.0.8.
+    ["energyOffset", "captureEnergyOffset", "captureEnergyPending"].each { state.remove(it) }
+    if (intSetting(settings.prefHealthCheckInterval, 0) <= 0) device.deleteCurrentState("healthStatus")
     state.remove("pendingDigital")  // left by versions before the digital-type block
     ensureChildren()
 
@@ -467,8 +468,6 @@ void resetEnergy() {
         cmds += zigbee.writeAttribute(CLUSTER_MFG, ATTR_MFG_RESET_ENERGY, DataType.UINT8, 1, [mfgCode: MFG_CODE, destEndpoint: e])
         cmds += zigbee.readAttribute(zigbee.METERING_CLUSTER, ATTR_SUMMATION, [destEndpoint: e])
     }
-    state.remove("captureEnergyOffset")
-    state.captureEnergyPending = ENDPOINTS.collect()
     sendZigbeeCommands(cmds)
 }
 
@@ -676,15 +675,6 @@ private void handleElectricalCluster(String ep, Map descMap) {
     }
 }
 
-// Records the offset for one endpoint and returns the endpoints still waiting. Tracked per endpoint because
-// the offsets map already has both keys after the first reset, so its size says nothing about a later one.
-private static List<String> captureEnergyOffset(Map offsets, List<String> pending, String ep, long raw) {
-    offsets[ep] = raw
-    List<String> left = new ArrayList<String>(pending)
-    left.remove(ep)
-    return left
-}
-
 private void handleMeteringCluster(String ep, Map descMap) {
     if (descMap.value == null) return
     DeviceWrapper cd = childForEndpoint(ep)
@@ -692,22 +682,7 @@ private void handleMeteringCluster(String ep, Map descMap) {
     switch (descMap.attrId) {
         case "0000": // Summation delivered (UINT48)
             long raw = Long.parseLong(descMap.value, 16)
-            Map offsets = (state.energyOffset ?: [:]) as Map
-            List<String> pending = (state.captureEnergyPending ?: []) as List<String>
-            if (pending.contains(ep)) {
-                pending = captureEnergyOffset(offsets, pending, ep, raw)
-                logInfo "energy offset captured (EP${ep}): ${raw}"
-                // each endpoint is captured once per reset; a second reset starts with both pending again
-                if (pending) {
-                    state.captureEnergyPending = pending
-                } else {
-                    state.remove("captureEnergyPending")
-                }
-            }
-            state.energyOffset = offsets
-            long counter = raw - ((offsets[ep] ?: 0L) as long)
-            if (counter < 0) counter = 0
-            BigDecimal kwh = new BigDecimal(counter).divide(new BigDecimal(ENERGY_DIVISOR), 3, RoundingMode.HALF_UP)
+            BigDecimal kwh = new BigDecimal(raw).divide(new BigDecimal(ENERGY_DIVISOR), 3, RoundingMode.HALF_UP)
             sendScaledToChild(cd, "energy", kwh, 1, 3, "kWh")
             return
         case "0300": case "0301": case "0302":
@@ -749,6 +724,8 @@ private void recordReportedDivisor(String key, String hexValue) {
 
 private void setPresent() {
     state.lastRx = now()
+    // Only with the health check on, as in the leak and vibration drivers.
+    if (intSetting(settings.prefHealthCheckInterval, 0) <= 0) return
     String current = device.currentValue("healthStatus")
     if (current != "online") {
         sendEvent(name: "healthStatus", value: "online", descriptionText: "${device.displayName} is online")

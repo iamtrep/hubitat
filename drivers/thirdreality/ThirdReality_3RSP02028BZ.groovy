@@ -32,7 +32,7 @@ import hubitat.zigbee.zcl.DataType
 import java.math.RoundingMode
 import java.util.concurrent.ConcurrentHashMap
 
-@Field static final String CODE_VERSION = "0.0.14"
+@Field static final String CODE_VERSION = "0.0.15"
 
 // The values commands asked for, for the event type (shared block digital-type).
 @Field static final ConcurrentHashMap<String, Map> DIGITAL_EXPECTED = new ConcurrentHashMap<>()
@@ -169,7 +169,7 @@ metadata {
 
         attribute "frequency",    "number"
         attribute "powerFactor",  "number"
-        attribute "healthStatus", "enum", ["unknown", "offline", "online"]
+        attribute "healthStatus", "enum", ["online", "offline"]   // only with a health check interval
 
         command "toggle"
         command "resetEnergy"
@@ -273,15 +273,6 @@ void installed() {
     state.lastRx = 0
     state.lastTx = 0
 
-    sendEvent(name: "switch",       value: "off")
-    sendEvent(name: "power",        value: 0,   unit: "W")
-    sendEvent(name: "voltage",      value: 0,   unit: "V")
-    sendEvent(name: "amperage",     value: 0,   unit: "A")
-    sendEvent(name: "energy",       value: 0,   unit: "kWh")
-    sendEvent(name: "frequency",    value: 0,   unit: "Hz")
-    sendEvent(name: "powerFactor",  value: 0)
-    sendEvent(name: "healthStatus", value: "unknown")
-
     updated()
 }
 
@@ -348,6 +339,10 @@ void configure() {
     logTrace "configure()"
     state.codeVersion = CODE_VERSION
     state.remove("reconfigArmedAt")
+    // Left by the energy offset removed in 0.0.15.
+    state.remove("energyOffset")
+    state.remove("captureEnergyOffset")
+    if (intSetting(settings.prefHealthCheckInterval, 0) <= 0) device.deleteCurrentState("healthStatus")
     state.remove("isDigital")  // left by versions before the digital-type block
 
     List<String> cmds = []
@@ -473,11 +468,9 @@ List<String> updateFirmware() {
 void resetEnergy() {
     logCmd "resetEnergy"
     List<String> cmds = []
-    // Device-side reset (older Gen1 firmware silently ignores)
+    // The plug resets its own meter; older Gen1 firmware ignores this and keeps its total.
     cmds += zigbee.writeAttribute(CLUSTER_MFG, ATTR_MFG_RESET_ENERGY, DataType.UINT8, 1, [mfgCode: mfgCode()])
-    // Driver-side offset
     cmds += zigbee.readAttribute(zigbee.METERING_CLUSTER, ATTR_SUMMATION)
-    state.captureEnergyOffset = true
     sendZigbeeCommands(cmds)
 }
 
@@ -740,14 +733,7 @@ private void handleMeteringCluster(Map descMap) {
     switch (descMap.attrId) {
         case "0000": // Summation delivered (UINT48)
             long raw = Long.parseLong(descMap.value, 16)
-            if (state.captureEnergyOffset) {
-                state.energyOffset = raw
-                state.remove("captureEnergyOffset")
-                logInfo "energy offset captured: ${raw}"
-            }
-            long counter = raw - ((state.energyOffset ?: 0L) as long)
-            if (counter < 0) counter = 0
-            BigDecimal kwh = new BigDecimal(counter).divide(new BigDecimal(ENERGY_DIVISOR), 3, RoundingMode.HALF_UP)
+            BigDecimal kwh = new BigDecimal(raw).divide(new BigDecimal(ENERGY_DIVISOR), 3, RoundingMode.HALF_UP)
             applyScaledReport("energy", kwh, 1, 3, "kWh")
             return
 
@@ -829,6 +815,8 @@ private void recordReportedDivisor(String attrId, String hexValue) {
 
 private void setPresent() {
     state.lastRx = now()
+    // Only with the health check on, as in the leak and vibration drivers.
+    if (intSetting(settings.prefHealthCheckInterval, 0) <= 0) return
     String current = device.currentValue("healthStatus")
     if (current != "online") {
         sendEvent(name: "healthStatus", value: "online", descriptionText: "${device.displayName} is online")

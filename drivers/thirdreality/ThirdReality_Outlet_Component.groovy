@@ -13,7 +13,7 @@
 
 import groovy.transform.Field
 
-@Field static final String CODE_VERSION = "0.1.1"
+@Field static final String CODE_VERSION = "0.1.2"
 
 metadata {
     definition(
@@ -43,7 +43,6 @@ metadata {
 }
 
 void installed() {
-    sendEvent(name: "switch", value: "off")
     initialize()
 }
 

@@ -25,7 +25,7 @@
  *
  *  Not singleThreaded: parse() runs can overlap and lose each other's state writes. The state that
  *  counts is in the attributes and is sent again by the sensor; a lost write costs one repeated
- *  command, or a clear delay that ends early or starts over.
+ *  command.
  */
 
 import groovy.transform.CompileStatic
@@ -34,12 +34,11 @@ import hubitat.device.HubMultiAction
 import hubitat.device.Protocol
 import hubitat.zigbee.zcl.DataType
 
-@Field static final String CODE_VERSION = "0.0.2"
+@Field static final String CODE_VERSION = "0.0.3"
 
 @Field static final int CLUSTER_VIBRATION = 0xFFF1
 @Field static final int ATTR_COOL_DOWN = 0x0004
 @Field static final int MAX_COOL_DOWN_S = 7200
-@Field static final int MAX_CLEAR_DELAY_S = 3600
 
 // What can be due to the sensor: attributes to read, as cluster/attribute, and these two
 @Field static final String DUE_ENROLL = "enroll"
@@ -60,7 +59,7 @@ metadata {
         name: "Third Reality Vibration Sensor (3RVS01031Z)",
         namespace: "iamtrep",
         author: "pj",
-        description: "Zigbee vibration sensor with acceleration on three axes, battery level and a clear delay",
+        description: "Zigbee vibration sensor with acceleration on three axes and battery level",
         importUrl: "https://raw.githubusercontent.com/iamtrep/hubitat/main/drivers/thirdreality/ThirdReality_3RVS01031Z.groovy"
     ) {
         capability "AccelerationSensor"
@@ -81,10 +80,8 @@ metadata {
     }
 
     preferences {
-        input name: "clearDelay", type: "number", title: "<b>Clear delay (seconds)</b>", range: "0..${MAX_CLEAR_DELAY_S}", defaultValue: 0,
-            description: "How long the sensor must stay still before it goes inactive. A running appliance stops and starts many times a minute; a delay joins that into one run, but it also makes one bump last that long: keep it under the time a rule waits for active. 0 follows the sensor."
         input name: "coolDown", type: "number", title: "<b>Cool-down time (seconds)</b>", range: "0..${MAX_COOL_DOWN_S}",
-            description: "Kept in the sensor: how long it goes on reporting vibration after the last movement, on top of its own 3 seconds. It adds to the clear delay. Filled in from the sensor."
+            description: "Kept in the sensor: how long it goes on reporting vibration after the last movement, on top of its own 3 seconds. A running appliance stops and starts many times a minute; a longer time joins that into one run, but it also makes one bump last that long. Filled in from the sensor."
         input name: "axisReports", type: "bool", title: "<b>Report the three axes</b>", defaultValue: false,
             description: "Sends threeAxis in mg, about one event a second for as long as the sensor vibrates."
         input name: "healthCheck", type: "bool", title: "<b>Report health status</b>", defaultValue: false,
@@ -239,6 +236,10 @@ void parse(String description) {
     if (state.codeVersion != CODE_VERSION) {
         logVer "new version: ${CODE_VERSION} (was: ${state.codeVersion})"
         state.codeVersion = CODE_VERSION
+        // Left by the clear delay removed in 0.0.3.
+        unschedule("endClearDelay")
+        state.remove("stillSince")
+        device.removeSetting("clearDelay")
         addDue(REFRESH_READS)
     } else {
         sendNextRound()
@@ -294,34 +295,6 @@ private void parseAttributes(String cluster, Map<String, String> values) {
 
 // Zone status and the flag on 0xFFF1 say the same thing a few ms apart, and either may be lost
 private void handleVibration(boolean vibrating) {
-    if (vibrating) {
-        cancelClear()
-        sendVibration(true)
-    } else if (!clearDelay || device.currentValue("acceleration") != "active") {
-        cancelClear()
-        sendVibration(false)
-    } else if (state.stillSince == null) {
-        logDebug "still; inactive in ${clearDelay} s"
-        state.stillSince = now()
-        runIn(clearDelay as int, "endClearDelay")
-    } else if (now() - (state.stillSince as long) >= (clearDelay as int) * 1000L) {
-        endClearDelay()     // a restart dropped the job
-    }
-}
-
-private void cancelClear() {
-    if (state.stillSince == null) return
-    state.remove("stillSince")
-    unschedule("endClearDelay")
-}
-
-void endClearDelay() {
-    if (state.stillSince == null) return    // vibrating again
-    state.remove("stillSince")
-    sendVibration(false)
-}
-
-private void sendVibration(boolean vibrating) {
     String acceleration = vibrating ? "active" : "inactive"
     String motion = vibrating ? "active" : "inactive"
     if (device.currentValue("acceleration") != acceleration) logInfo "vibration ${vibrating ? 'detected' : 'stopped'}"
