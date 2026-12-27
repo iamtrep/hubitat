@@ -13,7 +13,7 @@ import java.util.concurrent.ConcurrentHashMap
 import groovy.transform.CompileStatic
 import java.math.RoundingMode
 
-@Field static final String CODE_VERSION = "0.0.3"
+@Field static final String CODE_VERSION = "0.0.4"
 // The values commands asked for, for the event type (shared block digital-type).
 @Field static final ConcurrentHashMap<String, Map> DIGITAL_EXPECTED = new ConcurrentHashMap<>()
 
@@ -68,7 +68,8 @@ metadata {
 ]
 
 // Electrical Measurement scale attributes (0x0B04): the value is raw * multiplier / divisor.
-// The plug reports active power only; its published divisor is 10.
+// The published power divisor is 10. The plug also measures voltage, current and frequency, which this
+// driver leaves out on purpose.
 @Field static final Map<String, String> constElectricalScaleAttrs = [ "0604": "acPowerMultiplier", "0605": "acPowerDivisor" ]
 @Field static final List<Integer> constElectricalScaleAttrIds = [0x0604, 0x0605]
 
@@ -106,7 +107,8 @@ void configure() {
 
     unschedule()
 
-    constElectricalScaleAttrs.values().each { state.remove(it) }  // electrical scale: refresh() reads it again
+    // Electrical scale: refresh() reads it again, and the answer sends the power reporting
+    constElectricalScaleAttrs.values().each { state.remove(it) }
     if (debugEnable || traceEnable) runIn(1800, "logsOff")
 
     List<String> cmds = []
@@ -114,7 +116,6 @@ void configure() {
     // Configure device attribute self-reporting
     cmds += zigbee.configureReporting(0x0006, 0x0000, DataType.BOOLEAN, 0, 43200)   // switch state
     cmds += zigbee.configureReporting(0x0702, 0x0000, DataType.UINT48, 60, 1800, (int) (prefMinEnergyChange ?: 10))  // energy (Wh)
-    cmds += zigbee.configureReporting(0x0B04, 0x050B, DataType.INT16, 30, 600, (int) (prefMinPowerChange ?: 10))  // active power (raw units)
 
     sendZigbeeCommands(cmds)
 
@@ -251,6 +252,8 @@ private void parseAttributeReport(Map descMap) {
                 logTrace("Electrical ${scaleKey} is ${scale}")
                 if (scale > 0) {
                     state[scaleKey] = scale
+                    // The divisor comes after the multiplier in the same answer
+                    if (scaleKey == "acPowerDivisor") configurePowerReporting()
                 }
                 return
             }
@@ -293,6 +296,15 @@ private void autoConfigure() {
 private void sendZigbeeCommands(List cmds) {
     hubitat.device.HubMultiAction hubAction = new hubitat.device.HubMultiAction(cmds, hubitat.device.Protocol.ZIGBEE)
     sendHubCommand(hubAction)
+}
+
+// The reportable change is in the device's raw units, so it needs the scale the device reports.
+private void configurePowerReporting() {
+    int watts = (prefMinPowerChange ?: 10) as int
+    int multiplier = (state.acPowerMultiplier ?: 1) as int
+    int divisor = state.acPowerDivisor as int
+    int change = Math.max(1, Math.min(0x7FFF, Math.round(watts * divisor / (multiplier as Double)) as int))
+    sendZigbeeCommands(zigbee.configureReporting(0x0B04, 0x050B, DataType.INT16, 30, 600, change))
 }
 
 // Electrical values are raw * multiplier / divisor, both read from the device; null until the divisor is known.
