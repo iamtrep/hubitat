@@ -637,7 +637,8 @@ void off() {
     sendZigbeeCommands(cmds)
 }
 
-void setLevel(BigDecimal level, BigDecimal duration = null) {
+// One method each: a Number variant that called a BigDecimal one called itself when an argument was null
+void setLevel(Number level, Number duration = null) {
     logDebug "setLevel(${level}, ${duration})"
     BigDecimal seconds = duration != null ? duration : ((toIntOrNull(settings.onTransitionTime) ?: 0) as BigDecimal)
     List<String> cmds = []
@@ -645,10 +646,6 @@ void setLevel(BigDecimal level, BigDecimal duration = null) {
     cmds += zigbee.readAttribute(0x0008, 0x0000)
     cmds += zigbee.readAttribute(0x0006, 0x0000)  // setLevel(0) turns off; setLevel(>0) from off turns on
     sendZigbeeCommands(cmds)
-}
-
-void setLevel(Number level, Number duration = null) {
-    setLevel(level as BigDecimal, duration == null ? (BigDecimal) null : (duration as BigDecimal))
 }
 
 void startLevelChange(String direction) {
@@ -717,7 +714,7 @@ void setSaturation(Number value) {
     sendZigbeeCommands(cmds)
 }
 
-void setColorTemperature(BigDecimal temperature, BigDecimal level = null, BigDecimal duration = null) {
+void setColorTemperature(Number temperature, Number level = null, Number duration = null) {
     int kelvin = Math.max(CT_MIN_KELVIN, Math.min(CT_MAX_KELVIN, temperature.intValue()))
     int mireds = kelvinToMireds(kelvin)
     int transitionTenths = duration != null ? Math.max(0, duration.intValue() * 10) : 0
@@ -737,13 +734,6 @@ void setColorTemperature(BigDecimal temperature, BigDecimal level = null, BigDec
 
     markColorMode("CT")
     sendZigbeeCommands(cmds)
-}
-
-void setColorTemperature(Number temperature, Number level = null, Number duration = null) {
-    setColorTemperature(
-        temperature as BigDecimal,
-        level == null ? (BigDecimal) null : (level as BigDecimal),
-        duration == null ? (BigDecimal) null : (duration as BigDecimal))
 }
 
 // Custom Commands
