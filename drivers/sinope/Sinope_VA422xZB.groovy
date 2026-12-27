@@ -32,6 +32,8 @@
  * v0.0.12 Trace-log unhandled ZDO and ZHA global frames
  * v0.0.14 Zone status notifications in the short form no longer throw
  * v0.0.15 A valve report is digital only when it is the value a command asked for
+ * v0.0.17 Turning the flow meter off also stops its reports and the abnormal flow action; a minimum change of 0
+ *         is sent as 1; flow settings are read back after a write, with a warning when they differ or are refused
  *
  */
 
@@ -40,7 +42,7 @@ import groovy.transform.CompileStatic
 import java.util.concurrent.ConcurrentHashMap
 import hubitat.zigbee.clusters.iaszone.ZoneStatus
 
-@Field static final String CODE_VERSION = "0.0.16"
+@Field static final String CODE_VERSION = "0.0.17"
 
 // The values commands asked for, for the event type (shared block digital-type).
 @Field static final ConcurrentHashMap<String, Map> DIGITAL_EXPECTED = new ConcurrentHashMap<>()
@@ -76,9 +78,9 @@ metadata {
             input(name: "prefPowerSourceSchedule", type: "number", title: "Power source poll rate (in minutes)", required: true, defaultValue: 5)
             input(name: "prefBatteryAlarmSchedule", type: "number", title: "Battery alarm state poll rate (in hours)", required: true, defaultValue: 1)
             input(name: "prefFlowSensorType", type: "enum", title: "Flow Sensor Configuration (FS422X)", options: ["off": "Disabled (default)", "3/4": "3/4 inch (FS4220)", "1": "1 inch (FS4221)"], defaultValue: "off", required: true, submitOnChange: true)
-            if (prefFlowSensorType != "off") {
-                input(name: "prefMinVolumeChange", type: "number", title: "Volume", description: "Minimum change (in mL) to trigger water volume auto reporting", defaultValue: 100, range: "0..1000")
-                input(name: "prefMinRateChange", type: "number", title: "Flow Rate", description: "Minimum change (in mL/h) to trigger flow rate auto reporting", defaultValue: 1, range: "0..1000")
+            if (prefFlowSensorType && prefFlowSensorType != "off") {
+                input(name: "prefMinVolumeChange", type: "number", title: "Volume", description: "Minimum change (in mL) to trigger water volume auto reporting", defaultValue: 100, range: "1..1000")
+                input(name: "prefMinRateChange", type: "number", title: "Flow Rate", description: "Minimum change (in mL/h) to trigger flow rate auto reporting", defaultValue: 1, range: "1..1000")
                 input(name: "prefAbnormalFlowAction", type: "enum", title: "Abnormal Flow Action", options: ["off": "No action", "alert": "Send alert", "close": "Close valve and send alert"], defaultValue: "off", required: false)
                 input(name: "prefAbnormalFlowDuration", type: "number", title: "Abnormal Flow Duration (s)", range: "900..86400", defaultValue: 3600)
             }
@@ -111,7 +113,8 @@ metadata {
 @Field static final Map constPowerSources = ["00": "unknown", "01": "mains", "02": "mains", "03": "battery", "04": "dc", "05": "emergency", "06": "emergency",
                                              "80": "unknown", "81": "mains", "82": "mains", "83": "battery", "84": "dc", "85": "emergency", "86": "emergency" ]
 
-@Field static final Map constAbnormalFlowActions = [ "0000": "off", "0001": "alert", "0003": "close", "off": "0000", "alert": "0001", "close": "0003"]
+// Community sources disagree on 0001: "send alert" or "close valve".
+@Field static final Map<String, String> ABNORMAL_FLOW_ACTIONS = ["off": "0000", "alert": "0001", "close": "0003"]
 
 // Guards against divide-by-zero in the flow-rate computation.
 @Field static final float constMinVolumeDiff = 0.0001f
@@ -172,7 +175,9 @@ void configure() {
 
     cmds += zigbee.configureReporting(0xFF01, 0x0200, DataType.BITMAP32, 3600, 7200, 1, [mfgCode: "0x119C"])      // status/alarm
 
-    cmds += configureFlowSensor(prefFlowSensorType)
+    cmds += configureFlowMeter()
+    cmds += configureFlowReporting()
+    cmds += configureAbnormalFlow()
 
     sendZigbeeCommands(cmds)
 
@@ -258,6 +263,12 @@ void parse(String description) {
         logTrace("Unhandled ZDO command: cluster=${descMap.clusterId} command=${descMap.command} value=${descMap.value} data=${descMap.data}")
     } else if (descMap.profileId == "0104" && descMap.clusterId != null) {
         // ZigBee Home Automation (ZHA) global command
+        if (descMap.clusterId == "FF01" && descMap.command == "04" && descMap.data && descMap.data[0] != "00") {
+            // Write Attributes Response: status, then the attribute it refused, low byte first
+            String refused = descMap.data.size() >= 3 ? "${descMap.data[2]}${descMap.data[1]}" : "unknown"
+            logWarn("The valve refused a setting: attribute ${refused}, status ${descMap.data[0]}")
+            return
+        }
         logTrace("Unhandled ZHA global command: cluster=${descMap.clusterId} command=${descMap.command} value=${descMap.value} data=${descMap.data}")
     } else if (description?.startsWith('enroll request')) {
         logRx "Received enroll request"
@@ -444,13 +455,20 @@ private void parseAttributeReport(Map descMap) {
                 case "0241": // valve countdown
                 case "0250": // power source
                 case "0251": // emergency power source
-                case "0252": // abnormal flow duration
-                case "0253": // abnormal flow action
                     logRx("Manufacturer specific attribute report: ${descMap}")
                     break
 
                 case "0240":
-                    logRx("Pipe diameter attribute - ${descMap}")
+                    checkFlowSetting("Flow meter calibration", encodeFlowMeter(selectedFlowMeter()), descMap.value)
+                    break
+
+                case "0252":
+                    // not written without a flow meter
+                    if (isFlowSensorEnabled()) checkFlowSetting("Abnormal flow duration", String.format("%08X", abnormalFlowDuration()), descMap.value)
+                    break
+
+                case "0253":
+                    checkFlowSetting("Abnormal flow action", abnormalFlowAction(), descMap.value)
                     break
 
                 default:
@@ -616,9 +634,8 @@ private static int hexToSignedInt16(String hex) {
 }
 
 private boolean isFlowSensorEnabled() {
-    return prefFlowSensorType != "off"
+    return (prefFlowSensorType ?: "off") != "off"
 }
-
 
 // Flow meter calibration, written to 0xFF01/0x0240. "off" is the setting for no meter.
 @Field static final Map<String, Map<String, Integer>> FLOW_METERS = [
@@ -635,34 +652,67 @@ private static String encodeFlowMeter(Map<String, Integer> meter) {
     }.join("")
 }
 
-private List<String> configureFlowSensor(String flowSensorDiameter) {
+private Map<String, Integer> selectedFlowMeter() {
+    return FLOW_METERS[prefFlowSensorType ?: "off"]
+}
+
+private int abnormalFlowDuration() {
+    return (prefAbnormalFlowDuration ?: 3600) as int
+}
+
+private String abnormalFlowAction() {
+    return isFlowSensorEnabled() ? ABNORMAL_FLOW_ACTIONS[prefAbnormalFlowAction ?: "off"] : "0000"
+}
+
+// The hub sends a change of 0 as an empty field, so 1 is the smallest.
+@CompileStatic
+private static int minimumChange(Object setting, int whenUnset) {
+    return setting == null ? whenUnset : Math.max(1, setting as int)
+}
+
+private List<String> configureFlowMeter() {
     List<String> cmds = []
+    cmds += zigbee.writeAttribute(0xFF01, 0x0240, DataType.ARRAY, encodeFlowMeter(selectedFlowMeter()), [mfgCode: "0x119C"])
+    cmds += zigbee.readAttribute(0xFF01, 0x0240, [mfgCode: "0x119C"])
+    return cmds
+}
 
-    // Support for FS422x (if attached)
-    Map<String, Integer> meter = FLOW_METERS[flowSensorDiameter]
-    if (meter == null) {
-        logError("Invalid Flow Sensor selection - ${flowSensorDiameter}")
-        return cmds
-    }
-
-    cmds += zigbee.writeAttribute(0xFF01, 0x0240, DataType.ARRAY, encodeFlowMeter(meter), [mfgCode: "0x119C"])
-
-    if (flowSensorDiameter != "off") {
-        // Read volume and flow rate directly from the device.
-        cmds += zigbee.configureReporting(0x0702, 0x0000, DataType.UINT48, 0, 1800, (int) (prefMinVolumeChange ?: 100)) // volume delivered (in ml)
-        cmds += zigbee.configureReporting(0x0702, 0x0400, DataType.INT24, 5, 300, (int) (prefMinRateChange ?: 1))     // flow rate in mL/h
+private List<String> configureFlowReporting() {
+    List<String> cmds = []
+    if (isFlowSensorEnabled()) {
+        cmds += zigbee.configureReporting(0x0702, 0x0000, DataType.UINT48, 0, 1800, minimumChange(prefMinVolumeChange, 100)) // volume delivered (in ml)
+        cmds += zigbee.configureReporting(0x0702, 0x0400, DataType.INT24, 5, 300, minimumChange(prefMinRateChange, 1))       // flow rate in mL/h
         //cmds += zigbee.configureReporting(0x0404, 0x0000, DataType.UINT16, 30, 600, 1) // dormant - reference-standard flow source, validate on-premise
+    } else {
+        // a maximum of 0xFFFF turns a report off
+        cmds += zigbee.configureReporting(0x0702, 0x0000, DataType.UINT48, 0, 0xFFFF, 1)
+        cmds += zigbee.configureReporting(0x0702, 0x0400, DataType.INT24, 0, 0xFFFF, 1)
+    }
+    return cmds
+}
 
-        // Abnormal flow detection setup
-        cmds += zigbee.writeAttribute(0xFF01, 0x0252, DataType.UINT32, (int) (prefAbnormalFlowDuration ?: 3600), [mfgCode: "0x119C"])
-        cmds += zigbee.writeAttribute(0xFF01, 0x0253, DataType.BITMAP16, zigbee.swapOctets(constAbnormalFlowActions[prefAbnormalFlowAction ?: "off"]), [mfgCode: "0x119C"])
-
+private List<String> configureAbnormalFlow() {
+    List<String> cmds = []
+    if (isFlowSensorEnabled()) {
+        cmds += zigbee.writeAttribute(0xFF01, 0x0252, DataType.UINT32, abnormalFlowDuration(), [mfgCode: "0x119C"])
+        cmds += zigbee.readAttribute(0xFF01, 0x0252, [mfgCode: "0x119C"])
+    }
+    cmds += zigbee.writeAttribute(0xFF01, 0x0253, DataType.BITMAP16, zigbee.swapOctets(abnormalFlowAction()), [mfgCode: "0x119C"])
+    cmds += zigbee.readAttribute(0xFF01, 0x0253, [mfgCode: "0x119C"])
+    if (isFlowSensorEnabled()) {
         // IAS zone setup for water leak detection
         cmds += zigbee.enrollResponse()
         cmds += zigbee.readAttribute(0x0500, 0x0000)
     }
-
     return cmds
+}
+
+private void checkFlowSetting(String name, String expected, String actual) {
+    if (expected.equalsIgnoreCase(actual)) {
+        logRx("${name} read back as set: ${actual}")
+    } else {
+        logWarn("${name} on the valve is ${actual}, the settings ask for ${expected}")
+    }
 }
 
 void logsOff() {
