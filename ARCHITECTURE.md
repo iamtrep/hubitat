@@ -460,6 +460,17 @@ Leave it off when each instance is one independent use (HumidityFanController, S
 
 ## Drivers
 
+### Driver design principles
+
+- **A driver translates.** It turns device messages into attributes, and commands and preferences into device messages. Schedules, rules and history belong to apps.
+- **Leave derived values to apps.** If an app can compute a value from the driver's attributes (daily totals, cost, averages), the driver doesn't. A conversion an attribute needs, such as units or battery voltage to percent, belongs in the driver.
+- **Report what the device reports.** Don't correct or complete a reading. When a meter restarts, `energy` restarts, and whoever uses the history handles the drop.
+- **Use the device's own function when it has one.** Don't rebuild it in the driver.
+- **`state` is expendable, and attributes aren't storage.** A driver switch clears `state`. ([Driver switch](docs/hubitat-platform-devices.md#driver-switch)) Keep there only what `configure()`, `refresh()` or the next messages rebuild, and keep no running totals in either. Metadata goes in data values, the user's choices in preferences.
+  - Exception: pairing keys and tokens may live in `state`, encrypted as the *Secrets* section describes. The device or account is then paired again after a driver switch; the driver's README says so.
+- **Use a capability only for its documented or widely accepted purpose.** Apps offer devices by capability, so a wrong one puts the device in the wrong lists. A thermostat's keypad lock is a custom attribute and command, not `Lock`. A value sent to the device is a preference or a custom command, not `Notification`.
+- **Prefer the simpler driver.** Add a preference, attribute or command when someone needs it.
+
 ### Driver lifecycle
 
 The platform defines what `configure()`, `initialize()`, `refresh()`, and `deviceTypeUpdated()` mean. Two project-specific rules:
@@ -521,6 +532,8 @@ Avoid these unless there is a deliberate, documented exception:
 - storing transient per-scan or per-request data in `state` instead of `@Field static`
 - omitting `volatile` on `@Field static` fields read by concurrent endpoint handlers
 - treating `state` as the place for device metadata that belongs in `updateDataValue`
+- keeping in a driver's `state` anything the user would miss after a driver switch, other than pairing keys and tokens
+- computing in a driver what an app can derive from its attributes
 - omitting `mfgCode` on manufacturer-specific Zigbee cluster operations
 - reconfiguring a Zigbee device from `initialize()` on every hub startup
 - a scheduled handler, event handler, callback or `parse()` that can block longer than a few seconds (see *Shared hub resources*)
