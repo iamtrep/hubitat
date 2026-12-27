@@ -21,7 +21,7 @@
  *            On/Off commands rather than power reports, and metering-only mode (0x0050);
  *            firmware before 1.00.63 accepts writes to them and ignores them.
  *
- *  v0.0.14 An unchanged switch state is reported every hour instead of every 10 minutes
+ *  v0.0.16 The On-to-Off and Off-to-On delay settings are removed: they were the plug's countdown timers
  */
 
 import groovy.transform.Field
@@ -32,7 +32,7 @@ import hubitat.zigbee.zcl.DataType
 import java.math.RoundingMode
 import java.util.concurrent.ConcurrentHashMap
 
-@Field static final String CODE_VERSION = "0.0.15"
+@Field static final String CODE_VERSION = "0.0.16"
 
 // The values commands asked for, for the event type (shared block digital-type).
 @Field static final ConcurrentHashMap<String, Map> DIGITAL_EXPECTED = new ConcurrentHashMap<>()
@@ -61,8 +61,8 @@ import java.util.concurrent.ConcurrentHashMap
 
 // Mfg proprietary attributes (Gen2)
 @Field static final int ATTR_MFG_RESET_ENERGY       = 0x0000
-@Field static final int ATTR_MFG_ON_TO_OFF_DELAY    = 0x0001
-@Field static final int ATTR_MFG_OFF_TO_ON_DELAY    = 0x0002
+@Field static final int ATTR_MFG_COUNTDOWN_TO_OFF   = 0x0001
+@Field static final int ATTR_MFG_COUNTDOWN_TO_ON    = 0x0002
 @Field static final int ATTR_MFG_LED_BRIGHTNESS     = 0x0010      // Gen2: on FF03
 @Field static final int ATTR_MFG_ALLOW_BIND         = 0x0020
 // Gen3 relocated LED brightness to genBasic (0x0000) attr 0xFF01, mfg 0x1407
@@ -188,14 +188,6 @@ metadata {
                   options: constPowerRestoreOpts, defaultValue: 0xFF,
                   description: "State the outlet returns to when power is restored.")
 
-            input(name: "prefOnToOffDelay", type: "number", title: "<b>On-to-Off Delay (seconds)</b>",
-                  range: "0..7200", defaultValue: 0,
-                  description: "When commanded off, wait this many seconds before opening the relay. 0 = disabled.")
-
-            input(name: "prefOffToOnDelay", type: "number", title: "<b>Off-to-On Delay (seconds)</b>",
-                  range: "0..7200", defaultValue: 0,
-                  description: "When commanded on, wait this many seconds before closing the relay. 0 = disabled.")
-
             if (device && isGen3()) {
                 // No default: Gen3 firmware 1.00.56+ ships at 2% and keeps its own value,
                 // so an empty setting leaves the plug alone.
@@ -295,12 +287,6 @@ void updated() {
     cmds += zigbee.writeAttribute(zigbee.ON_OFF_CLUSTER, ATTR_POWER_RESTORE, DataType.ENUM8, powerRestore)
 
     String mfg = mfgCode()
-    int onToOff = intSetting(settings.prefOnToOffDelay, 0)
-    cmds += zigbee.writeAttribute(CLUSTER_MFG, ATTR_MFG_ON_TO_OFF_DELAY, DataType.UINT16, onToOff, [mfgCode: mfg])
-
-    int offToOn = intSetting(settings.prefOffToOnDelay, 0)
-    cmds += zigbee.writeAttribute(CLUSTER_MFG, ATTR_MFG_OFF_TO_ON_DELAY, DataType.UINT16, offToOn, [mfgCode: mfg])
-
     if (isGen3()) {
         if (settings.prefLedBrightness != null) cmds += ledBrightnessWrite(intSetting(settings.prefLedBrightness, 2))
         cmds += zigbee.writeAttribute(CLUSTER_MFG, ATTR_MFG_POWER_RISE_THRESHOLD, DataType.UINT16,
@@ -346,6 +332,13 @@ void configure() {
     state.remove("isDigital")  // left by versions before the digital-type block
 
     List<String> cmds = []
+
+    // The two delay settings removed in 0.0.16 were the plug's countdown timers: clear the ones that were set.
+    [prefOnToOffDelay: ATTR_MFG_COUNTDOWN_TO_OFF, prefOffToOnDelay: ATTR_MFG_COUNTDOWN_TO_ON].each { String name, int attr ->
+        if (settings[name] == null) return
+        if (intSetting(settings[name], 0) > 0) cmds += zigbee.writeAttribute(CLUSTER_MFG, attr, DataType.UINT16, 0, [mfgCode: mfgCode()])
+        device.removeSetting(name)
+    }
 
     int minInterval = intSetting(settings.prefReportingMin, 10)
     int maxInterval = intSetting(settings.prefReportingMax, 3600)
@@ -749,18 +742,6 @@ private void handleMeteringCluster(Map descMap) {
 
 private void handleMfgCluster(Map descMap) {
     switch (descMap.attrId) {
-        case "0001": // on-to-off delay
-            int raw = Integer.parseInt(descMap.value, 16)
-            device.updateSetting("prefOnToOffDelay", [value: raw, type: "number"])
-            logRx "on-to-off delay is ${raw}s"
-            return
-
-        case "0002": // off-to-on delay
-            int raw = Integer.parseInt(descMap.value, 16)
-            device.updateSetting("prefOffToOnDelay", [value: raw, type: "number"])
-            logRx "off-to-on delay is ${raw}s"
-            return
-
         case "0010": // led brightness
             int raw = Integer.parseInt(descMap.value, 16)
             device.updateSetting("prefLedBrightness", [value: raw, type: "number"])

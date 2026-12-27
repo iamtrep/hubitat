@@ -36,7 +36,7 @@ import hubitat.zigbee.zcl.DataType
 import java.math.RoundingMode
 import java.util.concurrent.ConcurrentHashMap
 
-@Field static final String CODE_VERSION = "0.0.8"
+@Field static final String CODE_VERSION = "0.0.9"
 
 // The values commands asked for, for the event type (shared block digital-type).
 @Field static final ConcurrentHashMap<String, Map> DIGITAL_EXPECTED = new ConcurrentHashMap<>()
@@ -737,7 +737,9 @@ void checkPresence() {
     long lastRx = (state.lastRx ?: 0) as long
     if (lastRx == 0) return
     int intervalMin = intSetting(settings.prefHealthCheckInterval, 0)
-    long thresholdMs = (intervalMin as long) * 60000L * PRESENT_THRESHOLD
+    // An idle plug may only send its hourly report, so allow for one lost before calling it offline.
+    int heartbeatMin = Math.min(3600, intSetting(settings.prefReportingMax, 3600)).intdiv(60)
+    long thresholdMs = Math.max(intervalMin * PRESENT_THRESHOLD, heartbeatMin * 2 + 5) * 60000L
     long silenceMs = now() - lastRx
     if (silenceMs > thresholdMs && device.currentValue("healthStatus") != "offline") {
         sendEvent(name: "healthStatus", value: "offline", descriptionText: "${device.displayName} is offline")

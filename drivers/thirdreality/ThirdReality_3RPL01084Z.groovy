@@ -16,7 +16,7 @@
 import groovy.transform.Field
 import groovy.transform.CompileStatic
 
-@Field static final String CODE_VERSION = "0.2.12"
+@Field static final String CODE_VERSION = "0.2.13"
 
 // Custom cluster for radar config and TVOC
 @Field static final int CLUSTER_RADAR = 0x042E
@@ -92,9 +92,9 @@ metadata {
     }
 
     preferences {
-        input name: "detectDistance", type: "enum", title: "Detection Distance (m)",
-            options: ["1": "1 m", "2": "2 m", "3": "3 m", "4": "4 m (default)", "5": "5 m", "6": "6 m"],
-            defaultValue: "4", description: "mmWave radar effective detection range (1-6 meters)"
+        input name: "detectDistance", type: "enum", title: "Detection Distance Level",
+            options: ["1": "1 (shortest)", "2": "2", "3": "3", "4": "4 (default)", "5": "5", "6": "6 (longest)"],
+            defaultValue: "4", description: "How far the radar detects, as one of the sensor's six levels"
 
         input name: "presenceSensitivity", type: "number", title: "Presence Sensitivity",
             defaultValue: 10, range: "0..20",
@@ -121,7 +121,7 @@ metadata {
 
         input name: "onLevel", type: "number", title: "Power-on Level (%)",
             range: "1..100", required: false,
-            description: "Level when turned on from off (blank = device default / previous level)"
+            description: "Level when turned on from off (blank = previous level)"
 
         input name: "startUpLevel", type: "number", title: "Start-up Level (%) after power restore",
             range: "0..100", required: false,
@@ -129,7 +129,7 @@ metadata {
 
         input name: "onTransitionTime", type: "number", title: "On/Off Transition Time (seconds)",
             range: "0..30", defaultValue: 0,
-            description: "Default fade time for on/off and level changes"
+            description: "Fade time for on/off, and for level changes that give no duration"
 
         input name: "startUpColorTempK", type: "number", title: "Start-up Color Temperature (K)",
             range: "${CT_MIN_KELVIN}..${CT_MAX_KELVIN}", required: false,
@@ -148,16 +148,22 @@ metadata {
 void installed() {
     logDebug "installed()"
     state.codeVersion = CODE_VERSION
-    updated()
+    applySettings(false)
 }
 
 void updated() {
     logDebug "updated()"
+    applySettings(true)
+}
+
+// @param saved true when the user saved the settings: a blank one then clears the sensor's value. On an install or a
+//              driver switch it only means that the sensor has not been read yet.
+private void applySettings(boolean saved) {
     unschedule()
 
     if (debugEnable || traceEnable) runIn(1800, "logsOff")
 
-    List<String> cmds = buildPreferenceWrites()
+    List<String> cmds = buildPreferenceWrites(saved)
     if (cmds) sendZigbeeCommands(cmds)
 
     runInMillis(1000, "configure")
@@ -165,7 +171,7 @@ void updated() {
 
 void deviceTypeUpdated() {
     logDebug "driver change detected"
-    updated()
+    applySettings(false)
 }
 
 void logsOff() {
@@ -174,7 +180,7 @@ void logsOff() {
     logWarn "debug and trace logging disabled"
 }
 
-private List<String> buildPreferenceWrites() {
+private List<String> buildPreferenceWrites(boolean clearBlank) {
     List<String> cmds = []
 
     Integer dist = toIntOrNull(settings.detectDistance)
@@ -205,6 +211,8 @@ private List<String> buildPreferenceWrites() {
         int pct = Math.max(1, Math.min(100, onLvl))
         int raw = Math.max(1, Math.min(254, Math.round(pct * 2.54) as int))
         cmds += zigbee.writeAttribute(0x0008, ATTR_ON_LEVEL, DataType.UINT8, raw)
+    } else if (clearBlank) {
+        cmds += zigbee.writeAttribute(0x0008, ATTR_ON_LEVEL, DataType.UINT8, 0xFF)
     }
 
     Integer suLvl = toIntOrNull(settings.startUpLevel)
@@ -212,6 +220,8 @@ private List<String> buildPreferenceWrites() {
         int pct = Math.max(0, Math.min(100, suLvl))
         int raw = pct == 0 ? 0 : Math.min(254, Math.round(pct * 2.54) as int)
         cmds += zigbee.writeAttribute(0x0008, ATTR_STARTUP_LEVEL, DataType.UINT8, raw)
+    } else if (clearBlank) {
+        cmds += zigbee.writeAttribute(0x0008, ATTR_STARTUP_LEVEL, DataType.UINT8, 0xFF)
     }
 
     Integer tt = toIntOrNull(settings.onTransitionTime)
@@ -224,6 +234,8 @@ private List<String> buildPreferenceWrites() {
     if (ctK != null) {
         int kelvin = Math.max(CT_MIN_KELVIN, Math.min(CT_MAX_KELVIN, ctK))
         cmds += zigbee.writeAttribute(0x0300, ATTR_STARTUP_CT_MIREDS, DataType.UINT16, kelvinToMireds(kelvin))
+    } else if (clearBlank) {
+        cmds += zigbee.writeAttribute(0x0300, ATTR_STARTUP_CT_MIREDS, DataType.UINT16, 0xFFFF)
     }
 
     return cmds
@@ -320,6 +332,7 @@ void parse(String description) {
             add.cluster = descMap.cluster
             parseAttributeReport(add)
         }
+        if (descMap.cluster == "0300") updateColorName(descMap)
     } else if (descMap.profileId == "0000") {
         logTrace "Unhandled ZDO command: cluster=${descMap.clusterId} command=${descMap.command}"
     } else if (descMap.profileId == "0104" && descMap.clusterId != null) {
@@ -452,7 +465,6 @@ private Map parseColorAttribute(Map descMap) {
             map.value = hue
             map.unit = "%"
             map.descriptionText = "${device.displayName} hue is ${hue}%"
-            sendColorNameEvent(hue)
             sendColorEvent(hue, null)
             break
 
@@ -462,7 +474,6 @@ private Map parseColorAttribute(Map descMap) {
             map.value = saturation
             map.unit = "%"
             map.descriptionText = "${device.displayName} saturation is ${saturation}%"
-            sendColorNameEvent(null, saturation)
             sendColorEvent(null, saturation)
             break
 
@@ -476,7 +487,6 @@ private Map parseColorAttribute(Map descMap) {
             map.value = kelvin
             map.unit = "K"
             map.descriptionText = "${device.displayName} color temperature is ${kelvin}K"
-            sendColorTempName(kelvin)
             break
 
         case "0008":   // ColorMode (0=HS, 1=xy, 2=CT)
@@ -502,13 +512,28 @@ private Map parseColorAttribute(Map descMap) {
     return map
 }
 
-private void sendColorNameEvent(Integer hue, Integer sat = null) {
+// Name the light's color from the mode it is in. The sensor answers with hue, color temperature and mode together,
+// and an event is not readable right after it is sent, so this message's own values come first.
+private void updateColorName(Map descMap) {
+    Map<String, Integer> got = [:]
+    ([descMap] + (descMap.additionalAttrs ?: [])).each { Map a ->
+        if (a.value != null) got[a.attrId as String] = Integer.parseInt(a.value as String, 16)
+    }
+    Integer rawMode = got["4001"] != null ? got["4001"] : got["0008"]
+    String mode = rawMode != null ? (rawMode == 2 ? "CT" : "RGB") : device.currentValue("colorMode")
+    Integer mireds = got["0007"]
+    Integer kelvin = (mireds != null && mireds > 0 && mireds != 0xFFFF) ? miredsToKelvin(mireds) : device.currentValue("colorTemperature") as Integer
+    Integer hue = got["0000"] != null ? Math.round(got["0000"] / 254 * 100) as int : device.currentValue("hue") as Integer
+    Integer sat = got["0001"] != null ? Math.round(got["0001"] / 254 * 100) as int : device.currentValue("saturation") as Integer
+
     String colorName
-    if (sat == 0 || (sat == null && device.currentValue("saturation") == 0)) {
+    if (mode == "CT") {
+        if (kelvin == null) return
+        colorName = colorTempName(kelvin)
+    } else if (sat == 0) {
         colorName = "White"
-    } else if (hue == null) {
-        return
     } else {
+        if (hue == null) return
         colorName = colorRGBName.find { k, v -> hue < k }?.value ?: "Red"
     }
     if (colorName == device.currentValue("colorName")) return
@@ -612,17 +637,18 @@ void off() {
     sendZigbeeCommands(cmds)
 }
 
-void setLevel(BigDecimal level, BigDecimal duration = 0) {
+void setLevel(BigDecimal level, BigDecimal duration = null) {
     logDebug "setLevel(${level}, ${duration})"
+    BigDecimal seconds = duration != null ? duration : ((toIntOrNull(settings.onTransitionTime) ?: 0) as BigDecimal)
     List<String> cmds = []
-    cmds += zigbee.setLevel(level.intValue(), duration.intValue())
+    cmds += zigbee.setLevel(level.intValue(), Math.max(0, (seconds * 10).intValue()))   // the helper takes tenths
     cmds += zigbee.readAttribute(0x0008, 0x0000)
     cmds += zigbee.readAttribute(0x0006, 0x0000)  // setLevel(0) turns off; setLevel(>0) from off turns on
     sendZigbeeCommands(cmds)
 }
 
-void setLevel(Number level, Number duration = 0) {
-    setLevel(level as BigDecimal, duration as BigDecimal)
+void setLevel(Number level, Number duration = null) {
+    setLevel(level as BigDecimal, duration == null ? (BigDecimal) null : (duration as BigDecimal))
 }
 
 void startLevelChange(String direction) {
@@ -786,15 +812,12 @@ private void sendColorEvent(Integer newHue, Integer newSat) {
     sendEvent(name: "color", value: hex, descriptionText: "${device.displayName} color is ${hex}")
 }
 
-private void sendColorTempName(int kelvin) {
-    String name = (kelvin < 2700) ? "Soft White"
+private static String colorTempName(int kelvin) {
+    return (kelvin < 2700) ? "Soft White"
                 : (kelvin < 3500) ? "Warm White"
                 : (kelvin < 4500) ? "Neutral White"
                 : (kelvin < 5500) ? "Cool White"
                 : "Daylight"
-    if (name == device.currentValue("colorName")) return
-    sendEvent(name: "colorName", value: name,
-              descriptionText: "${device.displayName} color is ${name}")
 }
 
 // ── Logging ───────────────────────────────────────────────────────────

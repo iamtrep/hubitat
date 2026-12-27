@@ -23,8 +23,7 @@ Remaining work.
       writes (status 00, no 0x86) and read back. The "pre-1.00.35" note is unsourced lore — works
       on lower counters. Also: device auto-reports F001-F007; F001 (write-only calibrate) has no
       read handler and logs "Unknown radar cluster attribute F001" (cosmetic).
-- [ ] Confirm the detect-distance unit label — Z2M names F002 `presenceSensorDetectDistanceLevel`
-      (a level 1-6), but the pref is labelled "meters". Likely mislabelled; reword to "level".
+- [x] Detect distance (F002) is labelled as a level 1-6, as in Z2M's `presenceSensorDetectDistanceLevel` (0.2.13).
 
 ## Validation
 - [ ] Exercise updated()/Save Preferences end-to-end (covers the non-numeric setting
