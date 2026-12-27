@@ -12,6 +12,7 @@ Hubitat Elevation drivers for Sinopé Zigbee devices.
 - `Sinope_DM2500ZB.groovy` — **Sinope Dimmer (DM2500ZB)**: Zigbee dimmer switch
 - `Sinope_RM3250ZB.groovy` — **Sinope Load Controller (RM3250ZB)**: Zigbee 50A load controller with energy meter
 - `Sinope_RM3500ZB.groovy` — **Sinope Water Heater Controller (RM3500ZB)**: Zigbee water heater controller with energy meter, water temperature and leak sensor
+- `Sinope_SP2600ZB.groovy` — **Sinope Smart Plug (SP2600ZB)**: Zigbee smart plug with power and energy metering (SP2600ZB, SP2610ZB). Prototype, not yet run on a device; reports from owners are welcome
 - `Sinope_SW2500ZB.groovy` — **Sinope Switch (SW2500ZB)**: Zigbee on/off switch
 - `Sinope_TH112xZB.groovy` — **Sinope Thermostat (TH112xZB)**: Zigbee line-voltage thermostat (TH1123ZB, TH1124ZB and their G2 versions)
 - `Sinope_TH13X0ZB.groovy` — **Sinope Floor Thermostat (TH13X0ZB)**: Zigbee floor-heating thermostat (TH1300ZB, TH1320ZB-04)
@@ -20,8 +21,9 @@ Hubitat Elevation drivers for Sinopé Zigbee devices.
 
 The RM3250ZB and RM3500ZB drivers are not in HPM: install them from their import URLs. The HPM package "Zigbee Driver for Sinope device" by Samuel C Auclair also covers these two devices and the TH1123ZB / TH1124ZB thermostats.
 
-The TH1400ZB driver is not in the Sinopé package. In HPM, choose Install, then From a URL, and enter:
+The SP2600ZB and TH1400ZB drivers are not in the Sinopé package. In HPM, choose Install, then From a URL, and enter the one for your device:
 
+    https://raw.githubusercontent.com/hubitrep/hubitat/refs/heads/main/sinope/packageManifest-SP2600ZB.json
     https://raw.githubusercontent.com/hubitrep/hubitat/refs/heads/main/sinope/packageManifest-TH1400ZB.json
 
 ## Thermostat display backlight
