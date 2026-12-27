@@ -188,17 +188,11 @@ metadata {
                   options: constPowerRestoreOpts, defaultValue: 0xFF,
                   description: "State the outlet returns to when power is restored.")
 
-            if (device && isGen3()) {
-                // No default: Gen3 firmware 1.00.56+ ships at 2% and keeps its own value,
-                // so an empty setting leaves the plug alone.
-                input(name: "prefLedBrightness", type: "number", title: "<b>LED Brightness</b>",
-                      range: "0..100",
-                      description: "Indicator LED brightness (0-100%). Leave empty to keep the plug's own setting.")
-            } else {
-                input(name: "prefLedBrightness", type: "number", title: "<b>LED Brightness</b>",
-                      range: "0..100", defaultValue: 100,
-                      description: "Indicator LED brightness (0-100%).")
-            }
+            // No default: the hub would apply it to every model, whatever the condition around the input. Gen3 firmware
+            // 1.00.56+ ships at 2% and keeps its own value, so an empty setting leaves that plug alone.
+            input(name: "prefLedBrightness", type: "number", title: "<b>LED Brightness</b>",
+                  range: "0..100",
+                  description: "Indicator LED brightness (0-100%). When empty, a Gen2 plug is set to 100 and a Gen3 plug keeps its own setting.")
 
             input(name: "prefDisableOnOff", type: "bool", title: "<b>Disable Power Commands</b>",
                   defaultValue: false,
