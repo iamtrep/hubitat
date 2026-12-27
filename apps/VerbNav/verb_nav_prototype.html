@@ -442,7 +442,7 @@ function renderHeader(){
     const t=parseFloat(S.raw.temp); const cls=t<55?'ok':t<70?'warn':'crit';
     badges+=`<span class="hbadge ${cls}">${t.toFixed(1)}°C</span>`;
   }
-  if(S.hubBase) badges+=`<span class="hbadge" style="cursor:pointer" onclick="showConfig()" title="Change hub IP">${S.hubIp}</span>`;
+  if(S.hubBase) badges+=`<span class="hbadge" style="cursor:pointer" onclick="showConfig()" title="Change hub IP">${h(S.hubIp)}</span>`;
   else badges+=`<span class="hbadge">on-hub</span>`;
   document.getElementById('hubBadges').innerHTML=badges;
 }
@@ -605,7 +605,7 @@ function openDeviceDetail(id){
 
   // Cross-verb links
   html+='<div class="dp-section"><h4>Navigate</h4>';
-  html+=`<a class="dp-link" href="#" onclick="switchVerb('monitor');S.monitorDeviceFilter='${h(d.name)}';renderMonitor();return false">◉ View in Monitor</a>`;
+  html+=`<a class="dp-link" href="#" data-device="${h(d.name)}" onclick="switchVerb('monitor');S.monitorDeviceFilter=this.dataset.device;renderMonitor();return false">◉ View in Monitor</a>`;
   if(act.status==='stale'||act.status==='disabled') html+=`<a class="dp-link" href="#" onclick="switchVerb('maintain');return false">⚙ View in Maintain</a>`;
   html+=`<a class="dp-link" href="${hubLink('/device/edit/'+d.id)}" target="_blank">↗ Open on Hub</a>`;
   html+='</div>';
