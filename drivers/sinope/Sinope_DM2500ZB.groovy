@@ -50,9 +50,12 @@ metadata {
 
         attribute "deviceTemperature", "number"
         attribute "onTime", "number"
+        // Sinopé keypad lockout (0xFF01/0x0002). true: the paddle no longer controls the load, and each press
+        // still sends button events (smart bulb mode). false: the paddle operates the load.
+        attribute "keypadLock", "enum", ["true", "false"]
 
-        command "keypadLock", [[name: "Disconnect paddle from relay so it no longer operates the load (a.k.a. smart bulb mode - button events are still sent when the paddle is operated)"]]
-        command "keypadUnlock", [[name: "Connect paddle to relay so that the paddle will operate the load."]]
+        command "keypadLock", [[name: "Smart bulb mode: the paddle no longer controls the load and each press sends button events."]]
+        command "keypadUnlock", [[name: "The paddle operates the load again."]]
 
         command "setOnIntensity", [[name: "onIntensity", type: "NUMBER", description: "Dimmer intensity when switch is turned ON", constraints: ["NUMBER"]]]
 
@@ -63,8 +66,8 @@ metadata {
 
 
         preferences {
-            input(name: "prefKeypadLock", title: "Disconnect paddle from relay", type: "bool", defaultValue: false,
-                  description: "When true, the dimmer paddle will no longer control the load (a.k.a. smart bulb mode)")
+            input(name: "prefKeypadLock", title: "Smart bulb mode (keypad lockout)", type: "bool", defaultValue: false,
+                  description: "On: the paddle no longer controls the load and each press sends button events, for automations such as smart bulbs on an always powered circuit. Off: the paddle operates the load.")
 
             input(name: "prefAutoOffTimer", title: "Auto-off timer", type: "enum", defaultValue: 0, options: constTimerPrefMap,
                   description: "Set the dimmer to turn off automatically after specified amount of time")
@@ -145,7 +148,15 @@ void installed() {
 }
 
 void updated() {
-    // called when preferences are saved.
+    // called when preferences are saved: install and Save converge on initialize()
+    unschedule()
+    initialize()
+    applyPreferences()
+    if (debugEnable || traceEnable) runIn(1800, "logsOff")
+}
+
+// Writes the preferences that are set to the device
+private void applyPreferences() {
     try {
         if (settings.prefKeypadLock != null) {
             settings.prefKeypadLock ? keypadLock() : keypadUnlock()
@@ -175,9 +186,8 @@ void updated() {
             setOffLedIntensity(settings.prefOffLedIntensity as int)
         }
     } catch (Throwable t) {
-        logError("updated() failed: ${t.message}")
+        logError("applyPreferences() failed: ${t.message}")
     }
-    if (debugEnable || traceEnable) runIn(1800, "logsOff")
 }
 
 void uninstalled() {
@@ -186,6 +196,8 @@ void uninstalled() {
 
 void deviceTypeUpdated() {
     logDebug "driver change detected"
+    initialize()
+    applyPreferences()
     configure()
 }
 
@@ -553,13 +565,18 @@ private void parseAttributeReport(Map descMap) {
                 case "0000":
                     // Current level (0-255)
                     Integer dimmerLevel = scaleHexValue(descMap.value)
+                    // reportType runs on every report, dropped ones included (a fade's record covers
+                    // all its steps); only a change carries the type.
+                    String type = reportType("level", dimmerLevel)
                     // Turning on from off reports level 0 before the real level, and a paddle off ends
                     // on 0; level stays at the last on level while off, so a 0 is never published.
+                    // arch:ok send-every-device-report: DM2500ZB firmware ignores its level reporting
+                    // configuration and sends level 0 and the steps of an off fade
                     if (dimmerLevel == 0) {
                         logRx("Level 0 report ignored")
                         return
                     }
-                    if (offFading()) {
+                    if (offFading()) { // arch:ok send-every-device-report: DM2500ZB off fade, as above
                         logRx("Level ${dimmerLevel}% during an off fade ignored")
                         return
                     }
@@ -568,9 +585,6 @@ private void parseAttributeReport(Map descMap) {
                     map.name = "level"
                     map.value = dimmerLevel
                     map.unit = "%"
-                    // reportType runs on every report (a fade's record covers all its steps);
-                    // only a change carries the type.
-                    String type = reportType("level", dimmerLevel)
                     if (changed) map.type = type
                     map.descriptionText = changed
                         ? "Dimmer level was set to ${dimmerLevel}% [${map.type}]"
@@ -609,7 +623,7 @@ private void parseAttributeReport(Map descMap) {
 
         case "FF01": // Manufacturer-specific cluster
             switch (descMap.attrId) {
-                case "0002": // keypad lock
+                case "0002": // keypad lockout: true is smart bulb mode, presses arrive only as button events (0x0054)
                     boolean locked = (descMap.value != "00")
                     map.name = "keypadLock"
                     map.value = locked
@@ -726,6 +740,8 @@ private void parseAttributeReport(Map descMap) {
 
 private void autoConfigure() {
     logVer "Detected driver version change"
+    initialize()
+    applyPreferences()
     configure()
 }
 

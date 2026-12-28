@@ -21,6 +21,12 @@ Hubitat Elevation drivers for Sinopé Zigbee devices.
 
 The RM3250ZB and RM3500ZB drivers are not in HPM: install them from their import URLs. The HPM package "Zigbee Driver for Sinope device" by Samuel C Auclair also covers these two devices and the TH1123ZB / TH1124ZB thermostats.
 
+## Smart bulb mode (SW2500ZB, DM2500ZB)
+
+The **Smart bulb mode (keypad lockout)** preference, and the `keypadLock` and `keypadUnlock` commands, set the device's keypad lockout attribute (Sinopé cluster 0xFF01, attribute 0x0002). The name comes from that attribute, but the paddle is not dead. When it is on, the paddle no longer switches the load, and each press still sends a `pushed`, `held` or `doubleTapped` button event (button 1 is Up, button 2 is Down). The paddle can then drive automations, for example smart bulbs on a circuit that stays powered. Other products call this smart bulb mode, or decoupled or detached mode. The driver's on and off commands, and the dimmer's level command, still go to the device in this mode.
+
+Attribute `keypadLock` is `true` in this mode and `false` when the paddle operates the load. It follows the device's own report, so a change made elsewhere also updates the preference.
+
 ## Thermostat display backlight
 
 The TH112xZB, TH13X0ZB and TH1400ZB drivers set the screen's backlight mode with the **Display backlight** preference or the `setBacklightMode` command. The command also saves the preference, so a mode set by an automation stays until something changes it.

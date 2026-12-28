@@ -371,7 +371,7 @@ private void parseAttributeReport(Map descMap) {
             switch (descMap.attrId) {
                 case "0000":
                     map.name = "level"
-                    map.value = (descMap.value.toDouble() * 100.0 / 255.0).round()
+                    map.value = Math.round(Integer.parseInt(descMap.value, 16) * 100.0d / 255.0d) as int
                     map.unit = "%"
                     map.descriptionText = "Valve is ${map.value}% open"
                    break

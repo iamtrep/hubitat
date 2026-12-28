@@ -796,7 +796,7 @@ void setClockTime() {
     Date thermostatDate = new Date()
     long thermostatTimeSec = thermostatDate.getTime().intdiv(1000)
     int thermostatTimezoneOffsetSec = thermostatDate.getTimezoneOffset() * 60
-    int currentTimeToDisplay = Math.round(thermostatTimeSec - thermostatTimezoneOffsetSec - 946684800) //time from 2000-01-01 00:00
+    int currentTimeToDisplay = (int) (thermostatTimeSec - thermostatTimezoneOffsetSec - 946684800L) //time from 2000-01-01 00:00
 
     List<String> cmds = []
     cmds += zigbee.writeAttribute(0xFF01, 0x0020, 0x23, currentTimeToDisplay, [mfgCode: '0x119C'])
