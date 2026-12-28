@@ -84,6 +84,13 @@ void updated() {
 
 void refresh() { parent?.peakRefresh() }
 
+// No schedules or settings to rebuild: a new version is only logged.
+private void noteVersion() {
+    if (state.version == CODE_VERSION) return
+    logVer "New version: ${CODE_VERSION} (was: ${state.version})"
+    state.version = CODE_VERSION
+}
+
 // Called by the parent with its page's language.
 void setLanguage(String lang) { state.uiLang = lang }
 
@@ -97,7 +104,7 @@ private String tr(String key) {
 // Only the keys present are sent; a key present with a null value clears that attribute.
 // summaryLog, not an attribute, is the summary in English for the log.
 void updatePeak(Map m) {
-    state.version = CODE_VERSION
+    noteVersion()
     String before = device.currentValue("summary") as String
     String summaryLog = m.summaryLog as String
     m.findAll { k, v -> k != "summaryLog" }.each { String k, v ->

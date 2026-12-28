@@ -109,6 +109,11 @@ metadata {
 @Field static final ConcurrentHashMap<String, Long> CONNECT_AT = new ConcurrentHashMap<>()
 @Field static final ConcurrentHashMap<String, Long> STOP_AT = new ConcurrentHashMap<>()
 @Field static final ConcurrentHashMap<String, Long> DOWN_SINCE = new ConcurrentHashMap<>()
+// Per device, in memory for the same reason: whether the device was reported offline for the stream,
+// the failed reconnects in a row, and the delay before the next one.
+@Field static final ConcurrentHashMap<String, Boolean> STREAM_DOWN = new ConcurrentHashMap<>()
+@Field static final ConcurrentHashMap<String, Integer> FAILURES = new ConcurrentHashMap<>()
+@Field static final ConcurrentHashMap<String, Integer> RECONNECT_DELAY = new ConcurrentHashMap<>()
 // Per device: the access token the manager last pushed. Empty after a boot or code push until the
 // manager pushes the next one.
 @Field static final ConcurrentHashMap<String, String> TOKENS = new ConcurrentHashMap<>()
@@ -125,15 +130,21 @@ void updated() {
     if (settings.debugEnable || settings.traceEnable) runIn(DEBUG_LOG_TIMEOUT, "logsOff")
 }
 
-void uninstalled() { closeStream() }
+void uninstalled() { closeStream(); String id = device.id.toString(); [STREAM_DOWN, FAILURES, RECONNECT_DELAY].each { it.remove(id) } }
 
 // Runs at hub start too (capability Initialize).
 void initialize() {
     logDebug "initialize"
     checkVersion(false)
-    state.remove("reconnectDelay")
-    state.remove("streamFailures")
-    DOWN_SINCE.remove(device.id.toString())
+    // Where earlier versions kept them.
+    ["reconnectDelay", "streamFailures", "streamDown"].each { state.remove(it) }
+    String id = device.id.toString()
+    FAILURES.remove(id)
+    RECONNECT_DELAY.remove(id)
+    DOWN_SINCE.remove(id)
+    // After a boot or code push the flag is gone: an offline left by the stream is cleared by the next block heard.
+    if (device.currentValue("healthStatus") == "offline") STREAM_DOWN.put(id, Boolean.TRUE)
+    else STREAM_DOWN.remove(id)
     if (liveEnabled()) {
         // After a boot there is no token yet: the manager's push connects.
         if (TOKENS.get(device.id.toString())) runIn(2, "connectStream")
@@ -217,6 +228,7 @@ void streamToken(String token) {
     if (liveEnabled()) runIn(1, "connectStream")
 }
 
+// From the manager on logout and when Hilo refuses the login: the next login pushes a token again.
 void stopLiveStream() {
     unschedule("connectStream")
     TOKENS.remove(device.id.toString())
@@ -265,13 +277,11 @@ void streamCheck() {
 }
 
 private void streamUp() {
-    DOWN_SINCE.remove(device.id.toString())
-    if (state.streamFailures) {
-        state.remove("streamFailures")
-        state.remove("reconnectDelay")
-    }
-    if (state.streamDown) {
-        state.remove("streamDown")
+    String id = device.id.toString()
+    DOWN_SINCE.remove(id)
+    FAILURES.remove(id)
+    RECONNECT_DELAY.remove(id)
+    if (STREAM_DOWN.remove(id) != null) {
         updateHealth("online", tr("why.streamBack", [:], "en"), tr("why.streamBack"))
     }
 }
@@ -303,11 +313,17 @@ void checkStream() {
 }
 
 private void checkOffline() {
-    Long since = DOWN_SINCE.get(device.id.toString())
-    if (since == null || now() - since < OFFLINE_AFTER_MS || state.streamDown) return
-    state.streamDown = true
+    String id = device.id.toString()
+    Long since = DOWN_SINCE.get(id)
+    if (since == null || now() - since < OFFLINE_AFTER_MS) return
+    if (STREAM_DOWN.putIfAbsent(id, Boolean.TRUE) != null) return
     logWarn "live power lost (nothing from Hilo for ${(now() - since).intdiv(1000L)} s); retrying with backoff up to ${BACKOFF_MAX_SECS} s"
     updateHealth("offline", tr("why.streamDown", [:], "en"), tr("why.streamDown"))
+    // A block heard since the check began found the flag unset or cleared it before this offline: undo it.
+    if (!DOWN_SINCE.containsKey(id)) {
+        STREAM_DOWN.remove(id)
+        updateHealth("online", tr("why.streamBack", [:], "en"), tr("why.streamBack"))
+    }
 }
 
 // After a code save the in-memory times are empty: start the clock instead of counting from 1970.
@@ -323,22 +339,27 @@ private long silentFor() {
 private void streamFailed(String why) {
     String id = device.id.toString()
     DOWN_SINCE.putIfAbsent(id, now() - silentFor())
-    int n = ((state.streamFailures ?: 0) as int) + 1
-    int delay = (state.reconnectDelay ?: BACKOFF_MIN_SECS) as int
-    state.streamFailures = n
-    state.reconnectDelay = Math.min(delay * 2, BACKOFF_MAX_SECS)
+    int n = ((FAILURES.get(id) ?: 0) as int) + 1
+    int delay = (RECONNECT_DELAY.get(id) ?: BACKOFF_MIN_SECS) as int
+    FAILURES.put(id, n)
+    RECONNECT_DELAY.put(id, Math.min(delay * 2, BACKOFF_MAX_SECS))
     logDebug "${why}; reconnect ${n} in ${delay} s"
     checkOffline()
     runIn(delay, "connectStream")
 }
 
-// rawStream delivery: parse() gets each SSE block whole, keepalive comments included. Kept cheap:
-// it runs every 12 s, and touches state only when the stream was down.
+// rawStream delivery: parse() gets each SSE block whole, keepalive comments included, and can get
+// several in one call. Kept cheap: it runs every 12 s.
 void parse(String s) {
     String id = device.id.toString()
     long t = now()
     Long prev = LAST_HEARD.put(id, t)
     if (DOWN_SINCE.containsKey(id)) streamUp()
+    // A blank line ends each SSE block.
+    s.split(/\r?\n\r?\n/).each { String block -> parseBlock(block, t, prev) }
+}
+
+private void parseBlock(String s, long t, Long prev) {
     List<String> lines = s.readLines()
     List<String> data = lines.findAll { it.startsWith("data:") }.collect { it.substring(5).trim() }
     if (data.isEmpty()) {

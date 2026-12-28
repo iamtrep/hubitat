@@ -75,6 +75,8 @@ definition(
 // Hourly polls: warn on each failure below this many in a row, then one error,
 // then a warn every OUTAGE_REMINDER_MS until they clear.
 @Field static final int FAILURE_ERROR_THRESHOLD = 3
+// Hydro-Québec's peak events are read twice a day: the second failure in a row logs the error.
+@Field static final int PEAK_FAILURE_ERROR_THRESHOLD = 2
 @Field static final long OUTAGE_REMINDER_MS = 3_600_000L
 // Longest Retry-After honored, so a bad header can't stop polling for good.
 @Field static final long RETRY_AFTER_MAX_MS = 3_600_000L
@@ -944,7 +946,7 @@ void logout() {
     unschedule()
     ACCESS.remove(app.id.toString())
     writeSecret("refreshToken", null)
-    ["locations", "locationId", "locationHiloId", "locationName", "pollStreak", "childError", "childRequestedAt",
+    ["locations", "locationId", "locationHiloId", "locationName", "pollStreak", "peakStreak", "childError", "childRequestedAt",
      "historyStart", "lastCompleteDay", "historyBusy", "backfilling", "finalDay", "lastHourMs",
      "historyFinding", "historyOffer", "fillStart", "fillNext", "fillTo",
      "todayHours", "yesterdayHours", "peakEvents", "peakLast", "anchorLive", "anchorStopFor", "uiLangSynced"].each { state.remove(it) }
@@ -1017,6 +1019,9 @@ private void loginLost(String why) {
     ACCESS.remove(app.id.toString())
     writeSecret("refreshToken", null)
     state.loginError = [key: "err.loginLost"]
+    // The meter's stream would otherwise keep reconnecting with its last token; initialize() re-arms both after the next login.
+    unschedule("pushStreamToken")
+    meterChild()?.stopLiveStream()
     meterChild()?.updateHealth("offline", tr("health.loginAgain", [:], "en"), tr("health.loginAgain"))
 }
 
@@ -1067,9 +1072,10 @@ void poll() {
     if (state.pausedUntil && now() < (state.pausedUntil as long)) { logDebug "paused by Retry-After"; return }
     String token = hiloAccessToken()
     if (!token) { if (isLoggedIn()) pollFailed("no access token"); return }
-    Date nowDate = new Date()
-    String today = nowDate.format("yyyy-MM-dd", location.timeZone)
-    String yesterday = (nowDate - 1).format("yyyy-MM-dd", location.timeZone)
+    // Calendar days in the hub's zone: Date - 1 counts back in the JVM's zone, 24 h around a clock change.
+    LocalDate todayDate = localToday()
+    String today = todayDate.toString()
+    String yesterday = todayDate.minusDays(1).toString()
     fetchDay(token, today)
     if (state.finalDay != yesterday) fetchDay(token, yesterday)
     continueHistory()
@@ -1530,20 +1536,30 @@ void fetchPeakEvents() {
 }
 
 void peakEventsCallback(resp, data) {
+    // On a failure the last list is kept; the next read tries again.
     if (resp.hasError() || resp.getStatus() != 200) {
-        // The last list is kept; the next read tries again.
-        logWarn "Hydro-Québec peak events unavailable: ${httpError(resp)}"
+        peakFailed("Hydro-Québec peak events unavailable: ${httpError(resp)}")
         return
     }
     List<Map> evs
     try {
-        evs = ((resp.getJson()?.results ?: []) as List<Map>).collect { Map r ->
+        Object results = resp.getJson()?.results
+        // An answer without the list is not an empty list: clearing the events would drop announced ones.
+        if (!(results instanceof List)) {
+            peakFailed("Hydro-Québec peak events: no results in the answer")
+            return
+        }
+        evs = (results as List<Map>).collect { Map r ->
             [s: OffsetDateTime.parse(r.datedebut as String).toInstant().toEpochMilli(),
              e: OffsetDateTime.parse(r.datefin as String).toInstant().toEpochMilli()]
         }
     } catch (Exception e) {
-        logWarn "Hydro-Québec peak events unreadable: ${e.message}"
+        peakFailed("Hydro-Québec peak events unreadable: ${e.message}")
         return
+    }
+    if (state.peakStreak) {
+        streakRecovered(state.peakStreak as Map, "Hydro-Québec peak events", PEAK_FAILURE_ERROR_THRESHOLD)
+        state.remove("peakStreak")
     }
     List<Map> before = (state.peakEvents ?: []) as List<Map>
     state.peakEvents = evs
@@ -1910,6 +1926,10 @@ private String peakFile() { return "hilo-${state.locationId}-peak-target.json" }
 
 // ── Outages ───────────────────────────────────────────────────────────
 
+private void peakFailed(String msg) {
+    state.peakStreak = streakFailed((state.peakStreak ?: [:]) as Map, "Hydro-Québec peak events", msg, PEAK_FAILURE_ERROR_THRESHOLD)
+}
+
 private void pollFailed(String msg) {
     Map streak = streakFailed((state.pollStreak ?: [:]) as Map, "Hilo", msg)
     state.pollStreak = streak
@@ -1926,15 +1946,15 @@ private void pollSucceeded() {
 }
 
 // Logs one failure of a streak and returns the updated streak [count, since, reminded]:
-// warn below FAILURE_ERROR_THRESHOLD, one error at it, then a warn every OUTAGE_REMINDER_MS.
-private Map streakFailed(Map streak, String what, String msg) {
+// warn below the threshold, one error at it, then a warn every OUTAGE_REMINDER_MS.
+private Map streakFailed(Map streak, String what, String msg, int threshold = FAILURE_ERROR_THRESHOLD) {
     long t = now()
     int n = ((streak.count ?: 0) as int) + 1
     long since = (streak.since ?: t) as long
     Map updated = [count: n, since: since, reminded: streak.reminded]
-    if (n < FAILURE_ERROR_THRESHOLD) {
-        logWarn "${msg} (failure ${n}/${FAILURE_ERROR_THRESHOLD})"
-    } else if (n == FAILURE_ERROR_THRESHOLD) {
+    if (n < threshold) {
+        logWarn "${msg} (failure ${n}/${threshold})"
+    } else if (n == threshold) {
         logError "${what} unreachable since ${formatClock(since)}: ${msg}"
         updated.reminded = t
     } else if (t - ((streak.reminded ?: 0L) as long) >= OUTAGE_REMINDER_MS) {
@@ -1947,9 +1967,9 @@ private Map streakFailed(Map streak, String what, String msg) {
 }
 
 // Returns the recovery line when the streak had reached the threshold, else null.
-private String streakRecovered(Map streak, String what) {
+private String streakRecovered(Map streak, String what, int threshold = FAILURE_ERROR_THRESHOLD) {
     int n = (streak.count ?: 0) as int
-    if (n >= FAILURE_ERROR_THRESHOLD) {
+    if (n >= threshold) {
         String recovery = "${what} back after ${formatDuration(now() - (streak.since as long))} (${n} failures)"
         logInfo recovery
         return recovery

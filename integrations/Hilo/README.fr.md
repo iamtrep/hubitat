@@ -81,7 +81,7 @@ La page de l'application, les descriptions d'événements et les réglages des a
 
 Hilo n'a pas de connexion à lui pour les applications tierces; l'application utilise donc le client public de l'intégration Home Assistant. Sa seule adresse de retour enregistrée est my.home-assistant.io, d'où l'étape du collage. Aucune installation ni aucun compte Home Assistant n'est requis. my.home-assistant.io reçoit le code de connexion dans l'adresse de la page, comme pour les utilisateurs de Home Assistant, mais le code ne sert à rien sans le vérificateur PKCE que seule l'application détient.
 
-Le jeton d'actualisation est enregistré chiffré et renouvelé à chaque usage. Le jeton d'accès dure une heure et n'est gardé qu'en mémoire : un redémarrage ou une mise à jour du code coûte une actualisation. Si Hilo refuse la connexion enregistrée (par exemple après un changement de mot de passe, ou après environ 14 jours sans que le hub joigne Hilo), l'application journalise une erreur, arrête la lecture, marque l'appareil hors ligne et affiche de nouveau le lien de connexion.
+Le jeton d'actualisation est enregistré chiffré et renouvelé à chaque usage. Le jeton d'accès dure une heure et n'est gardé qu'en mémoire : un redémarrage ou une mise à jour du code coûte une actualisation. Si Hilo refuse la connexion enregistrée (par exemple après un changement de mot de passe, ou après environ 14 jours sans que le hub joigne Hilo), l'application journalise une erreur, arrête la lecture et le flux de puissance en direct, marque l'appareil hors ligne et affiche de nouveau le lien de connexion.
 
 **Se déconnecter de Hilo**, sous **Compte**, oublie les jetons et arrête la lecture et le flux en direct.
 
