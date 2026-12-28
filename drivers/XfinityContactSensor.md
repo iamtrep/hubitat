@@ -13,7 +13,6 @@ A Hubitat Elevation Zigbee driver for the door and window contact sensors sold b
 - **Tamper Alert**: the case was opened
 - **Temperature Measurement**, with a calibration offset
 - **Battery**, plus `batteryVoltage`, `lowBattery` (`true` / `false`) and `batteryDefect` (`detected` / `clear`)
-- `rejoinCount`: how many times the sensor has announced itself on the network (a rejoin or a re-pair)
 - `setBatteryReplacementDate`: records when the battery was last changed (today when left blank), in the device data `batteryReplacementDate`
 
 ## Preferences

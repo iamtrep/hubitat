@@ -57,8 +57,6 @@ metadata {
         attribute "absoluteHumidity", "number"
         attribute "batteryVoltage", "number"
         attribute "pressureDirection", "string"
-        attribute "notPresentCounter", "number"
-        attribute "restoredCounter", "number"
 
         command "startRecovery"
         command "stopRecovery"
@@ -149,9 +147,6 @@ void initialize() {
     // checkHealth() can never flip offline and recovery never engages.
     if (!state.lastMessageMillis) state.lastMessageMillis = new Date().time
 
-    // Counters survive code pushes — only seed them when they don't already exist.
-    if (device.currentValue("notPresentCounter") == null) sendEvent(name: "notPresentCounter", value: 0, isStateChange: false)
-    if (device.currentValue("restoredCounter")  == null) sendEvent(name: "restoredCounter",  value: 0, isStateChange: false)
     if (device.currentValue("healthStatus") != "online") sendEvent(name: "healthStatus", value: "online", isStateChange: false)
 
     // Schedule health checking with random jitter so multiple devices don't stampede.
@@ -212,8 +207,8 @@ void push(Integer buttonId) {
 }
 
 void resetMeshCounters() {
-    sendEvent(name: "notPresentCounter", value: 0)
-    sendEvent(name: "restoredCounter", value: 0)
+    state.notPresentCounter = 0
+    state.restoredCounter = 0
     logCmd("Mesh counters reset")
 }
 
@@ -247,8 +242,7 @@ void checkHealth() {
 
     if (device.currentValue("healthStatus") != "offline") {
         sendEvent(name: "healthStatus", value: "offline")
-        int npc = (device.currentValue("notPresentCounter") ?: 0) + 1
-        sendEvent(name: "notPresentCounter", value: npc)
+        state.notPresentCounter = ((state.notPresentCounter ?: 0) as int) + 1
     }
     logWarn("Health : Offline. Last message ${secondsElapsed} seconds ago.")
     logTrace("checkHealth() : elapsed=${millisElapsed}ms, timeout=${timeoutMillis}ms")
@@ -260,8 +254,8 @@ private void updateHealthStatus() {
     state.lastMessageMillis = millisNow
     if (device.currentValue("healthStatus") != "online") {
         sendEvent(name: "healthStatus", value: "online")
-        int rc = (device.currentValue("restoredCounter") ?: 0) + 1
-        sendEvent(name: "restoredCounter", value: rc)
+        int rc = ((state.restoredCounter ?: 0) as int) + 1
+        state.restoredCounter = rc
         logInfo("Health : Online (${rc} total recoveries)")
     }
 

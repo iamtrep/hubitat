@@ -50,7 +50,6 @@ metadata {
         attribute "lowBattery", "enum", ["true","false"]
         attribute "batteryDefect", "enum", ["detected","clear"]
         attribute "batteryVoltage", "number"
-        attribute "rejoinCount", "number"
 
         command "setBatteryReplacementDate", [[name: "Date Changed", type: "DATE", description: "Enter the date the battery was last changed. If blank will use current date."]]
 
@@ -459,8 +458,8 @@ void parse(String description) {
     } else if (descMap.profileId == "0000" && descMap.clusterId == "0013") {
         // Device announce, sent on each join or rejoin. The sensor keeps its bindings across a
         // rejoin, so nothing is sent; a re-pair is configured from configure().
-        int count = ((device.currentValue('rejoinCount') ?: 0) as int) + 1
-        sendEvent(name: 'rejoinCount', value: count, descriptionText: "${device.displayName} rejoined the network (${count})")
+        int count = ((state.rejoinCount ?: 0) as int) + 1
+        state.rejoinCount = count
         logInfo "rejoined the network (${count}), address ${device.deviceNetworkId}"
     } else if (descMap.profileId == "0000") {
         logTrace("Unhandled ZDO command: cluster=${descMap.clusterId} command=${descMap.command} value=${descMap.value} data=${descMap.data}")
@@ -476,7 +475,7 @@ void parse(String description) {
     }
 }
 
-// Unsolicited Zone Status Change Notification: emit only what changed
+// Unsolicited Zone Status Change Notification: send every bit
 private void parseIasMessage(String description) {
     ZoneStatus zs = zigbee.parseZoneStatus(description)
     updateZoneStatusIfChanged('contact', zs.alarm1Set)
@@ -487,18 +486,19 @@ private void parseIasMessage(String description) {
 
 private void updateZoneStatusIfChanged(String attribute, boolean isTrue) {
     Map config = ZONE_ATTRIBUTES[attribute]
-    if (device.currentValue(attribute) != (isTrue ? config.trueValue : config.falseValue)) {
-        emitZoneStatusEvent(attribute, isTrue)
-    }
+    boolean changed = device.currentValue(attribute) != (isTrue ? config.trueValue : config.falseValue)
+    emitZoneStatusEvent(attribute, isTrue, changed)
 }
 
-private void emitZoneStatusEvent(String attribute, boolean isTrue) {
+// Every report sends its event so the hub sees the device report; the log line and the
+// cleared-at time are only for a real change
+private void emitZoneStatusEvent(String attribute, boolean isTrue, boolean changed = true) {
     Map config = ZONE_ATTRIBUTES[attribute]
     String desc = isTrue ? config.trueDesc : config.falseDesc
-    logInfo desc
+    if (changed) logInfo desc
     sendEvent(name: attribute, value: isTrue ? config.trueValue : config.falseValue,
         descriptionText: "${device.displayName} ${desc}", type: 'physical')
-    if (!isTrue && config.clearedKey) state[(String) config.clearedKey] = now()
+    if (changed && !isTrue && config.clearedKey) state[(String) config.clearedKey] = now()
 }
 
 private void parseAttributeReport(Map descMap) {

@@ -43,9 +43,6 @@ metadata {
         capability "PushableButton"
 
         attribute "batteryVoltage", "number"
-        attribute "notPresentCounter", "number"
-        attribute "restoredCounter", "number"
-        attribute "rejoinCount", "number"
 
         command "resetMeshCounters"
         command "setBatteryReplacementDate"
@@ -116,10 +113,6 @@ void initialize() {
     // checkHealth() can never flip offline.
     if (!state.lastMessageMillis) state.lastMessageMillis = new Date().time
 
-    // Counters survive code pushes — only seed them when they don't already exist.
-    if (device.currentValue("notPresentCounter") == null) sendEvent(name: "notPresentCounter", value: 0, isStateChange: false)
-    if (device.currentValue("restoredCounter")  == null) sendEvent(name: "restoredCounter",  value: 0, isStateChange: false)
-    if (device.currentValue("rejoinCount")      == null) sendEvent(name: "rejoinCount",      value: 0, isStateChange: false)
     if (device.currentValue("healthStatus") != "online") sendEvent(name: "healthStatus", value: "online", isStateChange: false)
 
     // Schedule health checking with random jitter so multiple devices don't stampede.
@@ -171,9 +164,9 @@ void push(Integer buttonId) {
 }
 
 void resetMeshCounters() {
-    sendEvent(name: "notPresentCounter", value: 0)
-    sendEvent(name: "restoredCounter", value: 0)
-    sendEvent(name: "rejoinCount", value: 0)
+    state.notPresentCounter = 0
+    state.restoredCounter = 0
+    state.rejoinCount = 0
     logCmd("Mesh counters reset")
 }
 
@@ -207,8 +200,7 @@ void checkHealth() {
 
     if (device.currentValue("healthStatus") != "offline") {
         sendEvent(name: "healthStatus", value: "offline")
-        int npc = (device.currentValue("notPresentCounter") ?: 0) + 1
-        sendEvent(name: "notPresentCounter", value: npc)
+        state.notPresentCounter = ((state.notPresentCounter ?: 0) as int) + 1
     }
     logWarn("Health : Offline. Last message ${secondsElapsed} seconds ago.")
     logTrace("checkHealth() : elapsed=${millisElapsed}ms, timeout=${timeoutMillis}ms")
@@ -219,8 +211,8 @@ private void updateHealthStatus() {
     state.lastMessageMillis = millisNow
     if (device.currentValue("healthStatus") != "online") {
         sendEvent(name: "healthStatus", value: "online")
-        int rc = (device.currentValue("restoredCounter") ?: 0) + 1
-        sendEvent(name: "restoredCounter", value: rc)
+        int rc = ((state.restoredCounter ?: 0) as int) + 1
+        state.restoredCounter = rc
         logInfo("Health : Online (${rc} total recoveries)")
     }
 }
@@ -266,8 +258,8 @@ void parse(String description) {
         // parent (that arrives in the next FF01 check-in, tag 0x0A). No refresh:
         // this sleepy end device does not usefully answer reads.
         if (descMap.clusterId == "0013") {
-            int count = (device.currentValue("rejoinCount") ?: 0) + 1
-            sendEvent(name: "rejoinCount", value: count)
+            int count = ((state.rejoinCount ?: 0) as int) + 1
+            state.rejoinCount = count
             state.lastRejoin = new Date().toLocaleString()
             logInfo "Device announce — rejoined the mesh (rejoin #${count}), address ${device.deviceNetworkId}"
             return

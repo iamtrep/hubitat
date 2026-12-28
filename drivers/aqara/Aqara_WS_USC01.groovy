@@ -43,7 +43,7 @@ metadata {
         capability "PushableButton"
         capability "DoubleTapableButton"
 
-        attribute "deviceTemperature", "number"   // internal chip temperature, °C (ZCL DeviceTemperature 0x0002)
+        attribute "deviceTemperature", "number"   // internal chip temperature, in the hub's scale (ZCL DeviceTemperature 0x0002)
         attribute "operationMode", "enum", ["control_relay", "decoupled"]
         attribute "rebootCount", "number"          // Aqara 0xFCC0/0x00F7 tag 0x05 (raw; Z2M calls it power_outage_count): device restart counter, each increment also appears as a mesh rejoin
 
@@ -346,8 +346,10 @@ private void reportDeviceTemperature(String value) {
     // ZCL DeviceTemperature MeasuredValue is INT16 in °C. parseDescriptionAsMap
     // already presents the value big-endian, so a straight signed parse is correct.
     int celsius = signedInt16(value)
-    logRx "Device temperature: ${celsius} °C"
-    sendEvent(name: "deviceTemperature", value: celsius, unit: "°C")
+    String scale = location.temperatureScale == "F" ? "F" : "C"
+    BigDecimal temp = scale == "F" ? Math.round((celsius * 1.8d + 32d) * 10) / 10.0 : celsius as BigDecimal
+    logRx "Device temperature: ${temp} °${scale}"
+    sendEvent(name: "deviceTemperature", value: temp, unit: "°${scale}")
 }
 
 private void reportButton(String value) {
