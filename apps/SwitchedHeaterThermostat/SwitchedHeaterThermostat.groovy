@@ -333,13 +333,16 @@ Integer secondsUntil(Long at) { Math.max(1L, (at - now() + 999L).intdiv(1000L) a
 
 // ── Alerts ────────────────────────────────────────────────────────────
 
-private void setFault(String kind, boolean raised, String detail, String extra = "") {
+// With a deferred list the fault switches and the alert wait for the caller, which writes the heaters
+// first (safety-write-first) and then applies the switches and sends the listed alerts.
+private void setFault(String kind, boolean raised, String detail, String extra = "", List<String> deferred = null) {
     Map f = faults()
     if ((f[kind] == true) == raised) return
     f[kind] = raised
     state.faults = f
     String msg = faultMessage(app.getLabel(), kind, raised, detail, extra)
     if (raised) logWarn(unlabeled(msg)) else logInfo(unlabeled(msg))
+    if (deferred != null) { deferred << msg; return }
     // Switches first: a slow notifier (speech) must not delay what automations act on.
     applyFaultSwitches()
     sendAlert(msg)
@@ -417,44 +420,54 @@ void updateTemperature() {
     BigDecimal temp = aggregateTemp(live.collect { it.currentValue("temperature") }, (aggregate ?: "average") as String)
     state.temp = temp
     boolean sensorWas = faults().sensor == true
-    noteQuiet(quietNames, temp == null)
-    boolean frostChanged = noteFrost(temp)
-    if (temp == null) { applyLoads(); return }
+    // The heaters are written before the fault switches and alerts: a slow notifier must not hold
+    // the heater-off of a sensor fault or the heater-on of frost.
+    List<String> alerts = []
+    noteQuiet(quietNames, temp == null, alerts)
+    boolean frostChanged = noteFrost(temp, alerts)
+    if (temp == null) { applyLoads(); sendDeferred(alerts); return }
     logDebug "temperature ${temp} from ${live.size()} sensors"
     thermostatDevice()?.setTemperature(temp)
     if (frostChanged || sensorWas) applyLoads()
+    sendDeferred(alerts)
     evaluateRise()
 }
 
-private void noteQuiet(List<String> quietNames, boolean noTemp) {
+private void sendDeferred(List<String> alerts) {
+    if (alerts.isEmpty()) return
+    applyFaultSwitches()
+    alerts.each { String m -> sendAlert(m) }
+}
+
+private void noteQuiet(List<String> quietNames, boolean noTemp, List<String> alerts) {
     List<String> names = (sensors ?: []).collect { it.displayName as String }
     Map d = listDiff(((state.quiet ?: []) as List).findAll { names.contains(it) }, quietNames)
     state.quiet = quietNames.sort()
     if (noTemp) {
         if (!faults().sensor) state.cycleStart = now()
-        setFault("sensor", true, namesText(names), policyText((onSensorFault ?: "off") as String, cycleDutyPercent ?: 30, cyclePeriodMinutes ?: 30))
+        setFault("sensor", true, namesText(names), policyText((onSensorFault ?: "off") as String, cycleDutyPercent ?: 30, cyclePeriodMinutes ?: 30), alerts)
         return
     }
     if (faults().sensor) {
         state.cycleStart = null
         unschedule("cycleTick")
-        setFault("sensor", false, namesText(names - quietNames))
+        setFault("sensor", false, namesText(names - quietNames), "", alerts)
         return
     }
     if (notifyPartial == false) return
-    if (d.added) sendAlert(faultMessage(app.getLabel(), "quiet", true, namesText(d.added as List), ""))
-    if (d.removed) sendAlert(faultMessage(app.getLabel(), "quiet", false, namesText(d.removed as List), ""))
+    if (d.added) alerts << faultMessage(app.getLabel(), "quiet", true, namesText(d.added as List), "")
+    if (d.removed) alerts << faultMessage(app.getLabel(), "quiet", false, namesText(d.removed as List), "")
 }
 
 // Frost protection needs a live reading: with no temperature it is off and the sensor-fault choice applies.
-private boolean noteFrost(BigDecimal temp) {
+private boolean noteFrost(BigDecimal temp, List<String> alerts) {
     boolean was = state.frost == true
     boolean on = frostStep(was, temp, decOrNull(frostTemp))
     state.frost = on
     if (on == was) return false
     String msg = faultMessage(app.getLabel(), "frost", on, tempText(temp, location.temperatureScale as String), "")
     if (on) logWarn(unlabeled(msg)) else logInfo(unlabeled(msg))
-    sendAlert(msg)
+    alerts << msg
     return true
 }
 
@@ -575,8 +588,9 @@ void limitTick() {
     if (state.frost || state.wanted != "on" || !overLimit(state.limitSince as Long, t, minutesMs(maxHeatMinutes))) return
     Long restMin = (restMinutes ?: 15) as Long
     state.restUntil = t + restMin * minuteMs()
-    setFault("limit", true, numOrNull(maxHeatMinutes).toString(), restMin.toString())
+    // Heaters off first (restUntil makes applyLoads rest them); the fault switch and alert follow.
     applyLoads()
+    setFault("limit", true, numOrNull(maxHeatMinutes).toString(), restMin.toString())
 }
 
 void restEnd() { checkVersion(); applyLoads() }
