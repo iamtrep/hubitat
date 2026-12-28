@@ -105,5 +105,12 @@ check('median of one', core.medianOf([47.0G]), 47.0G)
 check('median of two is their mean', core.medianOf([74.7G, 47.0G]), 60.85G)
 check('median of three ignores order', core.medianOf([80G, 46G, 49G]), 49G)
 
+// toCelsius(temp, hub scale): the dew-point formula takes °C
+check('°C hub: unchanged', core.toCelsius(21.5G, 'C'), 21.5G)
+check('°F hub: 212 °F is 100 °C', core.toCelsius(212G, 'F'), 100G)
+check('°F hub: 68 °F is 20 °C', core.toCelsius(68G, 'F'), 20G)
+check('°F hub: dew point of 50 %RH at 68 °F matches 20 °C', core.computeDewPoint(50.0G, core.toCelsius(68.0G, 'F')), 9.27G)
+check('no temperature: null', core.toCelsius(null, 'F'), null)
+
 println "\n${passed} passed, ${failed} failed"
 System.exit(failed ? 1 : 0)

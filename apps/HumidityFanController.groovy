@@ -124,6 +124,7 @@ import com.hubitat.app.DeviceWrapper
 @Field static final BigDecimal DEFAULT_EXCESSIVE_CHANGE_THRESHOLD = 0G
 @Field static final Integer SAMPLE_BUFFER_CAP = 20
 @Field static final long REASSERT_GAP_MS = 300000L  // at most one re-assertion per 5 minutes
+@Field static final Integer SAFETY_OFF_RESEND_SECONDS = 300  // fan-off resend interval while smoke or CO lasts
 @Field static final Integer DEFAULT_OCCUPANCY_WINDOW_SECONDS = 600
 
 // Dew-point mode (opt-in): thresholds/offsets are °C; replaces the %RH set when enabled.
@@ -657,6 +658,13 @@ static BigDecimal computeDewPoint(BigDecimal humidityPct, BigDecimal tempC) {
     return new BigDecimal(td).setScale(2, java.math.RoundingMode.HALF_UP)
 }
 
+// The dew-point formula and thresholds are °C; sensors report in the hub's scale.
+@CompileStatic
+static BigDecimal toCelsius(BigDecimal temp, String scale) {
+    if (temp == null || scale != "F") return temp
+    return (temp - 32G) * 5G / 9G
+}
+
 // ── End core ──────────────────────────────────────────────────────────
 
 void occupancyHandler(evt) {
@@ -1136,13 +1144,14 @@ private void turnOffFan() {
     logCmd("Turning off fan")
 
     state.pendingCommand = "off"
+    state.remove("safetyOffResends")
     fanSwitch.off()
 
     // Cancel max fan run timer and any pending verification for the opposite state
     cancelMaxFanRunTimer()
     unschedule("verifyFanOn")
 
-    runIn(switchVerificationTimeout as Integer, "verifyFanOff")
+    runIn(switchVerificationTimeout as Integer, "verifyFanOff", [misfire: "ignore"])
 }
 
 void verifyFanOff() {
@@ -1158,9 +1167,29 @@ void verifyFanOff() {
         logInfo("Fan verified OFF (timeout check)")
         state.fanTurnedOnByApp = false
         state.pendingCommand = null
+        state.remove("safetyOffResends")
     } else {
-        logError("Fan failed to turn off after ${switchVerificationTimeout} seconds (no event received)")
-        sendNotification("ERROR: ${fanSwitch.displayName} failed to turn off!")
+        int resends = (state.safetyOffResends ?: 0) as int
+        if (resends == 0) {
+            logError("Fan failed to turn off after ${switchVerificationTimeout} seconds (no event received)")
+            sendNotification("ERROR: ${fanSwitch.displayName} failed to turn off!")
+        }
+        // Smoke or CO: the fan-off is a safety action, so it is re-sent until the switch reports off.
+        // Coexists with the platform's Command Retry (a per-device opt-in that resends a command the
+        // device did not act on): the first resend waits SAFETY_OFF_RESEND_SECONDS after the failed
+        // check, each later one as long again, and only while the switch still reports not off; it is
+        // the same off the platform would retry, so the two never send opposite commands.
+        if (safetyAlarm()) {
+            if (resends > 0) {
+                if (resends <= 3 || resends % 12 == 0) logWarn("Smoke or CO: fan still reports ${switchState}, sending off again (resend ${resends})")
+                fanSwitch.off()
+            }
+            state.safetyOffResends = resends + 1
+            runIn(SAFETY_OFF_RESEND_SECONDS, "verifyFanOff", [misfire: "ignore"])
+            return
+        }
+        if (resends > 0) logWarn("Smoke or CO cleared with the fan still ${switchState}; leaving it to the maximum run time")
+        state.remove("safetyOffResends")
         state.pendingCommand = null
         // turnOffFan() cleared the max-run window; arm it again so the safety off still comes.
         scheduleMaxFanRunTimer()
@@ -1177,7 +1206,7 @@ private void scheduleMaxFanRunTimer() {
     if (!isMaxFanRunTimeEnabled()) return
 
     state.maxFanRunSince = now()
-    runIn((maxFanRunTime as Integer) * 60, "maxFanRunTimeExpired")
+    runIn((maxFanRunTime as Integer) * 60, "maxFanRunTimeExpired", [misfire: "ignore"])
     logSched("Max fan run timer scheduled for ${maxFanRunTime} minutes")
 }
 
@@ -1207,11 +1236,11 @@ private void serviceMaxFanRunTimer() {
     Long remainingMs = (state.maxFanRunSince as Long) + (maxFanRunTime as Integer) * 60000L - now()
     if (remainingMs > 0) {
         Integer remainingSeconds = (remainingMs.intdiv(1000) as Integer) + 1
-        runIn(remainingSeconds, "maxFanRunTimeExpired")
+        runIn(remainingSeconds, "maxFanRunTimeExpired", [misfire: "ignore"])
         logSched("Max fan run timer serviced: ${remainingSeconds}s remaining")
     } else {
         logSched("Max fan run time elapsed - triggering expiry now")
-        runIn(1, "maxFanRunTimeExpired")
+        runIn(1, "maxFanRunTimeExpired", [misfire: "ignore"])
     }
 }
 
@@ -1373,6 +1402,10 @@ void physicalRunFloorReached() {
 
 // ==================== Restrictions ====================
 
+// HTML-escapes text for paragraph content and single-quoted attributes.
+@CompileStatic
+static String esc(Object s) { s == null ? '' : s.toString().replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;').replace("'", '&#39;') }
+
 private Boolean safetyAlarm() {
     return (smokeDetectors ?: []).any { it.currentValue("smoke") == "detected" } ||
            (coDetectors ?: []).any { it.currentValue("carbonMonoxide") == "detected" }
@@ -1478,7 +1511,7 @@ private String getStatusText() {
         status.append("<br/>")
     }
     if (bathroomStatus.excluded.size() > 0) {
-        status.append("<span style='color:var(--hubitat-warning-color, #8a5a00)'><small>Inactive: ${bathroomStatus.excluded.join(', ')}</small></span><br/>")
+        status.append("<span style='color:var(--hubitat-warning-color, #8a5a00)'><small>Inactive: ${bathroomStatus.excluded.collect { esc(it) }.join(', ')}</small></span><br/>")
     }
 
     if (referenceMetric != null) {
@@ -1492,7 +1525,7 @@ private String getStatusText() {
         status.append("<br/>")
     }
     if (referenceStatus.excluded.size() > 0) {
-        status.append("<span style='color:var(--hubitat-warning-color, #8a5a00)'><small>Inactive: ${referenceStatus.excluded.join(', ')}</small></span><br/>")
+        status.append("<span style='color:var(--hubitat-warning-color, #8a5a00)'><small>Inactive: ${referenceStatus.excluded.collect { esc(it) }.join(', ')}</small></span><br/>")
     }
 
     if (state.referenceHumiditySnapshot != null) {
@@ -1608,7 +1641,8 @@ private List<BigDecimal> metricValues(List sensors) {
     if (!useDewPointMode()) return humidityValues(sensors)
     List<BigDecimal> dewPoints = []
     sensors.each { sensor ->
-        BigDecimal dp = computeDewPoint(sensor.currentValue("humidity") as BigDecimal, sensor.currentValue("temperature") as BigDecimal)
+        BigDecimal dp = computeDewPoint(sensor.currentValue("humidity") as BigDecimal,
+                                        toCelsius(sensor.currentValue("temperature") as BigDecimal, location.temperatureScale as String))
         if (dp != null) dewPoints.add(dp)
     }
     return dewPoints

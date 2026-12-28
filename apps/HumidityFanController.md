@@ -27,11 +27,11 @@ The app compares the bathroom humidity with a reference humidity, usually a near
 
 **Physical activation.** Optionally, a fan turned on without a hub command (at the wall switch, say) runs for at least a set time, then turns off. Humidity and restriction requests to turn it off wait until that time has passed. Pressing the wall switch again turns it off at once.
 
-**Restrictions.** While any "must be off" switch is on, or any "must be on" switch is off, the app pauses. A fan the app turned on is turned off, and it turns back on when the restriction clears if the bathroom is still high. Smoke and CO detectors work the same way while any of them detects, except that the app turns its fan off at once, even during the run time after a wall-switch press, and never turns a fan back on while the alarm lasts.
+**Restrictions.** While any "must be off" switch is on, or any "must be on" switch is off, the app pauses. A fan the app turned on is turned off, and it turns back on when the restriction clears if the bathroom is still high. Smoke and CO detectors work the same way while any of them detects, except that the app turns its fan off at once, even during the run time after a wall-switch press, and never turns a fan back on while the alarm lasts. If the fan does not report off, the app notifies once and sends off again every 5 minutes while the alarm lasts, until the fan reports off; the resend is the same off the hub's Command Retry would send, so the two never conflict.
 
 **High humidity switch.** An optional virtual switch is on while the bathroom is high (from activation until the fan's off delay ends) and off otherwise.
 
-**Dew-point mode (experimental).** Compares dew point in °C instead of relative humidity, which removes the difference that temperature alone makes between rooms. Bathroom and reference sensors must also report temperature; sensors without it are left out of the median. Fast climb and the excessive change threshold stay in %RH. With several bathroom sensors, both use the median of their readings.
+**Dew-point mode (experimental).** Compares dew point in °C (on a °F hub, sensor temperatures are converted first) instead of relative humidity, which removes the difference that temperature alone makes between rooms. Bathroom and reference sensors must also report temperature; sensors without it are left out of the median. Fast climb and the excessive change threshold stay in %RH. With several bathroom sensors, both use the median of their readings.
 
 ## Settings
 
