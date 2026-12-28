@@ -11,16 +11,21 @@ follow when contributing or adapting the code.
 
 ## Code conventions
 
-[`ARCHITECTURE.md`](ARCHITECTURE.md) is the authoritative reference; in brief:
+[`ARCHITECTURE.md`](ARCHITECTURE.md) is the authoritative reference. Each rule there has an id and
+a level (MUST, SHOULD, MAY); [`ARCHITECTURE_CHECKLIST.md`](ARCHITECTURE_CHECKLIST.md) lists them on
+one page. A deliberate deviation is marked in the code with `// arch:ok <rule-id>: <reason>`. In brief:
 
 - **Statically typed Groovy** — declare concrete types, avoid `def`; the more involved
   apps/drivers use `@CompileStatic` where the platform allows it.
 - **A single version constant** per source file — `@Field static final String CODE_VERSION = "x.y.z"` for
-  Groovy, `const CODE_VERSION = "x.y.z"` for companion HTML/JS — bumped with every functional change.
-- **One convergence point:** `installed()` and `updated()` both delegate to `initialize()`
-  so configuration and subscriptions are wired up in exactly one place.
+  Groovy, `const CODE_VERSION = "x.y.z"` for companion HTML/JS — bumped once per release, the last
+  digit unless the maintainer says otherwise.
+- **One convergence point:** `installed()` and `updated()` both delegate to one method, so
+  configuration and subscriptions are wired up in exactly one place: `initialize()` in apps and
+  most drivers, `configure()` in a Zigbee or Z-Wave driver with no startup work.
 - **Three-bool logging discipline** — `txtEnable` / `debugEnable` / `traceEnable` gate
-  their respective log levels; debug/trace default off (or auto-off after a delay).
+  their respective log levels; debug/trace default off (or auto-off after a delay). Every file
+  carries the full set of log helpers.
 - **Every source file carries an `SPDX-License-Identifier` header** (see License below).
 
 See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the full set, including platform semantics
@@ -51,6 +56,9 @@ intentionally hidden from ancestor/index narratives. The directory's own `README
 still authoritative; only mentions from parent READMEs (e.g. the root `README.md`,
 `integrations/README.md`) are suppressed until the marker is removed. Find all WIP
 directories with `git ls-files | grep '\.wip$'`.
+
+Work-in-progress code is held to every rule in `ARCHITECTURE.md` except `app-ui-version-lockstep`;
+mark the exception with `// arch:ok app-ui-version-lockstep: work in progress`.
 
 ## Device spec files
 

@@ -66,13 +66,20 @@ A refresh procedure must be documented next to the snapshot — typically a `--s
 - **Dedicated test app instance.** Install the app under test in a separate instance with test-friendly timing (e.g. `grace=0`, short verify delays). Never reconfigure a production instance for a test run.
 - **Stable references across runs.** Discover devices and app instances by name or label, not by hardcoded numeric ID. IDs change between hubs and after reinstall.
 
-### 1.4 Where tests live
+### 1.4 A test must be able to fail
+
+- **Check a new test by removing the behaviour.** Delete or break the line under test and run the test: it must fail. A case that asserts the value its own setup wrote passes with the behaviour removed.
+- **A step that could not run fails the case.** A setup, action or await step that failed is not a warning: the assertions after it may hold for the wrong reason.
+- **Cases do not depend on the case before them.** Each sets the state it needs.
+- **The unit under test is the code as shipped.** A unit test of Groovy logic extracts the methods from the shipped file and runs those, not a copy (Mode 4, extraction variant).
+
+### 1.5 Where tests live
 
 - `<project>/tests/test-*.sh` — project-scoped test scripts (integration, behavior, snapshot).
 - `<project>/tests/test-*.js` — pure-JavaScript unit tests, `node`-runnable.
 - `<project>/tests/snapshots/` — committed JSON snapshots for §1.2.
 - `<project>/test_*.py` or `<project>/tests/test_*.py` — Python unit tests, pytest convention.
-- `apps/tests/*.groovy` — in-hub stress and diagnostic apps. This directory is the exception, not the convention.
+- `apps/tests/` — tests of the apps that sit at the top of `apps/` without a folder of their own (specs, scripts and unit tests), and the in-hub stress and diagnostic apps of Mode 5. An app with its own folder keeps its tests in `<project>/tests/`.
 - `drivers/tests/*Test.groovy` — paired test drivers (companion drivers that drive the behavior of another driver under test).
 - `<driver>/tests/*Tester.groovy` — field tester apps (§3), with their wrapper script, helper tests and device mock alongside.
 
@@ -113,7 +120,7 @@ The spec maps directly onto the procedure below — for [`apps/sensors/SensorAgg
 
 **Late-firing observations.** A case may assert on a log line or event that fires well after the action (a scheduled `runIn` callback, emergency timer, or debounce): set `wait_seconds` to cover it. Prefer `assert_events` where the app changes a device, since a capability event's shape is steadier than log wording. Earlier advice here to avoid late `assert_logs` traced back to a capture-client bug that dropped every message after a quiet gap of a few seconds; it is fixed, and late log assertions are reliable.
 
-**Declared time, hub and sim.** Every duration a spec declares (`command_spacing_seconds`, `setup_wait_seconds`, `wait_seconds`, an `await`'s `timeout_seconds`) is time that passes in the scenario. On a hub the harness sleeps through it. On a simulated hub (one that answers `GET /sim/info` with `"sim": true`) nothing is slept: each wait ends on `GET /sim/idle`, the same time passes on the sim's clock (`POST /sim/clock`: the clock jumps to the next due job, as `/sim/idle` reports it, or the end of the window, waits for idle and reads the next due job again, so app timers due in the window run in order, each at its own time), an `await` jumps to the next due job until its value holds or its timeout passes on that clock, and the case is judged once the log and event captures hold every line and event the sim's journal recorded since the case began. A spec means the same on both; `BEHAVIOR_WALL_CLOCK=1` runs a sim the hub way. Space steps only for a reason the scenario has (a rate, a debounce, a minimum on or off time, a device's own delay, a sensor going quiet) and say which in a comment: the hub does not coalesce same-device events a second apart (`docs/hubitat-platform-events-state.md`).
+**Declared time.** Every duration a spec declares (`command_spacing_seconds`, `setup_wait_seconds`, `wait_seconds`, an `await`'s `timeout_seconds`) is time that passes in the scenario, and the harness sleeps through it. A caller that runs the tests against a target whose clock it controls can give the harness a clock of its own (see `extension()` in `scripts/lib/behavior_harness.py`); a spec means the same there. Space steps only for a reason the scenario has (a rate, a debounce, a minimum on or off time, a device's own delay, a sensor going quiet) and say which in a comment: the hub does not coalesce same-device events a second apart (`docs/hubitat-platform-events-state.md`).
 
 #### Mode 2 — API integration tests
 
@@ -173,7 +180,10 @@ Pre-existing artifacts are not required to retroactively meet this bar.
 | App with an OAuth-served `/api/*` surface | Mode 2 |
 | App with a UI bundle (SPA, dashboard HTML) | Mode 3 |
 | App with significant pure Groovy computation | Mode 4 |
-| Driver | None required; Mode 1 with a paired test driver when behavior is non-trivial |
+| Zigbee, Z-Wave or BLE driver | Unit tests of the parse and command logic (§3); a field tester app when the device is at hand |
+| Cloud or LAN driver | Unit tests of its response parsing; Mode 1 through its parent app where there is one |
+| Virtual or helper driver | None required |
+| Integration (parent app with child drivers) | Unit tests of the parent's parsing and outage handling; Mode 1 against the service only where a test account exists |
 | Stress / diagnostic app | Exempt — the app itself is the test |
 
 A single app may need multiple modes. HubInspector has Modes 2, 3 and 4; what is still planned is tracked in its own `TEST_PLAN.md`.

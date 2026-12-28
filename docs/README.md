@@ -24,3 +24,4 @@ What the Hubitat hub does where its documentation is silent or wrong. Each fact 
 | [hubitat-device-reference.md](hubitat-device-reference.md) | Per-device and per-vendor protocol facts: cluster maps, encodings, quirks; and the hub models' hardware |
 | [EVIDENCE.md](EVIDENCE.md) | Which file a fact belongs in, and how its evidence is marked |
 | [logging-emoji-scheme.md](logging-emoji-scheme.md) | The emoji used in app and driver logs |
+| [adr/](adr/README.md) | Architecture decision records: why a contested rule in `ARCHITECTURE.md` is what it is |
