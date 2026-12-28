@@ -44,8 +44,8 @@ import java.util.regex.Pattern
 // Recent event ids, keyed by app id, so a row seen by the subscription and the list is stored once.
 @Field static final ConcurrentHashMap<String, LinkedHashSet<Long>> SEEN = new ConcurrentHashMap<>()
 @Field static final ConcurrentHashMap<String, List<String>> NAME_ORDER = new ConcurrentHashMap<>()
-// Earliest time (ms) an event may trigger a flush again after a write failed, keyed by app id. A failed
-// read or write pauses 1 s, which must not happen on every event; the 5-minute schedule still retries.
+// Earliest time (ms) an event may trigger a flush again after a write failed, keyed by app id, so a failing
+// File Manager is not tried on every event; the 5-minute schedule still retries.
 @Field static final ConcurrentHashMap<String, Long> FLUSH_RETRY_AT = new ConcurrentHashMap<>()
 @Field static final long FLUSH_BACKOFF_MS = 60000L
 // Events left out by Events to skip and not yet added to state.skipped, keyed by app id, then event name.
@@ -448,19 +448,30 @@ void pollCallback(resp, data) {
     long mark = (high[s] ?: 0L) as long
     long top = mark
     int added = 0
-    (resp.getJson() as List<Map>).each { Map r ->
-        long id = r.id as long
-        if (id > top) top = id
-        // A row at or below the mark was read before; it may be in a sealed file by now.
-        if (id > mark && addRow(id, listTime(r.date), s == "hub" ? "HUB" : "LOCATION", r.name as String, r.value as String,
-                r.unit as String, r.descriptionText as String, r.type as String)) added++
+    try {
+        (resp.getJson() as List<Map>).each { Map r ->
+            long id = r.id as long
+            if (id > top) top = id
+            // A row at or below the mark was read before; it may be in a sealed file by now.
+            if (id > mark && addRow(id, listTime(r.date), s == "hub" ? "HUB" : "LOCATION", r.name as String, r.value as String,
+                    r.unit as String, r.descriptionText as String, r.type as String)) added++
+        }
+    } catch (Exception e) {
+        // The mark stays: the next read brings the list back, and rows already buffered are not stored twice.
+        state.lastPollError = maskSecrets("${s}: unreadable reply (${e.message})".toString())
+        logWarn "Could not read the ${s} list: ${state.lastPollError}"
+        return
     }
-    high[s] = top
-    state.highId = high
     state.lastPoll = ((state.lastPoll ?: [:]) as Map) + [(s): now()]
     state.remove("lastPollError")
     logDebug "${s} list: ${added} new rows"
     flush()
+    // The mark moves only once the rows read are in a file: rows put back after a failed write live in memory
+    // only, and a restart before the next good write would lose them for good if the next read skipped them.
+    if (queue(s).isEmpty()) {
+        high[s] = top
+        state.highId = high
+    }
 }
 
 static long listTime(Object date) {
@@ -651,31 +662,25 @@ private String fileName(String s, int n) {
 }
 
 // Null for a missing file: it throws up to 2.5.2 and on 2.5.3.105 and later, and returns null on 2.5.3.102.
+// One attempt each, no pause: the app is single-threaded, and a failed flush puts its rows back for the
+// 5-minute flush to retry.
 private String readFile(String name) {
-    for (int i = 1; ; i++) {
-        try {
-            byte[] bytes = downloadHubFile(name)
-            return bytes == null ? null : new String(bytes, "UTF-8")
-        } catch (NoSuchFileException ignored) {
-            return null
-        } catch (Exception e) {
-            if (i >= 3) throw e
-            pauseExecution(500)
-        }
+    try {
+        byte[] bytes = downloadHubFile(name)
+        return bytes == null ? null : new String(bytes, "UTF-8")
+    } catch (NoSuchFileException ignored) {
+        return null
     }
 }
 
 private boolean writeFile(String name, String text) {
-    for (int i = 1; i <= 3; i++) {
-        try {
-            uploadHubFile(name, text.getBytes("UTF-8"))
-            return true
-        } catch (Exception e) {
-            logWarn "Could not write ${name} (${i} of 3): ${maskSecrets(e.message)}"
-            if (i < 3) pauseExecution(500)
-        }
+    try {
+        uploadHubFile(name, text.getBytes("UTF-8"))
+        return true
+    } catch (Exception e) {
+        logWarn "Could not write ${name}: ${maskSecrets(e.message)}"
+        return false
     }
-    return false
 }
 
 private boolean deleteQuietly(String name) {
@@ -913,7 +918,12 @@ void seedDevicesCallback(resp, data) {
         return
     }
     List names = [], skip = []
-    collectDeviceNames((resp.getJson()?.devices ?: []) as List, names, skip)
+    try {
+        collectDeviceNames((resp.getJson()?.devices ?: []) as List, names, skip)
+    } catch (Exception e) {
+        logWarn "Device list for name aliases unreadable: ${maskSecrets(e.message)}"
+        return
+    }
     registerNames(skip + names, skip)
 }
 
@@ -931,11 +941,17 @@ void seedAppsCallback(resp, data) {
         logWarn "App list for name aliases unavailable: HTTP ${resp.getStatus()}"
         return
     }
-    Map json = resp.getJson() as Map
     Map<String, String> typeNames = [:]
-    ((json.systemAppTypes ?: []) + (json.userAppTypes ?: [])).each { Map t -> typeNames[t.id as String] = t.name as String }
-    List names = [], skip = typeNames.values() as List
-    collectAppNames((json.apps ?: []) as List, typeNames, names, skip)
+    List names = [], skip = []
+    try {
+        Map json = resp.getJson() as Map
+        ((json.systemAppTypes ?: []) + (json.userAppTypes ?: [])).each { Map t -> typeNames[t.id as String] = t.name as String }
+        skip = typeNames.values() as List
+        collectAppNames((json.apps ?: []) as List, typeNames, names, skip)
+    } catch (Exception e) {
+        logWarn "App list for name aliases unreadable: ${maskSecrets(e.message)}"
+        return
+    }
     registerNames(skip + names, skip)
 }
 
