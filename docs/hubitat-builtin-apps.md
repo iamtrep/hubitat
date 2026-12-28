@@ -183,6 +183,7 @@ The built-in app (2.5.0 and later; its page shows version 2.0.1) holds four chil
 A built-in app, new in 2.5.3, that adds a Samsung Tizen TV as a device and controls it over the TV's remote websocket *(docs: [2.5.3 release notes](https://community.hubitat.com/t/167413))*. The TV side is in the [device reference](hubitat-device-reference.md#samsung-tizen-tvs). Tested against a mock TV only.
 
 - **The device** reports `switch`, `networkStatus`, `connectionStatus` and `ipAddress`, and has the commands `connect`, `disconnect`, `initialize`, `pair`, `on`, `off`, `refresh`, `sendRemoteCommand`, `showInputMenu`, `volumeUp`, `volumeDown`, `toggleMute`, `play`, `pause` and `stop`. It polls every 30 s by default *(probed 2.5.3.133, C-8 Pro, mock)*.
+  - No command opens an app or takes an app ID; `sendRemoteCommand` takes a key name *(probed 2.5.3.161, C-8 Pro, the device's command list)*.
 - **Discovery** lists a TV that is on, and with none answering the page says "No compatible Samsung TVs found" *(probed 2.5.3.133, C-8 Pro, mock)*.
   - On 2.5.3.111 it sent one SSDP `M-SEARCH` for `urn:samsung.com:device:RemoteControlReceiver:1` (MX 4), then `GET :8001/api/v2/` to each host that answered *(probed 2.5.3.111, C-8 Pro, mock and capture)*.
   - A TU7000 does not answer that search type (device reference), so its IP had to be typed. On 2.5.3.133 a LAN host saw neither an `M-SEARCH` nor an mDNS query from the hub during a search that found the mock, so how it searches now is not known *(probed 2.5.3.133, C-8 Pro, mock and capture)*.
