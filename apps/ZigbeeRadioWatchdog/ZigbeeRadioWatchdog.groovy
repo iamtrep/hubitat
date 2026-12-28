@@ -356,8 +356,13 @@ void serviceIncident(boolean online) {
 }
 
 void radioRebootCallback(resp, data) {
-    if (resp.hasError()) logError "radio reboot failed: ${resp.getErrorMessage()}"
-    else logInfo "radio reboot returned HTTP ${resp.getStatus()}: ${resp.getData()?.toString()?.take(40)}"
+    if (resp.hasError()) {
+        logError "radio reboot failed: ${resp.getErrorMessage()}"
+    } else {
+        int status = (resp.getStatus() ?: 0) as int
+        if (status < 200 || status > 299) logError "radio reboot refused: HTTP ${status}"
+        else logInfo "radio reboot returned HTTP ${status}: ${resp.getData()?.toString()?.take(40)}"
+    }
     runIn(20, "periodicCheck")
 }
 
@@ -389,8 +394,13 @@ void doHubReboot() {
 }
 
 void hubRebootCallback(resp, data) {
-    if (resp.hasError()) logError "hub reboot request failed: ${resp.getErrorMessage()}"
-    else logInfo "hub reboot request returned HTTP ${resp.getStatus()}"
+    if (resp.hasError()) {
+        logError "hub reboot request failed: ${resp.getErrorMessage()}"
+    } else {
+        int status = (resp.getStatus() ?: 0) as int
+        if (status < 200 || status > 299) logError "hub reboot request refused: HTTP ${status}"
+        else logInfo "hub reboot request returned HTTP ${status}"
+    }
 }
 
 void setStep(String step) {
@@ -449,16 +459,29 @@ void captureCallback(resp, data) {
     }
     String section = "\n===== ${data.name}  GET ${data.path}  ${status}  ${timestamp()} =====\n${body}\n"
     String existing = ""
+    Map next = data + [idx: (data.idx as int) + 1]
     try {
-        // A missing file throws up to 2.5.2 and returns null from 2.5.3: either way, start it.
+        // A missing file throws NoSuchFileException (it returned null only on 2.5.3.102): either way, start it.
         byte[] bytes = downloadHubFile(data.file as String)
         if (bytes != null) existing = new String(bytes, "UTF-8")
     } catch (NoSuchFileException ignored) {
     } catch (Exception e) {
-        logWarn "could not read ${data.file} back (${e.message}); starting it again"
+        // Rewriting the file would drop its earlier sections: go on in a new part file instead.
+        String part = partFileName(data.file as String, data.idx as int)
+        logWarn "could not read ${data.file} back (${e.message}); continuing in ${part}"
+        next.file = part
+        updateHistory(data.id as String) { Map h -> if (!(part in h.files)) h.files << part }
     }
-    if (saveCapture(data.file as String, existing + section)) logDebug "added ${data.name} to ${data.file} (${body.length()} chars)"
-    captureNext(data + [idx: (data.idx as int) + 1])
+    if (saveCapture(next.file as String, existing + section)) logDebug "added ${data.name} to ${next.file} (${body.length()} chars)"
+    captureNext(next)
+}
+
+// "zigbee-incident-X.txt" to "zigbee-incident-X-part3.txt", for the capture item at index 3.
+static String partFileName(String file, int idx) {
+    String base = file.endsWith(".txt") ? file.substring(0, file.length() - 4) : file
+    int p = base.lastIndexOf("-part")
+    if (p > 0 && base.substring(p + 5).isInteger()) base = base.substring(0, p)
+    return "${base}-part${idx}.txt"
 }
 
 boolean saveCapture(String fileName, String content) {

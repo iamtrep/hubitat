@@ -16,7 +16,7 @@ String extract(String name) {
     for (; i < src.length(); i++) { char c = src.charAt(i); if (c == '{') depth++; else if (c == '}') { depth--; if (depth == 0) { i++; break } } }
     return src.substring(start, i)
 }
-String code = ['radioVerdict', 'mayOpenIncident', 'inBootGrace', 'isStaleIncident'].collect { extract(it) }.join('\n')
+String code = ['radioVerdict', 'mayOpenIncident', 'inBootGrace', 'isStaleIncident', 'partFileName'].collect { extract(it) }.join('\n')
 def H = new GroovyShell().parse("class H {\n${code}\n}\nreturn H").run()
 
 void t(String name, Closure c) { try { c(); pass++; println "  ok   ${name}" } catch (Throwable e) { fail++; println "  FAIL ${name}\n         ${e.message}" } }
@@ -53,6 +53,11 @@ t('not checked for the threshold: stale') { assert H.isStaleIncident('radioReboo
 t('never checked: stale') { assert H.isStaleIncident('waitOffline', null, 1000L, M10) }
 t('the app\'s own hub reboot is never stale') { assert !H.isStaleIncident('hubReboot', 1000L, 1000L + 10 * M10, M10) }
 t('after the app\'s hub reboot, a long gap is stale') { assert H.isStaleIncident('afterHubReboot', 1000L, 1000L + M10, M10) }
+
+// --- partFileName: a capture whose file cannot be read back goes on in a part file, never over it ---
+t('first part file') { assert H.partFileName('zigbee-incident-20261228-1200.txt', 3) == 'zigbee-incident-20261228-1200-part3.txt' }
+t('final capture') { assert H.partFileName('zigbee-incident-X-final.txt', 2) == 'zigbee-incident-X-final-part2.txt' }
+t('a part file that fails too gets a new part, not a nested one') { assert H.partFileName('zigbee-incident-X-part3.txt', 5) == 'zigbee-incident-X-part5.txt' }
 
 println "\n${pass} passed, ${fail} failed, 0 warnings"
 System.exit(fail ? 1 : 0)

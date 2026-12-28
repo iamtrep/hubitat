@@ -31,7 +31,9 @@ Each capture is one text file. Every response is saved as the hub sent it, under
 {...}
 ```
 
-The file is saved again after each response, so a capture cut short keeps what it collected. The
+The file is saved again after each response, so a capture cut short keeps what it collected. If the
+file cannot be read back, the capture goes on in a new file ending in `-partN.txt`, listed with the
+incident, so earlier responses are never overwritten. The
 neighbor and routing tables are left out: reading them can start a topology refresh.
 
 | Section | Content |
