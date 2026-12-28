@@ -150,7 +150,7 @@ table[data-sortable] th[data-dir] .arr{opacity:1}
 </div>
 <script>
 // ===== VERSION =====
-const CODE_VERSION = "0.10.1";
+const CODE_VERSION = "0.10.2";
 const APP_VERSION = '${app_version}';   // injected by serveUI; stays literal in workbench/dev
 
 // ===== Z-WAVE MANUFACTURER TABLE (decimal maker-id -> name, from zwave-js) =====
@@ -180,7 +180,7 @@ const T = '${access_token}', B = API_PATH ? location.origin + API_PATH[0] : '${a
 // Token in the Authorization header, not the URL — keeps it out of hub and proxy
 // access logs. The platform matches the scheme case-sensitively: exactly "Bearer".
 const AUTH = () => ({ 'Authorization': 'Bearer ' + T });
-const MOCK_PEERS = [{index:0,label:'Hub A',reachable:true,webBase:'http://192.168.0.10'},{index:1,label:'Hub B',reachable:true,webBase:'http://192.168.0.11'}];
+const MOCK_PEERS = [{pid:0,label:'Hub A',reachable:true,webBase:'http://192.168.0.10'},{pid:1,label:'Hub B',reachable:true,webBase:'http://192.168.0.11'}];
 const MOCK_AUDIT = {
   // Hub 0: real-drift group (same source=softwareBuild, different values) + inconsistent-fields group (different sources)
   0: { hubName:'Hub A', generatedMs:Date.now()-300000, hubModel:'C-8 Pro', hubFirmware:'2.4.4.155', deviceCount:4, allDevices:{
@@ -506,19 +506,19 @@ function flagPills(r){
 // ===== ORCHESTRATION =====
 let FLEET = { rows: [], hubs: [], all: [] };
 
-function peerUrl(hubIdx, op, extra){
-  let u = `${B}/api/peer?hub=${hubIdx}&op=${op}`;
+function peerUrl(hubPid, op, extra){
+  let u = `${B}/api/peer?hub=${hubPid}&op=${op}`;
   if (extra) u += extra;
   return u;
 }
-async function proxy(hubIdx, op, extra){
+async function proxy(hubPid, op, extra){
   if (WORKBENCH){
-    if (op === 'data') return MOCK_AUDIT[hubIdx] || { _error: 404 };
+    if (op === 'data') return MOCK_AUDIT[hubPid] || { _error: 404 };
     if (op === 'start') return { scanId: 'mock', total: 0, alreadyRunning: false };
     return { status: 'done', processed: 0, total: 0 };
   }
   try {
-    const r = await fetch(peerUrl(hubIdx, op, extra), { headers: AUTH() });
+    const r = await fetch(peerUrl(hubPid, op, extra), { headers: AUTH() });
     if (!r.ok) return { _error: r.status };
     return r.json();
   } catch(e) { return { _error: 'network' }; }
@@ -535,7 +535,7 @@ async function loadPeers(){
 async function collectExisting(peers){
   const results = [];
   for (const p of peers){
-    const d = await proxy(p.index, 'data');
+    const d = await proxy(p.pid, 'data');
     if (d && !d._error && !d.error) results.push({ label:p.label, ok:true, data:d });
     else results.push({ label:p.label, ok:false, error: peerError(d), data:null });
   }
@@ -567,13 +567,13 @@ async function rescanFleet(){
       const p = peers[i];
       const pos = `(${i+1}/${peers.length})`;
       setScanStatus(`Scanning ${p.label} ${pos}…`);
-      const started = await proxy(p.index, 'start');
+      const started = await proxy(p.pid, 'start');
       if (!started || started._error || started.error){ results.push({label:p.label,ok:false,error:'Could not start a scan on this hub.',data:null}); continue; }
       const sid = started.scanId;
       let done = false, failed = null; const deadline = Date.now() + 300000; // 5 min cap
       while (!done && Date.now() < deadline){
         await new Promise(res => setTimeout(res, 2000));
-        const st = await proxy(p.index, 'status', sid ? `&scanId=${sid}` : '');
+        const st = await proxy(p.pid, 'status', sid ? `&scanId=${sid}` : '');
         if (!st || st._error || st.error){ failed = st || { _error: 'network' }; break; }
         if (typeof st.processed === 'number' && typeof st.total === 'number')
           setScanStatus(`Scanning ${p.label} ${pos}… ${st.processed}/${st.total} devices`);
@@ -583,7 +583,7 @@ async function rescanFleet(){
       }
       if (failed){ results.push({ label:p.label, ok:false, error: peerError(failed), data:null }); continue; }
       setScanStatus(`Fetching ${p.label} ${pos}…`);
-      const d = await proxy(p.index, 'data');
+      const d = await proxy(p.pid, 'data');
       if (d && !d._error && !d.error) results.push({ label:p.label, ok:true, data:d });
       else results.push({ label:p.label, ok:false, error: done ? 'The scan finished without data.' : 'The scan timed out.', data:null });
     }

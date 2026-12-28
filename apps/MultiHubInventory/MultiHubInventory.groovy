@@ -6,7 +6,7 @@ import groovy.transform.Field
 import java.util.concurrent.ConcurrentHashMap
 import java.nio.file.NoSuchFileException
 
-@Field static final String CODE_VERSION = "0.10.1"
+@Field static final String CODE_VERSION = "0.10.2"
 @Field static final String UI_FILE = "multi_hub_inventory_ui.html"
 @Field static final String IMPORT_URL_APP = "https://raw.githubusercontent.com/iamtrep/hubitat/refs/heads/main/apps/MultiHubInventory/MultiHubInventory.groovy"
 @Field static final String IMPORT_URL_WEB = "https://raw.githubusercontent.com/iamtrep/hubitat/refs/heads/main/apps/MultiHubInventory/multi_hub_inventory_ui.html"
@@ -629,17 +629,17 @@ Map apiSyncUI() {
     return jsonResponse([success: success, version: CODE_VERSION])
 }
 
-// GET /api/peers — labels + index + reachability. NEVER returns tokens.
+// GET /api/peers — labels + pid + reachability. NEVER returns tokens.
 Map apiPeers() {
     checkVersion()
     if (!checkOAuth()) return render(status: 403, contentType: 'text/plain', data: 'OAuth not enabled')
     List out = []
-    (state.peerList ?: []).eachWithIndex { Map p, int i -> out << [index: i, label: p.label, reachable: peerReachable(p), webBase: p.webBase ?: ''] }
+    (state.peerList ?: []).each { Map p -> out << [pid: p.pid, label: p.label, reachable: peerReachable(p), webBase: p.webBase ?: ''] }
     return jsonResponse([peers: out])
 }
 
-// GET /api/peer?hub=<idx>&op=start|status|data[&scanId=...] — same-origin forwarder.
-// op is whitelisted; the caller passes a hub INDEX, never a URL or token.
+// GET /api/peer?hub=<pid>&op=start|status|data[&scanId=...] — same-origin forwarder.
+// op is whitelisted; the caller passes a peer's stable pid (not its list position, which shifts when Done compacts the list), never a URL or token.
 Map apiPeer() {
     checkVersion()
     if (!checkOAuth()) return render(status: 403, contentType: 'text/plain', data: 'OAuth not enabled')
@@ -647,9 +647,9 @@ Map apiPeer() {
     if (!(op in ['start', 'status', 'data'])) return jsonResponse([error: "invalid op"], 400)
     List peers = (state.peerList ?: []) as List
     String hubParam = (params.hub ?: '') as String
-    Integer idx = hubParam.isInteger() ? hubParam.toInteger() : null
-    if (idx == null || idx < 0 || idx >= peers.size()) return jsonResponse([error: "unknown hub"], 400)
-    Map peer = peers[idx] as Map
+    Integer pid = hubParam.isInteger() ? hubParam.toInteger() : null
+    Map peer = pid == null ? null : (peers.find { (it as Map).pid == pid } as Map)
+    if (peer == null) return jsonResponse([error: "unknown hub"], 400)
     String base = peer.baseUrl, token = peerToken(peer)
     // Query via the query: map, not inline in the uri: 2.5.1.x drops an inline uri query
     // string (token/scanId are URL-safe, so the map carries them cleanly).

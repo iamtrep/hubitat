@@ -245,10 +245,10 @@ if len(peers) >= 1:
 else:
     fail("No peers configured — add at least one peer hub in the app settings first, then re-run")
 
-# Spot-check peer shape (index + label; no token)
+# Spot-check peer shape (pid + label; no token)
 if peers:
     p = peers[0]
-    for field in ["index", "label"]:
+    for field in ["pid", "label"]:
         if field in p:
             ok(f"peers[0] has '{field}' ({p[field]})")
         else:
@@ -258,10 +258,12 @@ if peers:
     else:
         ok("peers[0] contains no token field")
 
+pid0 = peers[0].get("pid", 0) if peers else 0
+
 # ── Test 2: op whitelist — reject unknown op ─────────────────────────
 section("/api/peer — op whitelist")
 
-status, bad_op = api_get_status("peer?hub=0&op=evil")
+status, bad_op = api_get_status(f"peer?hub={pid0}&op=evil")
 if status == 400 and bad_op.get("error") == "invalid op":
     ok("/api/peer rejects non-whitelisted op (op=evil → 400 {\"error\":\"invalid op\"})")
 else:
@@ -279,7 +281,7 @@ else:
 # ── Test 4: data passthrough — the self-peer must return real data ───
 # Peer 0 is this hub's own Hub Inspector. An error reply means the forwarder's
 # success path (base URL, Bearer header, index mapping) is broken, so it fails.
-section("/api/peer?hub=0&op=data")
+section(f"/api/peer?hub={pid0}&op=data")
 
 LEAK_MARKERS = ["access_token", "Bearer"]
 
@@ -291,12 +293,12 @@ def check_no_leak(label, body):
     else:
         ok(f"{label} body contains neither 'access_token' nor 'Bearer'")
 
-status, data_resp = api_get_status("peer?hub=0&op=data", timeout=120)
+status, data_resp = api_get_status(f"peer?hub={pid0}&op=data", timeout=120)
 if status != 200:
-    fail(f"/api/peer?hub=0&op=data answered HTTP {status}: {json.dumps(data_resp)[:200]} (self-peer must return data; run a scan first if the peer says 'no scan')")
-    check_no_leak("/api/peer?hub=0&op=data error", data_resp)
+    fail(f"/api/peer?hub={pid0}&op=data answered HTTP {status}: {json.dumps(data_resp)[:200]} (self-peer must return data; run a scan first if the peer says 'no scan')")
+    check_no_leak(f"/api/peer?hub={pid0}&op=data error", data_resp)
 elif "allDevices" in data_resp or "status" in data_resp:
-    ok("/api/peer?hub=0&op=data returns real data (HTTP 200)")
+    ok(f"/api/peer?hub={pid0}&op=data returns real data (HTTP 200)")
     if "allDevices" in data_resp:
         all_devs = data_resp["allDevices"] or {}
         info(f"  allDevices count: {len(all_devs)}")
@@ -311,16 +313,16 @@ elif "allDevices" in data_resp or "status" in data_resp:
                     warn(f"  allDevices sample missing '{field}' (SPA correlation may be incomplete)")
         else:
             fail("allDevices present but empty or not a map")
-    check_no_leak("/api/peer?hub=0&op=data", data_resp)
+    check_no_leak(f"/api/peer?hub={pid0}&op=data", data_resp)
 else:
-    fail(f"/api/peer?hub=0&op=data returned neither allDevices nor status: {json.dumps(data_resp)[:200]}")
+    fail(f"/api/peer?hub={pid0}&op=data returned neither allDevices nor status: {json.dumps(data_resp)[:200]}")
 
 # ── Test 5: op=start / op=status shapes and scanId validation ────────
 # op=start begins (or joins, idempotently) a real scan on this hub's Hub Inspector.
-section("/api/peer?hub=0&op=start|status")
+section(f"/api/peer?hub={pid0}&op=start|status")
 
 def start_call():
-    url = f"{api_base}/api/peer?hub=0&op=start"
+    url = f"{api_base}/api/peer?hub={pid0}&op=start"
     try:
         resp = urllib.request.urlopen(urllib.request.Request(url, headers=AUTH()), timeout=60)
         return resp.status, json.loads(resp.read().decode())
@@ -354,7 +356,7 @@ else:
     check_no_leak("op=start", st)
 
 # status without scanId: latest known status
-status, ss = api_get_status("peer?hub=0&op=status")
+status, ss = api_get_status(f"peer?hub={pid0}&op=status")
 if status == 200 and isinstance(ss.get("status"), str) and isinstance(ss.get("processed"), int) and isinstance(ss.get("total"), int):
     ok(f"op=status shape ok (status={ss['status']}, {ss['processed']}/{ss['total']})")
     if real_sid and ss.get("scanId") == real_sid:
@@ -367,14 +369,14 @@ check_no_leak("op=status", ss)
 
 # status with the real scanId
 if real_sid:
-    status, ss2 = api_get_status(f"peer?hub=0&op=status&scanId={real_sid}")
+    status, ss2 = api_get_status(f"peer?hub={pid0}&op=status&scanId={real_sid}")
     if status == 200 and ss2.get("scanId") == real_sid and ss2.get("status") != "unknown":
         ok(f"op=status with the real scanId returns that scan (status={ss2.get('status')})")
     else:
         fail(f"op=status with the real scanId did not return the scan (HTTP {status}): {json.dumps(ss2)[:200]}")
 
 # a well-formed but unknown scanId is forwarded and answered 'unknown'
-status, ss3 = api_get_status("peer?hub=0&op=status&scanId=nosuchscan-123")
+status, ss3 = api_get_status(f"peer?hub={pid0}&op=status&scanId=nosuchscan-123")
 if status == 200 and ss3.get("status") == "unknown" and ss3.get("scanId") == "nosuchscan-123":
     ok("op=status with an unknown valid scanId is forwarded (status=unknown)")
 else:
@@ -383,7 +385,7 @@ else:
 # an invalid scanId must be dropped, not forwarded: the reply is the latest status,
 # not an 'unknown' echo of the bad value.
 bad_sid = urllib.parse.quote("x y;z&evil=1", safe="")
-status, ss4 = api_get_status(f"peer?hub=0&op=status&scanId={bad_sid}")
+status, ss4 = api_get_status(f"peer?hub={pid0}&op=status&scanId={bad_sid}")
 if status == 200 and ss4.get("status") != "unknown" and ss4.get("scanId") != "x y;z&evil=1":
     ok(f"op=status ignores an invalid scanId (answers the latest status, status={ss4.get('status')})")
 else:
@@ -392,7 +394,7 @@ else:
 # ── Test 6: other peers — a reply is data or a clean error body ──────
 section("/api/peer — other peers (error body hygiene)")
 for p in peers[1:]:
-    idx = p.get("index")
+    idx = p.get("pid")
     for op in ["status", "data"]:
         status, body = api_get_status(f"peer?hub={idx}&op={op}", timeout=120)
         label = f"peer {idx} ({p.get('label')}) op={op} HTTP {status}"

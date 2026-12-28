@@ -52,7 +52,7 @@ you click **Rescan fleet**.
 ## How it works
 
 A minimal "courier" Groovy app installed on one hub serves the single-page application and
-exposes a hardened same-origin proxy (`/api/peer?hub=<n>&op=start|status|data`). This
+exposes a hardened same-origin proxy (`/api/peer?hub=<pid>&op=start|status|data`). This
 server-side proxying is required because browsers cannot fetch another hub's API directly —
 Hubitat's local OAuth API sends no CORS headers, so cross-origin calls are blocked. The SPA
 loads the peer list from `/api/peers`, orchestrates audit collection through the proxy one hub
