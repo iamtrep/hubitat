@@ -38,10 +38,14 @@ import groovy.json.JsonOutput
 @Field static final String CODE_VERSION = "0.0.16"
 
 metadata {
+    // singleThreaded: off() clears state.thermostatIsOn while setpoint, temperature and demand reports run parse(), and
+    // every driver method saves the whole state when it ends, so a parse() that overlaps off() can restore the flag;
+    // heat() then skips its setpoint write and the thermostat stays at 5 C under "heat". All handlers are short.
     definition (name: "Stelpro Allia Zigbee Thermostat",
                 namespace: "iamtrep",
                 author: "pj",
                 description: "Zigbee thermostat for Allia / Stello Hilo HT402",
+                singleThreaded: true,
                 importUrl: "https://raw.githubusercontent.com/iamtrep/hubitat/refs/heads/main/drivers/stelpro/StelproAllia.groovy"
     ) {
         capability 'Actuator'
@@ -100,6 +104,9 @@ metadata {
 
 @Field static final Integer constHeatOffSetpoint = 5
 
+// The setpoint heat() restores, in Celsius. A device data value, since a driver switch clears state.
+@Field static final String DATA_LAST_SETPOINT = "lastHeatingSetpoint"
+
 
 // Install/Configure/Refresh
 
@@ -133,6 +140,7 @@ void deviceTypeUpdated() {
 void configure(){
     logCfg "configure..."
     state.driverVersion = CODE_VERSION
+    state.remove('reconfigArmedAt')
     // Left behind by the getNeighbors/getRoutes commands removed in June 2026.
     state.remove('neighborTable')
     state.remove('routeTable')
@@ -149,7 +157,10 @@ void configure(){
     if (powerReport == null)
         powerReport = 30 as int
     if (reportingSeconds == null)
-        reportingSeconds = "60"
+        reportingSeconds = "21600"
+    // Earlier versions kept the remembered setpoint in state.
+    Object oldSetpoint = state.remove('lastHeatingSetpoint')
+    if (oldSetpoint != null && device.getDataValue(DATA_LAST_SETPOINT) == null) rememberSetpointCelsius(oldSetpoint as BigDecimal)
     if (state.thermostatIsOn == null) {
         // A driver switch clears state, but the mode attribute stays. No off() of ours is pending, so any setpoint
         // reported above 5 C means the thermostat is heating.
@@ -269,12 +280,12 @@ void setThermostatMode(String thermostatMode) {
             if (state.thermostatIsOn == false) {
                 state.thermostatIsOn = true
 
-                // state.lastHeatingSetpoint is always degrees Celsius. The write goes straight to the device in Celsius,
+                // The remembered setpoint is always degrees Celsius. The write goes straight to the device in Celsius,
                 // so the hub-scale range check in setHeatingSetpoint() cannot reject it.
                 BigDecimal room = device.currentValue("temperature") as BigDecimal
                 BigDecimal roomCelsius = (room == null) ? null : celsiusFromScale(room, getTemperatureScale())
                 Map celsiusRange = constSetpointRange["C"]
-                BigDecimal setpoint = restoreSetpointCelsius(state.lastHeatingSetpoint, roomCelsius, celsiusRange.min as BigDecimal, celsiusRange.max as BigDecimal)
+                BigDecimal setpoint = restoreSetpointCelsius(rememberedSetpoint(), roomCelsius, celsiusRange.min as BigDecimal, celsiusRange.max as BigDecimal)
                 if (setpoint == null) {
                     logWarn("heat(): no remembered setpoint and no room temperature, thermostat left off")
                     state.thermostatIsOn = false
@@ -290,7 +301,7 @@ void setThermostatMode(String thermostatMode) {
             // This model does not appear to honor cluster 0x0201 attribute 0x001C for setting the system mode.
             if (state.thermostatIsOn) {
                 // Written in Celsius directly: setHeatingSetpoint() reads its argument in the hub's scale and would reject 5 on a Fahrenheit hub.
-                // state.lastHeatingSetpoint is left alone, it holds the setpoint heat() restores.
+                // The remembered setpoint is left alone, it is the one heat() restores.
                 logDebug("off() setpoint will be ${constHeatOffSetpoint} C")
                 writeSetpointCelsius(constHeatOffSetpoint as BigDecimal)
 
@@ -337,7 +348,7 @@ void setHeatingSetpoint(BigDecimal preciseDegrees) {
         sendZigbeeCommands(cmds)
     } else {
         // Thermostat is "off".  Remember requested setpoint, will be used when heat mode is turned back on.
-        state.lastHeatingSetpoint = celsius as BigDecimal
+        rememberSetpointCelsius(celsius as BigDecimal)
     }
 }
 
@@ -354,7 +365,8 @@ private void writeSetpointCelsius(BigDecimal celsius) {
 private BigDecimal setpointToStep() {
     BigDecimal setpoint = device.currentValue("heatingSetpoint") as BigDecimal
     if (state.thermostatIsOn == false) {
-        BigDecimal stored = state.lastHeatingSetpoint as BigDecimal
+        String storedText = rememberedSetpoint()
+        BigDecimal stored = storedText == null ? null : new BigDecimal(storedText)
         setpoint = stored == null ? null : (temperatureScaleIsCelsius() ? stored : (celsiusToFahrenheit(stored) as BigDecimal).setScale(1, BigDecimal.ROUND_HALF_UP))
     }
     if (setpoint == null) logWarn "no setpoint to step from yet"
@@ -423,9 +435,10 @@ void setOutdoorTemperature(BigDecimal preciseDegrees) {
 // Zigbee message parsing
 
 void parse(String description) {
-    if (state.driverVersion != CODE_VERSION) {
-        state.driverVersion = CODE_VERSION
-        runInMillis 1500, 'autoConfigure'
+    // configure() records the version, so a lost reconfigure is armed again by a later frame, at most once a minute.
+    if (state.driverVersion != CODE_VERSION && now() - ((state.reconfigArmedAt ?: 0L) as long) >= 60000L) {
+        state.reconfigArmedAt = now()
+        runInMillis(1500, "autoConfigure", [misfire: "ignore"])
     }
 
     Map descMap = zigbee.parseDescriptionAsMap(description)
@@ -518,7 +531,7 @@ private void parseAttributeReport(Map descMap) {
                     // (stored in Celsius; the 5 C "off" value and the 0x8000 sentinel are not user setpoints)
                     BigDecimal reportedCelsius = reportedSetpointCelsius(descMap.value)
                     if (reportedCelsius != null) {
-                        state.lastHeatingSetpoint = reportedCelsius
+                        rememberSetpointCelsius(reportedCelsius)
                     }
                     if (state.thermostatIsOn == false) followKeypadWhileOff(descMap.value, reportedCelsius)
                     break
@@ -635,6 +648,16 @@ private void followKeypadWhileOff(String hex, BigDecimal reportedCelsius) {
     String text = "Thermostat mode is heat, setpoint raised at the thermostat"
     logInfo(text)
     sendEvent(name: "thermostatMode", value: "heat", type: "physical", descriptionText: text)
+}
+
+// Data value; falls back to the state key of earlier versions until configure() moves it.
+private String rememberedSetpoint() {
+    return device.getDataValue(DATA_LAST_SETPOINT) ?: state.lastHeatingSetpoint?.toString()
+}
+
+private void rememberSetpointCelsius(BigDecimal celsius) {
+    String text = celsius.toPlainString()
+    if (device.getDataValue(DATA_LAST_SETPOINT) != text) device.updateDataValue(DATA_LAST_SETPOINT, text)
 }
 
 private void autoConfigure() {

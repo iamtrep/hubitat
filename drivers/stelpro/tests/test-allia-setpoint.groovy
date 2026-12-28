@@ -67,5 +67,27 @@ check 'setThermostatMode never calls setHeatingSetpoint', !body.contains('setHea
 check 'off writes the 5 C constant in Celsius', body.contains('writeSetpointCelsius(constHeatOffSetpoint as BigDecimal)')
 check '5 C is 500 hundredths', h.setpointHundredths(5 as BigDecimal) == 500
 
+println 'Concurrency and lifecycle'
+String defn = text.substring(text.indexOf('definition ('), text.indexOf(') {', text.indexOf('definition (')))
+check 'definition is singleThreaded (off() against a concurrent parse())', defn.contains('singleThreaded: true')
+String parseBody = extract(text, 'void parse(String description) {')
+check 'parse() leaves the version to configure()', !parseBody.contains('state.driverVersion =')
+check 'parse() arms the reconfigure with misfire ignore', parseBody.contains('misfire: "ignore"')
+String cfgBody = extract(text, 'void configure(){')
+check 'configure() records the version', cfgBody.contains('state.driverVersion = CODE_VERSION')
+check 'reporting interval falls back to 21600 s', cfgBody.contains('reportingSeconds = "21600"')
+check 'remembered setpoint is a data value, not state (kept by a driver switch)', !(text =~ /state\.lastHeatingSetpoint\s*=/).find() && text.contains('device.updateDataValue(DATA_LAST_SETPOINT')
+
+println 'Remembered setpoint before configure() migrates it'
+def readerShell = { Map dataValues, Map stateMap ->
+    Binding b = new Binding(device: [getDataValue: { String k -> dataValues[k] }], state: stateMap, DATA_LAST_SETPOINT: 'lastHeatingSetpoint')
+    new GroovyShell(b).parse(extract(text, 'private String rememberedSetpoint() {') + "\nreturn this\n").run()
+}
+check 'data value is read first', readerShell([lastHeatingSetpoint: '21.5'], [lastHeatingSetpoint: 19.0G]).rememberedSetpoint() == '21.5'
+check 'falls back to the state value of earlier versions', readerShell([:], [lastHeatingSetpoint: 19.5G]).rememberedSetpoint() == '19.5'
+check 'nothing stored gives null', readerShell([:], [:]).rememberedSetpoint() == null
+check 'heat() reads through the fallback', extract(text, 'void setThermostatMode(String thermostatMode) {').contains('restoreSetpointCelsius(rememberedSetpoint(),')
+check 'setpointToStep() reads through the fallback', extract(text, 'private BigDecimal setpointToStep() {').contains('String storedText = rememberedSetpoint()')
+
 println "\n${pass} passed, ${fail} failed"
 System.exit(fail ? 1 : 0)

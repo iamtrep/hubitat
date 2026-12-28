@@ -108,6 +108,7 @@ void uninstalled() {
 
 void updated() {
     // called when preferences are saved.
+    unschedule()
     Integer lockmode = constKeypadLockoutModes[prefKeypadLockout]
     if (lockmode != null) {
         logDebug("setting keypad lock mode to $lockmode (current value is ${device.currentValue("keypadLockout")})")
@@ -119,7 +120,8 @@ void updated() {
         logWarn "invalid lock mode ${prefKeypadLockout}"
     }
 
-    if (logEnable || traceEnable) runIn(1800, "logsOff")
+    // configure() rebuilds reporting and arms logsOff.
+    configure()
 }
 
 void deviceTypeUpdated() {
@@ -328,12 +330,11 @@ void setThermostatMode(String value) {
 // Event parsing
 
 void parse(String description) {
-    if (state.codeVersion != CODE_VERSION) {
-        state.codeVersion = CODE_VERSION
-        // 0.1.7 and earlier wrote these on every frame; nothing read them.
-        state.remove("lastRx")
-        state.remove("lastTx")
-        runInMillis 1500, 'autoConfigure'
+    // configure() records the version (and its state.clear() drops the lastRx/lastTx keys of 0.1.7 and earlier), so a
+    // lost reconfigure is armed again by a later frame, at most once a minute.
+    if (state.codeVersion != CODE_VERSION && now() - ((state.reconfigArmedAt ?: 0L) as long) >= 60000L) {
+        state.reconfigArmedAt = now()
+        runInMillis(1500, "autoConfigure", [misfire: "ignore"])
     }
 
     Map descMap = zigbee.parseDescriptionAsMap(description)

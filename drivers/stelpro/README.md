@@ -14,7 +14,7 @@ Hubitat Elevation drivers for Stelpro (and the Hilo / Allia OEM variants) Zigbee
 
 ## Allia: off and heat
 
-The thermostat has no off mode, so `off` sets it to 5 °C and the driver remembers the previous setpoint for `heat`. That setpoint is lost if you switch the device to another driver; `heat` then uses the room temperature.
+The thermostat has no off mode, so `off` sets it to 5 °C and the driver remembers the previous setpoint for `heat`, in the device data value `lastHeatingSetpoint` (degrees Celsius), so a switch to another driver and back keeps it. With no remembered setpoint, `heat` uses the room temperature.
 
 A setpoint sent by the hub while off, or a step up or down, is kept for the next `heat`. A setpoint raised at the thermostat while off starts the heat, and the mode goes back to `heat`.
 
