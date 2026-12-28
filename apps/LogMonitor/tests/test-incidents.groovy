@@ -200,5 +200,11 @@ t('only repeated incidents are listed, latest first') {
     assert lines == ['errs: 2× since 00:00, last 00:20: B', 'errs: 5× since 00:00, last 00:10: A']
 }
 
+t('a logged line is shown as text on the main page, not as markup') {
+    Map inc = [a: [filterId: '1', firstAt: 0L, lastAt: 10 * MIN, count: 2, text: 'Dev: <img src=x onerror="alert(1)"> & \'q\'']]
+    List<String> lines = I.incidentLines(inc, [[id: 1, label: 'errs']], 10 * MIN, utc)
+    assert lines == ['errs: 2× since 00:00, last 00:10: Dev: &lt;img src=x onerror=&quot;alert(1)&quot;&gt; &amp; &#39;q&#39;']
+}
+
 println "\n${pass} passed, ${fail} failed"
 if (fail) System.exit(1)

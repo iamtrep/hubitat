@@ -150,7 +150,7 @@ Map mainPage(Map params = null) {
                     href(name: "editBridge${i}", page: "bridgePage",
                         title: "<b>${br.label}</b>",
                         description: "${ip} — <b>${status}</b> (${received} logs${droppedNote})${gaps ? '\n' + gaps : ''}",
-                        params: [bridgeIndex: i])
+                        params: [bridgeDni: br.dni])
                 }
             }
             input name: "bridgeNotifyDevices", type: "capability.notification", multiple: true, required: false,
@@ -179,7 +179,7 @@ Map mainPage(Map params = null) {
                     href(name: "editFilter${i}", page: "filterPage",
                         title: "<b>${filter.label ?: "Filter ${i + 1}"}</b>",
                         description: "${source} | ${types} | ${levels}\n${outputs}${losses ? '\n' + losses : ''}",
-                        params: [filterIndex: i])
+                        params: [filterId: filter.id])
                     href(name: "deleteFilter${i}", page: "deleteFilterPage",
                         title: "Delete ${filter.label ?: "Filter ${i + 1}"}",
                         description: "",
@@ -235,10 +235,13 @@ Map mainPage(Map params = null) {
 
 Map bridgePage(Map params) {
     if (state.editingBridgeIndex == null) {
-        int idx = params?.bridgeIndex != null ? params.bridgeIndex as int : -1
-        state.editingBridgeIndex = idx
         List<Map> bridges = state.bridges ?: []
+        int idx = editLinkIndex(bridges, "dni", params?.bridgeDni, params?.bridgeIndex)
+        state.editingBridgeIndex = idx
         Map br = (idx >= 0 && idx < bridges.size()) ? bridges[idx] : [:]
+        // The edit is named by the bridge's DNI: a list changed in another tab must not move it to another bridge.
+        if (br.dni) state.editingBridgeDni = br.dni
+        else state.remove("editingBridgeDni")
         app.updateSetting("bLabel", [type: "text", value: br.label ?: ""])
         app.updateSetting("bHubAddress", [type: "text", value: br.hubAddress ?: ""])
     }
@@ -255,7 +258,7 @@ Map bridgePage(Map params) {
         }
         if (!isNew) {
             List<Map> bridges = state.bridges ?: []
-            Map br = bridges[idx]
+            Map br = bridges.find { it.dni == state.editingBridgeDni }
             ChildDeviceWrapper dev = getChildDevice(br?.dni as String)
             if (dev) {
                 section("Status") {
@@ -298,6 +301,7 @@ Map deleteBridgePage(Map params) {
     }
 
     state.remove("editingBridgeIndex")
+    state.remove("editingBridgeDni")
     clearBridgeSettings()
 
     dynamicPage(name: "deleteBridgePage", title: "Bridge Deleted", install: false, uninstall: false, nextPage: "mainPage") {
@@ -312,22 +316,24 @@ Map deleteBridgePage(Map params) {
 
 Map filterPage(Map params) {
     if (state.editingFilterIndex == null) {
-        int idx = params?.filterIndex != null ? params.filterIndex as int : -1
-        state.editingFilterIndex = idx
         List<Map> filters = state.filters ?: []
+        int idx = editLinkIndex(filters, "id", params?.filterId, params?.filterIndex)
+        state.editingFilterIndex = idx
         Map filter = (idx >= 0 && idx < filters.size()) ? filters[idx] : [:]
         // A new filter takes its id now: its notification devices are saved under it before the filter is.
         state.editingFilterId = filter.id != null ? filter.id : nextFilterId(filters)
         populateSettingsFromFilter(filter)
     }
 
-    int idx = state.editingFilterIndex as int
+    int openedAt = state.editingFilterIndex as int
     if (state.editingFilterId == null) {
         // An edit that was open across the 1.3.2 update.
         List<Map> filters = state.filters ?: []
-        state.editingFilterId = idx >= 0 && idx < filters.size() && filters[idx].id != null ? filters[idx].id : nextFilterId(filters)
+        state.editingFilterId = openedAt >= 0 && openedAt < filters.size() && filters[openedAt].id != null ? filters[openedAt].id : nextFilterId(filters)
     }
-    boolean isNew = (idx == -1)
+    boolean isNew = (openedAt == -1)
+    // Found by its id on every render: a list changed in another tab must not move the edit to another filter.
+    int idx = isNew ? -1 : ((state.filters ?: []) as List<Map>).findIndexOf { it.id?.toString() == state.editingFilterId.toString() }
     String pageTitle = isNew ? "New Filter" : "Edit Filter"
 
     // Build bridge options for source selector
@@ -438,7 +444,7 @@ Map filterPage(Map params) {
                 href(name: "deleteFilter", page: "deleteFilterPage",
                     title: "Delete this filter",
                     description: "Remove this filter permanently",
-                    params: [filterId: filters[idx]?.id])
+                    params: [filterId: state.editingFilterId])
             }
         }
     }
@@ -603,6 +609,14 @@ static String notifyKey(Object filterId) {
     return "notifyDevices_f${filterId}".toString()
 }
 
+// The item an edit link opens: by its key, so a list changed in another tab opens the right item; -1 for a
+// new one. An index is read only from an add link (-1) or a link drawn before the update that named items by key.
+static int editLinkIndex(List<Map> items, String field, Object key, Object index) {
+    if (index != null && (index as int) == -1) return -1
+    if (key != null) return items.findIndexOf { it[field]?.toString() == key.toString() }
+    return index != null ? index as int : -1
+}
+
 private int nextFilterId(List<Map> filters) {
     int maxUsed = (filters.collect { it.id != null ? it.id as int : 0 }.max() ?: 0) as int
     int next = Math.max((state.nextFilterId ?: 0) as int, maxUsed) + 1
@@ -678,16 +692,27 @@ private void savePendingBridge() {
     if (!settings.containsKey("bLabel") || !settings.bLabel) {
         // A page left without a name must not leave its index behind: the next edit link would open a new form.
         state.remove("editingBridgeIndex")
+        state.remove("editingBridgeDni")
         clearBridgeSettings()
         return
     }
 
-    int idx = state.editingBridgeIndex != null ? state.editingBridgeIndex as int : -1
+    int openedAt = state.editingBridgeIndex != null ? state.editingBridgeIndex as int : -1
     List<Map> bridges = state.bridges ?: []
     String label = settings.bLabel
     String hubAddress = settings.bHubAddress ?: ""
+    // An edit saves to the bridge it opened, found by DNI (by place only for an edit open across the update).
+    int idx = openedAt
+    if (openedAt >= 0) idx = state.editingBridgeDni != null ? bridges.findIndexOf { it.dni == state.editingBridgeDni } : (openedAt < bridges.size() ? openedAt : -1)
+    if (openedAt >= 0 && idx < 0) {
+        state.filterError = "Bridge \"${label}\" not saved: it was deleted while its page was open".toString()
+        state.remove("editingBridgeIndex")
+        state.remove("editingBridgeDni")
+        clearBridgeSettings()
+        return
+    }
 
-    if (idx >= 0 && idx < bridges.size()) {
+    if (idx >= 0) {
         // Edit existing bridge
         Map br = bridges[idx]
         String oldAddress = br.hubAddress as String
@@ -728,6 +753,7 @@ private void savePendingBridge() {
 
     state.bridges = bridges
     state.remove("editingBridgeIndex")
+    state.remove("editingBridgeDni")
     clearBridgeSettings()
 }
 
@@ -772,9 +798,16 @@ private void savePendingFilter() {
         return
     }
 
-    int idx = state.editingFilterIndex != null ? state.editingFilterIndex as int : -1
+    int openedAt = state.editingFilterIndex != null ? state.editingFilterIndex as int : -1
     List<Map> filters = state.filters ?: []
-    boolean editing = idx >= 0 && idx < filters.size()
+    // An edit saves to the filter it opened, found by id: a list changed in another tab must not move it.
+    int idx = openedAt >= 0 ? filters.findIndexOf { it.id?.toString() == state.editingFilterId?.toString() } : -1
+    if (openedAt >= 0 && idx < 0) {
+        state.filterError = "Filter \"${settings.fLabel}\" not saved: it was deleted while its page was open".toString()
+        endFilterEdit()
+        return
+    }
+    boolean editing = idx >= 0
     Object fid = editing && filters[idx].id != null ? filters[idx].id :
         (state.editingFilterId != null ? state.editingFilterId : nextFilterId(filters))
 
@@ -1013,7 +1046,7 @@ void processLogEntry(String bridgeDni, Map logEntry) {
         // line can't hide a new one; it goes to no other output.
         boolean held
         try {
-            held = isDuplicate(logEntry, filter) || isRateLimited(filter)
+            held = isDuplicate(logEntry, filter, bridgeDni) || isRateLimited(filter)
         } catch (Exception e) {
             matchFailed(filter, f, e)
             continue
@@ -1741,14 +1774,15 @@ private static boolean matchesFilter(Map logEntry, Map filter, Closure<CharSeque
     return true
 }
 
-private boolean isDuplicate(Map logEntry, Map filter) {
+// The bridge is part of the identity: the same line from two hubs is two lines.
+private boolean isDuplicate(Map logEntry, Map filter, String bridgeDni) {
     // 0 turns dedupe off, so only a missing value takes the default
     int window = filter.dedupeWindow != null ? filter.dedupeWindow as int : 5
     if (window == 0) return false
 
     long ts = now()
     long windowMs = window * 1000L
-    String signature = "${logEntry.type}:${logEntry.level}:${logEntry.name}:${logEntry.msg}"
+    String signature = "${bridgeDni}:${logEntry.type}:${logEntry.level}:${logEntry.name}:${logEntry.msg}"
 
     ConcurrentHashMap<String, Long> seen = RECENT_EVENTS.computeIfAbsent(filterKey(filter),
         { String k -> new ConcurrentHashMap<String, Long>() } as java.util.function.Function)
@@ -1952,13 +1986,20 @@ static String digestText(String label, Map<String, Integer> counts, int dropped,
     return clip(head + body, SUMMARY_MAX)
 }
 
+// Log text and exception messages come from devices, apps and other hubs, and the bridge undoes the socket's
+// own escaping: on a page they are shown as text, never as markup. Escaped after clipping, so no entity is cut.
+static String htmlText(String s) {
+    if (s == null) return ""
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;").replace("'", "&#39;")
+}
+
 // Main-page lines for incidents that have repeated.
 static List<String> incidentLines(Map incidents, List<Map> filters, long nowMs, TimeZone tz) {
     Map<String, String> labels = filters.collectEntries { Map f -> [(f.id?.toString()): f.label as String] }
     return incidents.values().findAll { Map inc -> (inc.count as int) > 1 }
         .sort { Map inc -> -(inc.lastAt as long) }
         .collect { Map inc ->
-            "${labels[inc.filterId as String] ?: '?'}: ${inc.count}× since ${clock(inc.firstAt as long, nowMs, tz)}, last ${clock(inc.lastAt as long, nowMs, tz)}: ${clip(inc.text as String, 120)}".toString()
+            "${labels[inc.filterId as String] ?: '?'}: ${inc.count}× since ${clock(inc.firstAt as long, nowMs, tz)}, last ${clock(inc.lastAt as long, nowMs, tz)}: ${htmlText(clip(inc.text as String, 120))}".toString()
         }
 }
 
@@ -2033,7 +2074,7 @@ static String otherWriter(String existing, String lastTail) {
 static List<String> fileLossLines(Map fileErrors, long nowMs, TimeZone tz) {
     return fileErrors.collect { k, Map e ->
         long n = e.count as long
-        "<b>${k}: ${n} write${n == 1 ? '' : 's'} lost</b>, last ${clock(e.at as long, nowMs, tz)}: ${e.reason}".toString()
+        "<b>${k}: ${n} write${n == 1 ? '' : 's'} lost</b>, last ${clock(e.at as long, nowMs, tz)}: ${htmlText(e.reason as String)}".toString()
     }
 }
 

@@ -253,5 +253,49 @@ t('formBody: fields URL-encoded, so a password with & = + and spaces arrives who
     assert B.formBody([username: 'me', password: null]) == 'username=me&password='
 }
 
+// --- connection flag and stuck connects
+t('the connection flag is not kept in driver state, which any method writes back whole when it ends') {
+    assert !(bsrc =~ /state\.wsConnected|state\.lastConnectionTime/)
+}
+t('a bridge left down is reconnected only once no connect has started for the whole limit') {
+    assert !B.connectOverdue(null, 1000000L, 600000L)
+    assert !B.connectOverdue(500000L, 1000000L, 600000L)
+    assert B.connectOverdue(400000L, 1000000L, 600000L)
+}
+
+// --- checkSilence() while not connected, run against stubs
+String extractMethod(String text, String signature) {
+    int start = text.indexOf(signature)
+    assert start >= 0 : "signature not found: ${signature}"
+    int depth = 0
+    for (int i = text.indexOf('{', start); i < text.length(); i++) {
+        if (text[i] == '{') depth++
+        else if (text[i] == '}') { depth--; if (depth == 0) return text.substring(start, i + 1) }
+    }
+    throw new IllegalStateException("unbalanced braces for: ${signature}")
+}
+// Returns how many times reconnect() ran after one checkSilence() with a connect started 11 min ago.
+int silenceReconnects(String src, String status, Map st) {
+    long t0 = 10000000L
+    int calls = 0
+    def bind = new Binding(
+        silenceTimeout: 15, DEFAULT_SILENCE_MINS: 15, autoReconnect: true, state: st,
+        device: [id: 7, currentValue: { String n -> status }],
+        INTENTIONAL_DISCONNECT: [:], CONNECT_STARTED: ['7': t0 - 660000L], CONNECT_STUCK_MS: 600000L,
+        now: { -> t0 }, wsConnected: { -> false }, reconnect: { -> calls++ }, logInfo: { String m -> },
+        connectOverdue: { Long s, long n, long lim -> s != null && n - s >= lim })
+    new GroovyShell(bind).parse(extractMethod(src, 'void checkSilence() {') + "\ncheckSilence()\n").run()
+    return calls
+}
+t('a bridge disconnected by hand stays down after a reboot or code save') {
+    assert silenceReconnects(bsrc, 'disconnected', [:]) == 0
+}
+t('a bridge whose connect was lost is reconnected after the limit') {
+    assert silenceReconnects(bsrc, 'connecting', [:]) == 1
+}
+t('a rejected login waits for its own retry') {
+    assert silenceReconnects(bsrc, 'login failed', [loginRejectedSince: 1L]) == 0
+}
+
 println "\n${pass} passed, ${fail} failed"
 System.exit(fail ? 1 : 0)

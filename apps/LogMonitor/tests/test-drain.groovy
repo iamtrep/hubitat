@@ -69,40 +69,46 @@ Map entry(String msg, String name = 'Dev') { [type: 'dev', level: 'error', name:
 // --- isDuplicate
 t('same entry inside the window is a duplicate, after the window it is not') {
     def h = newHost(); Map f = [id: 1, dedupeWindow: 5]
-    assert !h.isDuplicate(entry('boom'), f)
+    assert !h.isDuplicate(entry('boom'), f, 'b0')
     h.clock += 4000
-    assert h.isDuplicate(entry('boom'), f)
+    assert h.isDuplicate(entry('boom'), f, 'b0')
     h.clock += 2000          // 6 s after the first sighting
-    assert !h.isDuplicate(entry('boom'), f)
+    assert !h.isDuplicate(entry('boom'), f, 'b0')
 }
 t('a different message or device name is not a duplicate') {
     def h = newHost(); Map f = [id: 1, dedupeWindow: 5]
-    assert !h.isDuplicate(entry('boom'), f)
-    assert !h.isDuplicate(entry('bang'), f)
-    assert !h.isDuplicate(entry('boom', 'Other'), f)
+    assert !h.isDuplicate(entry('boom'), f, 'b0')
+    assert !h.isDuplicate(entry('bang'), f, 'b0')
+    assert !h.isDuplicate(entry('boom', 'Other'), f, 'b0')
+}
+t('the same line from another bridge is not a duplicate') {
+    def h = newHost(); Map f = [id: 1, dedupeWindow: 5]
+    assert !h.isDuplicate(entry('boom'), f, 'b0')
+    assert !h.isDuplicate(entry('boom'), f, 'b1')
+    assert h.isDuplicate(entry('boom'), f, 'b1')
 }
 t('window 0 turns dedupe off; a missing window takes the 5 s default') {
     def h = newHost()
-    assert !h.isDuplicate(entry('x'), [id: 1, dedupeWindow: 0])
-    assert !h.isDuplicate(entry('x'), [id: 1, dedupeWindow: 0])
-    assert !h.isDuplicate(entry('y'), [id: 2])
-    assert h.isDuplicate(entry('y'), [id: 2])
+    assert !h.isDuplicate(entry('x'), [id: 1, dedupeWindow: 0], 'b0')
+    assert !h.isDuplicate(entry('x'), [id: 1, dedupeWindow: 0], 'b0')
+    assert !h.isDuplicate(entry('y'), [id: 2], 'b0')
+    assert h.isDuplicate(entry('y'), [id: 2], 'b0')
     h.clock += 5000
-    assert !h.isDuplicate(entry('y'), [id: 2])
+    assert !h.isDuplicate(entry('y'), [id: 2], 'b0')
 }
 t('each filter keeps its own history') {
     def h = newHost()
-    assert !h.isDuplicate(entry('boom'), [id: 1, dedupeWindow: 5])
-    assert !h.isDuplicate(entry('boom'), [id: 2, dedupeWindow: 5])
-    assert h.isDuplicate(entry('boom'), [id: 1, dedupeWindow: 5])
+    assert !h.isDuplicate(entry('boom'), [id: 1, dedupeWindow: 5], 'b0')
+    assert !h.isDuplicate(entry('boom'), [id: 2, dedupeWindow: 5], 'b0')
+    assert h.isDuplicate(entry('boom'), [id: 1, dedupeWindow: 5], 'b0')
 }
 t('history is capped at MAX_DEDUPE_HISTORY, the oldest entries go first') {
     def h = newHost(); Map f = [id: 1, dedupeWindow: 3600]
     int cap = H.MAX_DEDUPE_HISTORY
-    for (int i = 0; i < cap + 20; i++) { h.clock += 10; h.isDuplicate(entry("m${i}"), f) }
+    for (int i = 0; i < cap + 20; i++) { h.clock += 10; h.isDuplicate(entry("m${i}"), f, 'b0') }
     assert H.RECENT_EVENTS['7:1'].size() <= cap
-    assert !h.isDuplicate(entry('m0'), f)               // evicted, seen as new
-    assert h.isDuplicate(entry("m${cap + 19}"), f)      // newest kept
+    assert !h.isDuplicate(entry('m0'), f, 'b0')               // evicted, seen as new
+    assert h.isDuplicate(entry("m${cap + 19}"), f, 'b0')      // newest kept
 }
 
 // --- isRateLimited

@@ -35,7 +35,7 @@ import java.util.concurrent.atomic.AtomicInteger
 // + passed + parseFailed + the frames still queued (or in the drain's hands). cut: messages cut to MAX_LINE_CHARS,
 // a note beside the balance, not a part of it. Longs, merged (the sandbox refuses AtomicLong). Never in
 // state: a driver method that touches state saves the whole store when it ends, over what other executions
-// wrote meanwhile (wsConnected among them). The parent saves them once a minute and hands them back after
+// wrote meanwhile. The parent saves them once a minute and hands them back after
 // a restart (savedFrameCounts).
 @Field static final ConcurrentHashMap<String, ConcurrentHashMap<String, Long>> FRAME_COUNTS = new ConcurrentHashMap<>()
 @Field static final ConcurrentHashMap<String, Long> FRAME_COUNTS_SINCE = new ConcurrentHashMap<>()
@@ -89,6 +89,17 @@ import java.util.concurrent.atomic.AtomicInteger
 // pending: AtomicInteger, failed:]. All HTTP here is async: a remote hub that does not answer would
 // hold a shared worker for minutes whatever the timeout.
 @Field static final ConcurrentHashMap<String, Map> PEER_READ = new ConcurrentHashMap<>()
+// Whether the socket is open, and since when, by device id. Not state: a driver method that only reads state
+// writes the whole store back when it ends, so a drain() could write back a stale "connected" after the
+// close callback, and connect() would then skip every reconnect. Empty after a reboot or code save, like
+// INTENTIONAL_DISCONNECT; the first frame after a save re-initializes the bridge.
+@Field static final ConcurrentHashMap<String, Boolean> CONNECTED = new ConcurrentHashMap<>()
+@Field static final ConcurrentHashMap<String, Long> CONNECTED_AT = new ConcurrentHashMap<>()
+// When connect() last started, by device id. A login answer that arrives after a code save finds no
+// LOGIN_PENDING token and opens nothing; checkSilence() reconnects a bridge left down this long with no
+// connect started. Longer than the 300 s reconnect backoff, so it never runs ahead of a scheduled connect.
+@Field static final ConcurrentHashMap<String, Long> CONNECT_STARTED = new ConcurrentHashMap<>()
+@Field static final long CONNECT_STUCK_MS = 600000L
 
 metadata {
     definition(
@@ -168,7 +179,8 @@ void uninstalled() {
     OWN_CLOSE_AT.remove(device.id as String)
     forgetSecrets()
     LAST_MESSAGE.remove(device.id as String)
-    [FRAMES, FRAMES_QUEUED, FRAME_COUNTS, FRAME_COUNTS_SINCE, WANTED, FULL_SINCE, DRAIN_LAST, CLOSING_SEEN, VERSION_CHECKED, PEER_READ].each { it.remove(device.id as String) }
+    [FRAMES, FRAMES_QUEUED, FRAME_COUNTS, FRAME_COUNTS_SINCE, WANTED, FULL_SINCE, DRAIN_LAST, CLOSING_SEEN, VERSION_CHECKED, PEER_READ,
+     CONNECTED, CONNECTED_AT, CONNECT_STARTED].each { it.remove(device.id as String) }
     LOGIN_PENDING.keySet().removeIf { it.startsWith("${device.id}|") }
 }
 
@@ -180,7 +192,7 @@ void initialize() {
     checkVersion(false)
     // State and settings left by earlier versions. 1.0.9 renamed enableDebug and enableTrace to
     // debugEnable and traceEnable, the names the shared logging helpers read.
-    ["intentionalDisconnect", "codeVersion", "reconnectAttempts"].each { state.remove(it) }
+    ["intentionalDisconnect", "codeVersion", "reconnectAttempts", "wsConnected", "lastConnectionTime"].each { state.remove(it) }
     [enableDebug: "debugEnable", enableTrace: "traceEnable"].each { String old, String name ->
         if (settings[old] != null) {
             if (settings[old]) device.updateSetting(name, [value: "true", type: "bool"])
@@ -195,7 +207,7 @@ void initialize() {
     INTENTIONAL_DISCONNECT.put(device.id.toString(), true)
     OWN_CLOSE_AT.put(device.id.toString(), now())
     try { interfaces.webSocket.close() } catch (Exception ignored) { }
-    state.wsConnected = false
+    setConnected(false)
     reconnectAttempts().set(0)
     clearFrames()
     WANTED.remove(device.id as String)   // fetched again from the parent by the next drain()
@@ -315,11 +327,12 @@ void connect() {
     unschedule("connect")
     // A connect left over from before the socket opened: connecting again would close it.
     // reconnect() and initialize() clear wsConnected when they want a fresh socket.
-    if (state.wsConnected) {
+    if (wsConnected()) {
         logNet "Already connected; skipping the connect"
         return
     }
 
+    CONNECT_STARTED.put(device.id as String, now())
     try {
         INTENTIONAL_DISCONNECT.put(device.id.toString(), false)
         sendEvent(name: "connectionStatus", value: "connecting")
@@ -347,14 +360,14 @@ private void openSocket(String host, String cookie) {
 }
 
 private void connectFailed(Exception e) {
-    state.wsConnected = false
+    setConnected(false)
     sendEvent(name: "connectionStatus", value: "error")
     logError "WebSocket connection failed: ${e.message}"
     if (autoReconnect) scheduleReconnect()
 }
 
 private void loginFailed() {
-    state.wsConnected = false
+    setConnected(false)
     sendEvent(name: "connectionStatus", value: "login failed")
     if (autoReconnect) scheduleReconnect()
 }
@@ -374,7 +387,7 @@ private void loginRefused(String host, int status) {
             "check the hub username and password here, or the account on that hub${autoReconnect ? '. Retrying every hour' : ''}"
         loginNotice([kind: report, host: host, since: since])
     }
-    state.wsConnected = false
+    setConnected(false)
     sendEvent(name: "connectionStatus", value: "login failed")
     if (autoReconnect) {
         logInfo "Retrying the hub login in ${(REJECT_RETRY_SECS / 60) as int} min"
@@ -412,11 +425,11 @@ void disconnect() {
     clearFrames()
     gapDown(gaps(), now())
     String key = device.id as String
-    boolean wasConnected = state.wsConnected as boolean
+    boolean wasConnected = wsConnected()
     CLOSING_SEEN.remove(key)
     try {
         interfaces.webSocket.close()
-        state.wsConnected = false
+        setConnected(false)
         sendEvent(name: "connectionStatus", value: "disconnected")
         logInfo "WebSocket disconnected"
         // A close that never completes keeps the hub's stream held for every client. The
@@ -461,7 +474,7 @@ void webSocketStatus(String message) {
 
     if (message.contains("failure") || message.contains("error")) {
         gapDown(gaps(), now())
-        state.wsConnected = false
+        setConnected(false)
         unschedule("connectionStable")
         sendEvent(name: "connectionStatus", value: "error")
         logWarn "WebSocket error: ${message}"
@@ -475,8 +488,8 @@ void webSocketStatus(String message) {
         OWN_CLOSE_AT.remove(device.id.toString())
         unschedule("connect")
         gapUp(gaps(), now())
-        state.wsConnected = true
-        state.lastConnectionTime = now()
+        setConnected(true)
+        CONNECTED_AT.put(device.id as String, now())
         LAST_MESSAGE.put(device.id as String, now())
         FULL_SINCE.remove(device.id as String)
         runInMillis(DRAIN_INTERVAL_MS, "drain")
@@ -491,9 +504,9 @@ void webSocketStatus(String message) {
             return
         }
         gapDown(gaps(), now())
-        boolean wasOpen = state.wsConnected
-        Long openedAt = state.lastConnectionTime as Long
-        state.wsConnected = false
+        boolean wasOpen = wsConnected()
+        Long openedAt = CONNECTED_AT.get(device.id as String)
+        setConnected(false)
         unschedule("connectionStable")
         sendEvent(name: "connectionStatus", value: "disconnected")
         // A secured hub closes an unauthenticated logsocket right after the handshake; without
@@ -520,6 +533,9 @@ void parse(String message) {
     }
     count("received")
     LAST_MESSAGE.put(key, now())
+    // A frame means the socket is open: after a code save the flag is empty until the next open, and
+    // checkSilence() restarts the drain only for a bridge it knows is connected. Never overrides a close.
+    CONNECTED.putIfAbsent(key, Boolean.TRUE)
 
     if (!wantedFrame(message, WANTED.get(key))) {
         count("notWatched")
@@ -550,7 +566,7 @@ void drain() {
         logDebug "Drain error: ${e.message}"
     } finally {
         // The chain runs while the socket is up; disconnect() and the close callbacks end it.
-        if (state.wsConnected && !INTENTIONAL_DISCONNECT.get(key)) runInMillis(DRAIN_INTERVAL_MS, "drain")
+        if (wsConnected() && !INTENTIONAL_DISCONNECT.get(key)) runInMillis(DRAIN_INTERVAL_MS, "drain")
     }
 }
 
@@ -811,6 +827,11 @@ static String formBody(Map<String, String> fields) {
     return fields.collect { k, v -> URLEncoder.encode(k, "UTF-8") + "=" + URLEncoder.encode(v ?: "", "UTF-8") }.join("&")
 }
 
+// A bridge that should be connected and has started no connect for limitMs: a lost login answer left it down.
+static boolean connectOverdue(Long startedAt, long nowMs, long limitMs) {
+    return startedAt != null && nowMs - startedAt >= limitMs
+}
+
 static boolean backlogExceeded(Long fullSince, long nowMs, long limitMs) {
     return fullSince != null && nowMs - fullSince > limitMs
 }
@@ -912,7 +933,7 @@ void securityCallback(resp, data) {
             readPeerApps(host, "")
             return
         }
-        if (INTENTIONAL_DISCONNECT.get(device.id.toString()) || state.wsConnected) return
+        if (INTENTIONAL_DISCONNECT.get(device.id.toString()) || wsConnected()) return
         logInfo "${host} has no hub security; connecting without the stored hub username"
         loginAccepted(host)
         try {
@@ -925,7 +946,7 @@ void securityCallback(resp, data) {
     // "on", or "unknown" (the check failed): log in as before.
     if (startLogin(host, purpose)) return
     if (purpose == "peers") logDebug "Remote hub's Log Monitor instances not read: no hub password stored"
-    else if (!INTENTIONAL_DISCONNECT.get(device.id.toString()) && !state.wsConnected) loginFailed()
+    else if (!INTENTIONAL_DISCONNECT.get(device.id.toString()) && !wsConnected()) loginFailed()
 }
 
 // Starts an async login; loginCallback() goes on with purpose ("socket" or "peers"). False when no
@@ -967,7 +988,7 @@ void loginCallback(resp, data) {
         readPeerApps(host, cookie)
         return
     }
-    if (INTENTIONAL_DISCONNECT.get(device.id.toString()) || state.wsConnected) return
+    if (INTENTIONAL_DISCONNECT.get(device.id.toString()) || wsConnected()) return
     if (rejected) {
         loginRefused(host, status)
         return
@@ -987,7 +1008,21 @@ void loginCallback(resp, data) {
 void checkSilence() {
     int mins = (silenceTimeout != null ? silenceTimeout : DEFAULT_SILENCE_MINS) as int
     String key = device.id as String
-    if (!state.wsConnected || INTENTIONAL_DISCONNECT.get(key)) return
+    if (INTENTIONAL_DISCONNECT.get(key)) return
+    if (!wsConnected()) {
+        // A rejected login has its own hourly retry; without auto-reconnect a closed bridge stays closed,
+        // and so does one disconnected by hand (the flag above is lost on a reboot or code save).
+        if (!autoReconnect || state.loginRejectedSince != null || device.currentValue("connectionStatus") == "disconnected") return
+        Long started = CONNECT_STARTED.get(key)
+        if (started == null) {
+            // In-memory times are lost on a code push or reboot: start counting now.
+            CONNECT_STARTED.put(key, now())
+        } else if (connectOverdue(started, now(), CONNECT_STUCK_MS)) {
+            logInfo "Not connected, and no connect started for ${CONNECT_STUCK_MS.intdiv(60000L)} min; reconnecting"
+            reconnect()
+        }
+        return
+    }
     // The drain chain is a runInMillis chain; if an execution was lost, start it again.
     Long drained = DRAIN_LAST.get(key)
     if (drained == null || now() - drained > 10 * DRAIN_INTERVAL_MS) {
@@ -1012,6 +1047,14 @@ void checkSilence() {
 void connectionStable() {
     reconnectAttempts().set(0)
     logNet "Connection stable for ${STABLE_SECS}s; reconnect backoff reset"
+}
+
+private boolean wsConnected() {
+    return CONNECTED.get(device.id as String) == Boolean.TRUE
+}
+
+private void setConnected(boolean c) {
+    CONNECTED.put(device.id as String, c)
 }
 
 private AtomicInteger reconnectAttempts() {

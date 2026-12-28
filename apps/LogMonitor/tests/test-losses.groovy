@@ -218,6 +218,10 @@ t('one line per file that lost rows') {
     List l = H.fileLossLines(['lm.csv': [count: 3L, at: 0L, reason: 'the write failed (x)']], 60000L, utc)
     assert l == ['<b>lm.csv: 3 writes lost</b>, last 00:00: the write failed (x)']
 }
+t('an exception text in a file-loss line is shown as text, not as markup') {
+    List l = H.fileLossLines(['lm.csv': [count: 1L, at: 0L, reason: 'the write failed (<b>x</b>)']], 60000L, utc)
+    assert l == ['<b>lm.csv: 1 write lost</b>, last 00:00: the write failed (&lt;b&gt;x&lt;/b&gt;)']
+}
 t('the bridge note shows an open gap and the closed ones') {
     assert H.gapNote(null, 0L, utc) == ''
     assert H.gapNote([gaps: 0], 0L, utc) == ''
