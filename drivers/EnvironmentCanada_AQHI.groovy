@@ -19,6 +19,7 @@ import java.util.concurrent.ConcurrentHashMap
 @Field static final String API_BASE = "https://api.weather.gc.ca/collections"
 @Field static final String ALERT_API_BASE = "https://weather.gc.ca/api/app/v3"
 @Field static final int HTTP_TIMEOUT = 15
+@Field static final int STATION_RETRY_MINUTES = 15
 // Polls that get no AQHI value (observation and forecast both failed) log at warn
 // until this many in a row, then once at error, then at warn every OUTAGE_REMINDER_MS.
 @Field static final int FAILURE_ERROR_THRESHOLD = 3
@@ -147,7 +148,7 @@ preferences {
     section("Station") {
         input "stationId", "text", title: "Station ID", description: "Leave blank to auto-detect from hub location (e.g. EHHUN for Montréal)", required: false
         input "alertZoneCode", "text", title: "Alert Zone Code", description: "Auto-detected from station; override here if needed (e.g. QCAQ-001)", required: false
-        input("pollRate", "number", title: "Polling interval (minutes)\nZero for no polling:", defaultValue: 60, range: "0..*")
+        input("pollRate", "number", title: "Polling interval (minutes)\nZero for no polling:", defaultValue: 60, range: "0..1380")
         input("staleThreshold", "number", title: "Observation staleness threshold (hours)\nWarn and fall back to forecast after this many hours without observations:", defaultValue: 6, range: "1..168")
     }
     section("Logging") {
@@ -200,6 +201,8 @@ void initialize() {
     if (!sid) {
         logCfg "No station configured — auto-detecting nearest station from hub location"
         findNearestStation()
+        // Also covers a lookup callback that never arrives; a known station makes it a no-op
+        runIn(STATION_RETRY_MINUTES * 60, "retryStationLookup", [misfire: "ignore"])
         return
     }
 
@@ -226,7 +229,7 @@ void schedulePoll() {
         if (rate < 60) {
             cron = "${rng.nextInt(60)} */${rate} * ? * *"
         } else {
-            int hours = Math.max(1, rate.intdiv(60))
+            int hours = Math.min(23, Math.max(1, rate.intdiv(60))) // an hour step above 23 makes schedule() throw
             cron = "${rng.nextInt(60)} ${rng.nextInt(60)} */${hours} ? * *"
         }
         schedule(cron, "refresh")
@@ -795,16 +798,19 @@ void findNearestStation() {
 void stationsResponse(resp, Map data) {
     if (resp.hasError()) {
         logWarn "Error fetching stations: ${resp.getErrorMessage()}"
+        scheduleStationRetry()
         return
     }
     if (resp.getStatus() != 200) {
         logWarn "Stations API returned status ${resp.getStatus()}"
+        scheduleStationRetry()
         return
     }
     try {
         parseStationsResponse(resp.json as Map, new BigDecimal(data.lat as String), new BigDecimal(data.lon as String))
     } catch (Exception e) {
         logWarn "Error parsing stations: ${e.message}"
+        scheduleStationRetry()
     }
 }
 
@@ -812,6 +818,7 @@ private void parseStationsResponse(Map data, BigDecimal hubLat, BigDecimal hubLo
     List features = data?.features as List
     if (!features || features.isEmpty()) {
         logWarn "No AQHI stations found"
+        scheduleStationRetry()
         return
     }
 
@@ -852,7 +859,18 @@ private void parseStationsResponse(Map data, BigDecimal hubLat, BigDecimal hubLo
         runIn(2, "refresh")
     } else {
         logWarn "Could not determine nearest station"
+        scheduleStationRetry()
     }
+}
+
+// The lookup failed: nothing is polled until a station is known, so try again later
+private void scheduleStationRetry() {
+    logWarn "Station lookup failed; trying again in ${STATION_RETRY_MINUTES} minutes"
+    runIn(STATION_RETRY_MINUTES * 60, "retryStationLookup", [misfire: "ignore"])
+}
+
+void retryStationLookup() {
+    if (!resolveStationId()) findNearestStation()
 }
 
 @CompileStatic

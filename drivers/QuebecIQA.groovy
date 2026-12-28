@@ -22,6 +22,7 @@ import java.util.concurrent.ConcurrentHashMap
 @Field static final String MTL_DETAILS_RESOURCE = "f4eca3bf-5ded-4d3c-a8dc-ed42486498f3"
 @Field static final String MTL_PREFIX = "MTL-"
 @Field static final int HTTP_TIMEOUT = 15
+@Field static final int STATION_RETRY_MINUTES = 15
 // Failed polls log at warn until this many in a row, then once at error, then at
 // warn every OUTAGE_REMINDER_MS until a poll succeeds.
 @Field static final int FAILURE_ERROR_THRESHOLD = 3
@@ -70,7 +71,7 @@ metadata {
 preferences {
     section("Station") {
         input "stationId", "text", title: "Station ID", description: "Leave blank to auto-detect from hub location. Provincial stations are 5 digits (e.g. 06205 for Laval), Montréal stations are MTL-<id> (e.g. MTL-80)", required: false
-        input("pollRate", "number", title: "Polling interval (minutes)\nZero for no polling:", defaultValue: 60, range: "0..*")
+        input("pollRate", "number", title: "Polling interval (minutes)\nZero for no polling:", defaultValue: 60, range: "0..1380")
         input("staleThreshold", "number", title: "Staleness threshold (hours)\nWarn when the station has not reported for this long:", defaultValue: 6, range: "1..168")
     }
     section("Logging") {
@@ -119,6 +120,8 @@ void initialize() {
     if (!resolveStationId()) {
         logCfg "No station configured — auto-detecting nearest station from hub location"
         findNearestStation()
+        // Also covers a lookup callback that never arrives; a known station makes it a no-op
+        runIn(STATION_RETRY_MINUTES * 60, "retryStationLookup", [misfire: "ignore"])
         return
     }
 
@@ -139,7 +142,7 @@ void schedulePoll() {
         cron = "${rng.nextInt(60)} */${rate} * ? * *"
     } else {
         // Both feeds publish the previous hour 10+ minutes past the hour
-        int hours = Math.max(1, rate.intdiv(60))
+        int hours = Math.min(23, Math.max(1, rate.intdiv(60))) // an hour step above 23 makes schedule() throw
         cron = "${rng.nextInt(60)} ${15 + rng.nextInt(30)} */${hours} ? * *"
     }
     schedule(cron, "refresh")
@@ -495,6 +498,7 @@ void montrealStationsResponse(resp, Map data) {
 private void selectNearestStation(List<List> stations, double hubLat, double hubLon) {
     if (stations.isEmpty()) {
         logWarn "No IQA stations found"
+        scheduleStationRetry()
         return
     }
     List nearest = stations.min { List s -> haversine(hubLat, hubLon, s[2] as double, s[3] as double) }
@@ -508,6 +512,16 @@ private void selectNearestStation(List<List> stations, double hubLat, double hub
 
     schedulePoll()
     runIn(2, "refresh")
+}
+
+// The lookup failed: nothing is polled until a station is known, so try again later
+private void scheduleStationRetry() {
+    logWarn "Station lookup failed; trying again in ${STATION_RETRY_MINUTES} minutes"
+    runIn(STATION_RETRY_MINUTES * 60, "retryStationLookup", [misfire: "ignore"])
+}
+
+void retryStationLookup() {
+    if (!resolveStationId()) findNearestStation()
 }
 
 @CompileStatic

@@ -186,6 +186,9 @@ void initialize() {
     checkVersion(false)
     storeApiKeyAndTokens()
     configure()
+    if (location.temperatureScale == "F") {
+        logWarn "The hub uses °F, but this driver sends and reports every temperature and setpoint in °C"
+    }
     if (debugEnable || traceEnable) runIn(DEBUG_LOG_TIMEOUT_SECONDS, "logsOff")
     // Without a thermostat every poll would only log an error.
     if (thermostatId) {

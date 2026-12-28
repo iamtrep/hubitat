@@ -14,7 +14,7 @@ Hubitat Elevation device drivers for Zigbee devices, BLE sensors, and cloud APIs
 |---|---|
 | **Awair Element** | Local API driver for Awair Element air quality monitors |
 | **Bluetooth Home v2 Motion/Occupancy Sensor** | BLE motion/occupancy sensor via BTHome v2 |
-| **Ecobee Companion** | Advanced Ecobee thermostat control via OAuth API |
+| **Ecobee Companion** | Advanced Ecobee thermostat control via OAuth API. Temperatures and setpoints are in °C whatever the hub's temperature scale: on a °F hub, send setpoints in °C |
 | **Environment Canada AQHI** | Air Quality Health Index driver using the Environment Canada GeoMet OGC API — current observations, hourly forecasts, and alerts |
 | **IKEA Window Blinds** | Zigbee driver for IKEA window blinds |
 | **IP Reachability Sensor** | Checks whether a host is reachable by ICMP ping and/or HTTP GET and reports it as a contact sensor |
