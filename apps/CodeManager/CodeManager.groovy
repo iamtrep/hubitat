@@ -13,6 +13,7 @@ import groovy.transform.Field
 import groovy.transform.CompileStatic
 import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
+import java.nio.file.NoSuchFileException
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -632,8 +633,8 @@ Map apiClearFacts() {
     try {
         flushFactsLocked()
         PENDING_FACTS.clear()
-        Map pkgs = (state.pkgs ?: [:]) as Map
-        state.pkgs = pkgs.collectEntries { String key, Map p ->
+        Map pkgs = (atomicState.pkgs ?: [:]) as Map
+        atomicState.pkgs = pkgs.collectEntries { String key, Map p ->
             [(key): p + [c: (p.c as List).collect { Map c ->
                 if (c.id == null || !(c.k in ['app', 'driver', 'library'])) return c
                 cleared++
@@ -829,7 +830,7 @@ Map reconcileRegistry(Map bulk) {
     // Null means the listing is missing or older than one bulk window: neither the file-existence check nor the stale-document prune acts on it.
     List hubFiles = fresh.contains('files') ? ((bulk.files ?: []) as List) : null
     Set<String> fmNames = hubFiles == null ? null : (hubFiles.collect { Map f -> f.name as String } as Set)
-    Map pkgs = (state.pkgs ?: [:]) as Map
+    Map pkgs = (atomicState.pkgs ?: [:]) as Map
     // Fail closed: an empty list that was not read in this bulk window means a failed read, not an empty hub. If the
     // registry holds a bound component of that kind, abort before touching the registry. A freshly read empty list is
     // real (the last bundle was deleted) and is reconciled. The library list is only ever set by a successful read.
@@ -950,7 +951,8 @@ Map reconcileRegistry(Map bulk) {
     // Own files only (cm_pkg_ prefix), read to confirm the key before deleting (an unregistered document is foreign).
     Map<String, List> oldMembers = [:]
     pkgs.each { String k, Map p -> oldMembers[k] = (p.c as List).findAll { Map c -> c.id != null }.collect { Map c -> ckey(c.k as String, c.id) } }
-    ((state.heldDocs ?: [:]) as Map).each { k, v -> if (!oldMembers.containsKey(k as String)) oldMembers[k as String] = (v as List) }
+    Map heldBefore = (atomicState.heldDocs ?: [:]) as Map
+    heldBefore.each { k, v -> if (!oldMembers.containsKey(k as String)) oldMembers[k as String] = (v as List) }
     Set<String> unreadCks = next.values().findAll { Map p -> p.o == 'unread' }.collectMany { Map p -> (p.c as List).collect { Map c -> ckey(c.k as String, c.id) } } as Set
     Map decision = docPruneDecision(oldMembers, next.keySet() as Set, unreadCks)
     Map<String, List> hold = (decision.hold as Map).collectEntries { k, v -> [(k): v] } as Map
@@ -963,8 +965,8 @@ Map reconcileRegistry(Map bulk) {
             if (doc != null) { deleteHubFile(name); logInfo "inventory: removed stale manifest document ${name} (package ${k} no longer exists)" }
         } catch (Exception e) { logError "prune stale manifest ${name}: ${e.message}" }
     }
-    if (hold != ((state.heldDocs ?: [:]) as Map)) state.heldDocs = hold
-    if (next != pkgs) state.pkgs = next
+    if (hold != heldBefore) atomicState.heldDocs = hold
+    if (next != pkgs) atomicState.pkgs = next
     state.lastInventory = [at: now(), asOf: bulk.asOf, items: seen.size()]
     logInfo "inventory: ${seen.size()} items, ${bundles.size()} bundles, ${next.size()} packages in ${now() - t0}ms"
     return [items: seen.size(), ms: now() - t0]
@@ -1008,6 +1010,7 @@ Map apiHpmImport() {
     if (h == null) return jsonResponse([success: false, error: "HPM status unavailable"])
     Map r = importHpm(h)
     if (r?.busy) return jsonResponse([success: false, error: "busy, try again"])
+    if (r?.unavailable) return jsonResponse([success: false, error: "app or driver type list unavailable, try again"])
     if (r) reconcileNow()                                  // re-binds the imported packages' bundles/files to the hub
     return jsonResponse(r ? [success: true] + r : [success: false, error: "HPM not installed"])
 }
@@ -1032,9 +1035,16 @@ private Map importHpmLocked(Map h) {
     List betaOn = parseHpmListSetting(appSettings.find { Map s -> s.name == "pkgBetaOn" } as Map)
     List autoUpdate = parseHpmListSetting(appSettings.find { Map s -> s.name == "appsToAutoUpdate" } as Map)
 
-    Set liveApps = fetchUserAppTypes().collect { Map a -> a.id as String } as Set
-    Set liveDrvs = fetchUserDriverTypes().collect { Map d -> d.id as String } as Set
-    Map pkgs = (state.pkgs ?: [:]) as Map
+    // A list that could not be read (null, never read since the last push or reboot) is not an empty hub: importing from it
+    // would unbind every HPM component as dangling. A real empty list ([]) is imported.
+    List appTypes = (List) bulkPart("apps"), drvTypes = (List) bulkPart("drivers")
+    if (appTypes == null || drvTypes == null) {
+        logWarn "HPM import skipped: the ${appTypes == null ? 'app' : 'driver'} type list could not be read"
+        return [unavailable: true]
+    }
+    Set liveApps = appTypes.collect { Map a -> a.id as String } as Set
+    Set liveDrvs = drvTypes.collect { Map d -> d.id as String } as Set
+    Map pkgs = (atomicState.pkgs ?: [:]) as Map
     Map prevByCk = [:]
     pkgs.each { String k, Map p -> (p.c as List).each { Map c -> if (c.id) prevByCk[ckey(c.k as String, c.id)] = c } }
 
@@ -1073,7 +1083,7 @@ private Map importHpmLocked(Map h) {
     next.each { String k, Map p -> if (p.o != 'hpm') p.c = (p.c as List).findAll { Map c -> !hpmBound.contains(ckey(c.k as String, c.id)) } }
     next = next.findAll { String k, Map p -> p.o == 'hpm' || !(p.c as List).isEmpty() }
 
-    state.pkgs = next
+    atomicState.pkgs = next
     state.repos = [subscribed: subscribed, custom: customRepos]
     state.betaOn = betaOn
     Map prevHpm = (state.hpm ?: [:]) as Map
@@ -1368,7 +1378,7 @@ private void flushFactsLocked() {
     if (PENDING_FACTS.isEmpty()) return
     Map snap = new HashMap(PENDING_FACTS)
     Set<String> found = new HashSet<String>()
-    Map pkgs = (state.pkgs ?: [:]) as Map
+    Map pkgs = (atomicState.pkgs ?: [:]) as Map
     Map newPkgs = null
     for (Map.Entry e in pkgs.entrySet()) {
         List comps = (e.value as Map).c as List
@@ -1392,7 +1402,7 @@ private void flushFactsLocked() {
             newPkgs[e.key] = (e.value as Map) + [c: newComps]
         }
     }
-    if (newPkgs != null) state.pkgs = newPkgs
+    if (newPkgs != null) atomicState.pkgs = newPkgs
     snap.each { k, v -> if (!found.contains(k)) PENDING_FACTS.remove(k, v) }
 }
 
@@ -1597,15 +1607,27 @@ private Map factsReadNow(String kind, String id) {
 @Field static final ConcurrentHashMap<String, Map> DRIFT = new ConcurrentHashMap<>()   // live mirror of cm_drift.json
 @Field static volatile boolean driftLoaded = false
 
+// Only a missing file is an empty cache. Any other read or parse failure leaves the cache unloaded, so the next call tries
+// again and persistDriftCache() does not replace the stored results with the few checked since. Entries checked meanwhile
+// are newer than the file's and are kept when it loads.
 Map readDriftCache() {
     if (!driftLoaded) {
-        String t = readCmFile(DRIFT_FILE)
-        if (t) { try { ((Map) new JsonSlurper().parseText(t)).each { k, v -> DRIFT[(String) k] = (Map) v } } catch (Exception ignored) {} }
-        driftLoaded = true
+        try {
+            byte[] b = downloadHubFile(DRIFT_FILE)                  // null for a missing file on 2.5.3.102
+            if (b) ((Map) new JsonSlurper().parseText(new String(b, "UTF-8"))).each { k, v -> DRIFT.putIfAbsent((String) k, (Map) v) }
+            driftLoaded = true
+        } catch (NoSuchFileException ignored) {
+            driftLoaded = true
+        } catch (Exception e) {
+            logWarn "drift cache ${DRIFT_FILE} could not be read (${e.message}); earlier results are kept on file and not shown"
+        }
     }
     return new HashMap(DRIFT)
 }
-private void persistDriftCache() { writeCmFile(DRIFT_FILE, JsonOutput.toJson(DRIFT)) }
+private void persistDriftCache() {
+    if (!driftLoaded) { logWarn "drift cache not saved: ${DRIFT_FILE} could not be read, and saving now would drop its earlier results"; return }
+    writeCmFile(DRIFT_FILE, JsonOutput.toJson(DRIFT))
+}
 
 @CompileStatic
 static boolean sameStampValue(Object a, Object b) {
@@ -2190,13 +2212,11 @@ void jobFail(String jobId, String error) {
     j.status = 'error'; j.error = error; j.finishedAt = now()
     saveJobSnapshot(j.kind as String, [id: jobId, kind: j.kind, status: 'error', error: error, total: (j.total as AtomicInteger).get(), startedAt: j.startedAt, finishedAt: j.finishedAt])
 }
-// Each job kind has its own snapshot slot, so a library refresh, a fact read and a drift check never overwrite one another's status.
-private void saveJobSnapshot(String kind, Map snap) {
-    Map slots = new LinkedHashMap((state.jobSlots ?: [:]) as Map)
-    slots[kind] = snap
-    state.jobSlots = slots
-}
-private Map jobSlot(String kind) { return ((state.jobSlots ?: [:]) as Map)[kind] as Map }
+// Each job kind has its own top-level state key, so a library refresh, a fact read and a drift check, written by different
+// executions, never overwrite one another's status (one shared map was written back whole by each execution).
+@Field static final List<String> JOB_KINDS = ['libraries', 'facts', 'drift', 'removecheck']
+private void saveJobSnapshot(String kind, Map snap) { state["jobSlot_${kind}".toString()] = snap }
+private Map jobSlot(String kind) { return state["jobSlot_${kind}".toString()] as Map }
 Map jobStatus(String jobId) {
     ConcurrentHashMap j = JOBS[jobId]
     if (j == null) {
@@ -2221,6 +2241,9 @@ Map apiUpdateSettings() {
     if (dataStr) { try { body = (Map) new JsonSlurper().parseText(dataStr) } catch (Exception ignored) {} }
     if (!body) return jsonResponse([success: false, error: "Empty or invalid body"])
     Set boolKeys = ["txtEnable", "debugEnable", "traceEnable", "labelBadge"] as Set
+    // A JSON string such as "false" would cast to true: only real booleans are accepted, and nothing is saved otherwise.
+    List bad = body.findAll { k, v -> boolKeys.contains(k) && !(v instanceof Boolean) }.collect { k, v -> k as String }
+    if (bad) return render(status: 400, contentType: 'application/json', data: JsonOutput.toJson([success: false, error: "not a boolean: ${bad.join(', ')}" as String]))
     body.each { String k, Object v -> if (boolKeys.contains(k)) app.updateSetting(k, [type: "bool", value: v as boolean]) }
     if (body.debugEnable == true) runIn(1800, 'logsOff')
     refreshUpdateLabel()
@@ -2255,8 +2278,11 @@ void initialize() {
     if (state.version != CODE_VERSION) { logVer "New version: ${CODE_VERSION} (was: ${state.version})"; state.version = CODE_VERSION }
     // A job that was running when the class was replaced can never finish: mark it.
     state.remove('lastJob')                                   // single slot of 0.1, replaced by per-kind slots
-    ((state.jobSlots ?: [:]) as Map).each { k, Map snap ->
-        if (snap.status == 'running' && !JOBS[snap.id as String]) saveJobSnapshot(k as String, snap + [status: 'error', error: 'Job lost to hub restart or code push'])
+    Map oldSlots = state.remove('jobSlots') as Map            // one shared map up to 0.2.2, replaced by one key per kind
+    oldSlots?.each { k, v -> if (jobSlot(k as String) == null) saveJobSnapshot(k as String, v as Map) }
+    JOB_KINDS.each { String k ->
+        Map snap = jobSlot(k)
+        if (snap?.status == 'running' && !JOBS[snap.id as String]) saveJobSnapshot(k, snap + [status: 'error', error: 'Job lost to hub restart or code push'])
     }
     ['sweep', 'updatesAvailable', 'updatesNotified'].each { String k -> state.remove(k) }       // 0.1's sweep, badge and notification state
     schedule("0 17 3 * * ?", "scheduledUISync")

@@ -38,11 +38,12 @@ t('updated() uses that rule and clears the library job id') {
     String u = body('void updated() {')
     assert u.contains('jobLostOnReinit(') && u.contains('LIB_JOB_ID = null')
 }
-// Structural: the race itself (a reconcile committing a stale state.pkgs over the import) needs a hub to reproduce.
+// Structural: the race itself (a reconcile committing a stale registry over the import) needs a hub to reproduce. The write
+// goes through atomicState, so it is visible before the gate is released (test-state-races.groovy checks every gated writer).
 t('importHpm takes the reconcile gate around the registry rewrite') {
     String w = body('Map importHpm(Map h = null) {')
     assert w.contains('gateFor("reconcile")') && w.contains('importHpmLocked(')
-    assert body('private Map importHpmLocked(Map h) {').contains('state.pkgs = next')
+    assert body('private Map importHpmLocked(Map h) {').contains('atomicState.pkgs = next')
 }
 
 println "${pass} passed, ${fail} failed"
