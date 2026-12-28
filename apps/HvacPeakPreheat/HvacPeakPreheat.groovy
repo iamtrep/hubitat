@@ -191,7 +191,7 @@ void planHandler(evt) {
 
 private void settleThenEvaluate(String why) {
     state.settleDue = now() + EVENT_SETTLE_MS
-    runInMillis(EVENT_SETTLE_MS, "eventsSettled", [data: [why: why]])
+    runInMillis(EVENT_SETTLE_MS, "eventsSettled", [data: [why: why], misfire: "ignore"])
 }
 
 void eventsSettled(Map data) {
@@ -211,7 +211,7 @@ private boolean settling(String why) {
 void modeHandler(evt) {
     checkVersion()
     logEvt "mode ${evt.value}"
-    runIn(MODE_SETTLE_SECONDS, "modeSettled")
+    runIn(MODE_SETTLE_SECONDS, "modeSettled", [misfire: "ignore"])
 }
 
 void modeSettled() {

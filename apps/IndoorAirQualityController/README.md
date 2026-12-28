@@ -9,7 +9,7 @@ Runs ventilation in stages from indoor CO2 and warns when a window should be ope
 
 ## What it does
 
-The app combines the readings of one or more CO2 sensors into one value (the highest reading by default, or the average). It has 1 to 4 stages, each a group of switches with an on threshold, an off threshold and a dwell time in minutes. Stage N turns on when CO2 has stayed above its on threshold for its dwell and stage N-1 is running. It turns off when CO2 has stayed below its off threshold for its dwell and stage N+1 is off, so stages start from the bottom up and stop from the top down. A sensor silent for 2 hours drops out of the combined value. With no sensor left, the app keeps the stages as they are and stops escalating until a sensor reports, and the Air device's `healthStatus` goes `offline`.
+The app combines the readings of one or more CO2 sensors into one value (the highest reading by default, or the average). It has 1 to 4 stages, each a group of switches with an on threshold, an off threshold and a dwell time in minutes. Stage N turns on when CO2 has stayed above its on threshold for its dwell and stage N-1 is running. It turns off when CO2 has stayed below its off threshold for its dwell and stage N+1 is off, so stages start from the bottom up and stop from the top down. A sensor silent for 2 hours drops out of the combined value. With no sensor left, the app keeps the stages as they are and stops escalating until a sensor reports, the Air device's `healthStatus` goes `offline`, and one notification goes to the notification devices for each silent period.
 
 Two advisories run beside the stages. The open-window advisory is raised when CO2 has stayed above its threshold for its duration while every stage is running or held, or while the app is paused. It repeats at the chosen interval and clears when CO2 falls below the top stage's off threshold. The low-humidity advisory is raised when the lowest humidity reading has stayed below its threshold for its duration, and only in winter when an HVAC Season Manager device is selected. It clears when the reading has stayed 3 %RH above the threshold for 1 hour, or when the season leaves winter. It raises one notification per episode. Both advisories are published on the Air device and sent to the notification devices.
 
@@ -49,7 +49,7 @@ Saving creates the Air device and leaves its switch off. Turn the switch on to s
 | Humidity below | 30 %RH | 5 to 80 %RH |
 | Humidity: for | 12 hours | 1 to 72 hours |
 | HVAC Season device | | Optional. When set, the low-humidity advisory runs only in winter |
-| Send both advisories to | | Notification devices |
+| Send notifications to | | Notification devices: both advisories, and one message when no CO2 sensor has reported for 2 hours |
 | Enable info logging | on | |
 | Enable debug logging | off | Turns off after 30 minutes |
 | Testing: a minute lasts a second and an hour a minute | off | For the behavior test |

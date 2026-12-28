@@ -233,7 +233,7 @@ String calibHtml(Map cfg, Map cal, List<String> calErrs) {
         String now = cfg[r[1]][r[2]] as String
         String got = (cal[r[1]] as Map)?.get(r[2]) as String
         String shown = got ? (got == now ? mdLabel(got) : "<b>${mdLabel(got)}</b>") : '<span class="text-color-secondary">not computed</span>'
-        h << "<tr><td style='padding:4px 8px'>${r[0]}</td><td style='padding:4px 8px'>${mdLabel(now)}</td><td style='padding:4px 8px'>${shown}</td></tr>"
+        h << "<tr><td style='padding:4px 8px'>${r[0]}</td><td style='padding:4px 8px'>${validMd(now) ? mdLabel(now) : esc(now)}</td><td style='padding:4px 8px'>${shown}</td></tr>"
     }
     String u = unit()
     [['Winter → spring above', 'w2s', 'above'], ['Fall → winter below', 'f2w', 'below'], ['Enter summer above', 'summer', 'enter'],
@@ -482,7 +482,7 @@ Map installReplay(Map cfg, boolean cachedOnly = false) {
 Map omGet(String url, int timeout = 15) {
     Map out = null
     try {
-        httpGet([uri: url, contentType: 'application/json', timeout: timeout]) { resp -> if (resp.status == 200) out = parseDaily(resp.data) }
+        httpGet([uri: url, contentType: 'application/json', timeout: timeout]) { resp -> if (resp.status == 200) out = parseDaily(resp.data) }   // arch:ok no-sync-http-on-worker: reached from the install job once per install, and only when the page did not cache the replay
     } catch (Exception e) {
         logWarn "Open-Meteo request failed: ${e.message}"
     }

@@ -68,7 +68,7 @@ Saving creates the Fridge State device. Its label follows the app's: an app name
 | Failed starts in a row | 3 | |
 | Defrost too long after | 15 min | |
 | No defrost for | 36 h | Off by default |
-| Plug silent | | No reading for 75 min (a plug reports at least hourly), or no answer to a refresh |
+| Plug silent | | No reading for 75 min (a plug reports at least hourly), or no answer to a refresh. A plug without a refresh command is not asked: with the light showing for the door-ajar limit it raises this alert after the wait unless the plug reports on its own, so the light alone does not raise door ajar |
 
 Each alert has its own switch. An alert sends one message when it is raised and one when it clears.
 

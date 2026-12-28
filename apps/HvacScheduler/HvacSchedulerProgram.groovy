@@ -1433,7 +1433,7 @@ Map occupancyDecision(String reading, Long changedAt) {
 
 void occupancyWait(long at) {
     int secs = Math.max(1L, (long) Math.ceil((at - now()) / 1000.0d)) as int
-    runIn(secs, "commitOccupancy")
+    runIn(secs, "commitOccupancy", [misfire: "ignore"])
     logSched "occupancy commit in ${secs} s"
 }
 
@@ -1677,6 +1677,8 @@ void wakeWatchdog() {
         logWarn "the schedule's wake did not run; evaluating now"
         evaluate("wake watchdog", false)
     }
+    // A lost commit job would leave the zone on the old occupancy until the sensor next changes; a due commit runs here.
+    commitOccupancy()
 }
 void modeHandler(evt) { checkVersion(); logEvt "mode ${evt.value}"; evaluate("mode", false) }
 void pauseSwitchHandler(evt) { checkVersion(); logEvt "pause switch ${evt.displayName} ${evt.value}"; evaluate("pause switch", false) }

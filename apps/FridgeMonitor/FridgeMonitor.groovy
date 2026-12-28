@@ -342,7 +342,8 @@ void apply(List<Map> fx, String why) {
                 break
             case 'refresh':
                 logInfo "the light has shown for the door-ajar limit with every door closed: asking ${plug.displayName} for a reading"
-                plug.refresh()
+                if (plug.hasCommand("refresh")) plug.refresh()
+                else logInfo "${plug.displayName} has no refresh command: the plug's next report decides, else the no-answer alert follows"
                 break
             case 'alert':
                 if (!alertOn(e.name as String)) break

@@ -103,7 +103,7 @@ Map mainPage() {
             input "seasonDevice", "device.HVACSeason", title: "Only in winter, from this HVAC Season Manager device (optional)", required: false
         }
         section("Notifications") {
-            input "notifyDevices", "capability.notification", title: "Send both advisories to", multiple: true, required: false
+            input "notifyDevices", "capability.notification", title: "Send notifications to", multiple: true, required: false
         }
         section("Logging and testing", hideable: true, hidden: true) {
             input "txtEnable", "bool", title: "Enable info logging", defaultValue: true
@@ -333,7 +333,10 @@ void evaluateAir(String why) {
             releaseAll()
             st = resized([], n)
         } else {
-            if (co2 == null && state.co2Missing != true) logWarn "no CO2 reading in the last 2 hours: stages held"
+            if (co2 == null && state.co2Missing != true) {
+                logWarn "no CO2 reading in the last 2 hours: stages held"
+                sendNote("${app.getLabel()}: no CO2 reading in the last 2 hours. Running stages are held until it returns.".toString())
+            }
             if (co2 != null && state.co2Missing == true) logInfo "CO2 reading back at ${fmtInt(co2)} ppm"
             state.co2Missing = co2 == null
             Map r = stepStages(st, co2, t, cfg, offOn)
