@@ -61,9 +61,15 @@ Map mainPage() {
     }
 }
 
+// Labels and driver values reach the admin page as HTML; escape them before they are interpolated.
+private static String escapeHtml(Object v) {
+    return (v == null ? "" : v.toString()).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        .replace('"', "&quot;").replace("'", "&#39;")
+}
+
 private String currentStates() {
     settings.contacts.collect { dev ->
-        "${dev.displayName}: ${dev.currentValue("contact") ?: "—"}"
+        "${escapeHtml(dev.displayName)}: ${dev.currentValue("contact") ?: "—"}"
     }.join("<br>")
 }
 

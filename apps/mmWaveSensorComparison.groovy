@@ -446,11 +446,11 @@ private String renderVerdict() {
     }
     List<String> lines = []
     if (fastest && (fastest.leadCount as int) > 0)
-        lines << "⚡ <b>Fastest to activate:</b> ${fastest.label} (first in ${fastest.leadCount}/${total} waves)"
+        lines << "⚡ <b>Fastest to activate:</b> ${escapeHtml(fastest.label)} (first in ${fastest.leadCount}/${total} waves)"
     if (holder && (holder.longestActive as long) > 0)
-        lines << "⏱ <b>Longest sustained hold:</b> ${holder.label} (${formatMs(holder.longestActive as long)})"
+        lines << "⏱ <b>Longest sustained hold:</b> ${escapeHtml(holder.label)} (${formatMs(holder.longestActive as long)})"
     if (detector && total > 0)
-        lines << "🎯 <b>Caught the most activations:</b> ${detector.label} (${detector.wavesJoined}/${total})"
+        lines << "🎯 <b>Caught the most activations:</b> ${escapeHtml(detector.label)} (${detector.wavesJoined}/${total})"
     return lines ? lines.join("<br>") : "Not enough data yet — trigger some motion."
 }
 
@@ -489,10 +489,10 @@ private String renderSummaryTable() {
         }
         String exStr = exParts ? exParts.join(", ") : "—"
 
-        h += "<tr><td ${td}><a href='/device/edit/${id}'>${s.label}</a></td>" +
+        h += "<tr><td ${td}><a href='/device/edit/${id}'>${escapeHtml(s.label)}</a></td>" +
             "<td ${tc}>${motion}</td><td ${tc}>${s.activations ?: 0}</td><td ${tc}>${s.deactivations ?: 0}</td>" +
             "<td ${tc}>${totalActive}</td><td ${tc}>${formatMs(s.longestActive as long)}</td>" +
-            "<td ${tc}>${caught}</td><td ${tc}>${s.leadCount ?: 0}</td><td ${tc}>${avgLag}</td><td ${td}>${exStr}</td></tr>"
+            "<td ${tc}>${caught}</td><td ${tc}>${s.leadCount ?: 0}</td><td ${tc}>${avgLag}</td><td ${td}>${escapeHtml(exStr)}</td></tr>"
     }
     h += "</tbody></table>" +
         "<div style='font-size:0.85em;color:var(--text-color-secondary);margin-top:4px'>" +
@@ -514,7 +514,7 @@ private String renderWaves() {
     String tc = "style='border:1px solid var(--surface-border);padding:4px 8px;text-align:center'"
     String h = "<table style='border-collapse:collapse;width:100%'><thead><tr style='background:var(--surface-200)'>" +
         "<th ${tc}>#</th><th ${td}>Started</th>"
-    ids.each { String id -> h += "<th ${tc}>${labels[id]}</th>" }
+    ids.each { String id -> h += "<th ${tc}>${escapeHtml(labels[id])}</th>" }
     h += "</tr></thead><tbody>"
 
     int show = Math.min(12, waves.size())
@@ -577,7 +577,7 @@ private String renderAgreement() {
             long ag = (p.agree ?: 0L) as long
             long dg = (p.disagree ?: 0L) as long
             long pt = ag + dg
-            String pair = "${labels[ids[0]] ?: ids[0]} ↔ ${labels[ids[1]] ?: ids[1]}"
+            String pair = "${escapeHtml(labels[ids[0]] ?: ids[0])} ↔ ${escapeHtml(labels[ids[1]] ?: ids[1])}"
             s += "<tr><td ${td}>${pair}</td><td ${tc}>${pt > 0 ? pct(ag, pt) : '—'}</td>" +
                 "<td ${tc}>${pt > 0 ? pct(dg, pt) : '—'}</td></tr>"
         }
@@ -595,7 +595,7 @@ private String renderRecent() {
     r.reverse().take(25).each { e ->
         Map m = e as Map
         String tm = new Date(m.t as long).format("HH:mm:ss", location.timeZone)
-        h += "<tr><td ${td}>${tm}</td><td ${td}>${m.dev}</td><td ${td}>${m.name}</td><td ${td}>${m.val}</td></tr>"
+        h += "<tr><td ${td}>${tm}</td><td ${td}>${escapeHtml(m.dev)}</td><td ${td}>${escapeHtml(m.name)}</td><td ${td}>${escapeHtml(m.val)}</td></tr>"
     }
     h += "</tbody></table>"
     return h
@@ -607,6 +607,12 @@ private Map labelMap() {
     Map out = [:]
     ((state.stats as Map) ?: [:]).each { k, v -> out[k] = (v as Map).label }
     return out
+}
+
+// Labels and driver values reach the admin page as HTML; escape them before they are interpolated.
+private static String escapeHtml(Object v) {
+    return (v == null ? "" : v.toString()).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        .replace('"', "&quot;").replace("'", "&#39;")
 }
 
 @CompileStatic

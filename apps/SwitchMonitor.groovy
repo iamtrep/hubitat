@@ -257,7 +257,7 @@ Map removeGroupPage(params) {
 
     dynamicPage(name: "removeGroupPage", title: "Delete ${groupLabel}?", nextPage: "mainPage") {
         section {
-            paragraph "Are you sure you want to delete <b>${groupLabel}</b> and all its settings?"
+            paragraph "Are you sure you want to delete <b>${escapeHtml(groupLabel)}</b> and all its settings?"
             href "groupDeletedPage", title: "Yes, delete this group", params: [groupNum: groupNum]
             href "groupPage", title: "Cancel — go back", params: [groupNum: groupNum]
         }
@@ -282,7 +282,7 @@ Map groupDeletedPage(params) {
 
     dynamicPage(name: "groupDeletedPage", title: "Group Deleted", install: false, uninstall: false, nextPage: "mainPage") {
         section {
-            paragraph label ? "<b>${label}</b> has been deleted." : "This group was already deleted."
+            paragraph label ? "<b>${escapeHtml(label)}</b> has been deleted." : "This group was already deleted."
         }
     }
 }
@@ -965,7 +965,7 @@ private void scheduleLoadCheck(int groupNum, long delayMs) {
     if (at == null) return
     gs.loadCheckDueAt = at
     saveGroupState(groupNum, gs)
-    runIn(Math.max(1, (int) Math.ceil((at - nowMs) / 1000.0)), "checkLowLoad", [data: [groupNum: groupNum], overwrite: false])
+    runIn(Math.max(1, (int) Math.ceil((at - nowMs) / 1000.0)), "checkLowLoad", [data: [groupNum: groupNum], overwrite: false, misfire: "ignore"])
 }
 
 void checkLowLoad(Map data) {
@@ -1100,7 +1100,13 @@ private boolean evaluateGroupSwitches(int groupNum, List devices, String targetS
         }
     }
 
-    if (immediate) {
+    // One recovery chain per group, as startRecovery: a manual check, the startup check or a power-restored
+    // check must not add a chain, repeat the notification or reset the retry count of a live one.
+    Map running = getGroupState(groupNum)
+    boolean chainLive = running.recoveryActive && !recoveryStale(running.recoveryStepAt as Long, nowMs, recoveryLongestWaitMs(groupNum))
+    if (immediate && chainLive) {
+        logDebug "[${groupLabel}] ${context}: recovery already running — not starting another"
+    } else if (immediate) {
         String names = immediate.collect { it.displayName }.join(", ")
         String action = (targetState == "on") ? "turning back on" : "turning back off"
         logWarn "[${groupLabel}] ${context}: ${names} ${wrongState} past grace period — starting recovery"
@@ -1388,7 +1394,7 @@ private String getStatusText() {
         boolean loadMonitoring = (targetState == "on" && getBoolGroupSetting(groupNum, "enableLoadMonitoring"))
 
         BigDecimal threshold = loadMonitoring ? getDecimalGroupSetting(groupNum, "minLoadWatts", 0) : 0
-        sb.append("<b>${groupLabel}</b> — must stay ${targetState.toUpperCase()}")
+        sb.append("<b>${escapeHtml(groupLabel)}</b> — must stay ${targetState.toUpperCase()}")
         if (loadMonitoring && threshold > 0) {
             sb.append(" (min load: ${threshold}W)")
         }
@@ -1429,7 +1435,7 @@ private String getStatusText() {
 
             String rowStyle = (isWrong || isLowLoad) ? ' style="background:color-mix(in srgb, var(--hubitat-validation-color, #d32f2f) 12%, transparent)"' : ''
             sb.append("<tr${rowStyle}>")
-            sb.append("<td style=\"padding:4px 8px\"><a href=\"/device/edit/${dev.id}\" target=\"_blank\">${dev.displayName}</a></td>")
+            sb.append("<td style=\"padding:4px 8px\"><a href=\"/device/edit/${dev.id}\" target=\"_blank\">${escapeHtml(dev.displayName)}</a></td>")
             sb.append("<td style=\"padding:4px 8px\">${stateCell}</td>")
             if (loadMonitoring) {
                 String loadCell = "n/a"
@@ -1442,7 +1448,7 @@ private String getStatusText() {
                     loadCell = "no report"
                     loadTip = "Measures power, but has not sent a value yet"
                 }
-                sb.append("<td style=\"padding:4px 8px\"><span title=\"${loadTip}\" style=\"cursor:help\">${loadCell}</span></td>")
+                sb.append("<td style=\"padding:4px 8px\"><span title=\"${escapeHtml(loadTip)}\" style=\"cursor:help\">${loadCell}</span></td>")
             }
             sb.append('</tr>')
         }
@@ -1452,6 +1458,12 @@ private String getStatusText() {
 
     sb.append("<i style=\"font-size:12px\">Last updated: ${new Date().format('yyyy-MM-dd HH:mm:ss')}</i>")
     return sb.toString()
+}
+
+// Labels and device names reach the admin page as HTML; escape them before they are interpolated.
+private static String escapeHtml(Object v) {
+    return (v == null ? "" : v.toString()).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        .replace('"', "&quot;").replace("'", "&#39;")
 }
 
 private String tipTime(Date d) {

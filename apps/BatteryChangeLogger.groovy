@@ -99,7 +99,7 @@ Map mainPage() {
                         notesCell = latest.notesUpdated ? "&#10003;" : "&#10007;"
                     }
                     table += "<tr>" +
-                        "<td ${td}><a href='/device/edit/${deviceId}'>${deviceLabel}</a></td>" +
+                        "<td ${td}><a href='/device/edit/${deviceId}'>${escapeHtml(deviceLabel)}</a></td>" +
                         "<td ${td}>${latest.date}</td>" +
                         "<td ${tdC}>${latest.oldLevel}%</td>" +
                         "<td ${tdC}>${latest.newLevel}%</td>" +
@@ -519,9 +519,20 @@ void handleFullJsonResponse(resp, data) {
     }
 }
 
+// Labels and driver values reach the admin page as HTML; escape them before they are interpolated.
+private static String escapeHtml(Object v) {
+    return (v == null ? "" : v.toString()).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        .replace('"', "&quot;").replace("'", "&#39;")
+}
+
+// True when the notes-update reply body reports success.
+static boolean notesUpdateSucceeded(String body) {
+    return body != null && (body =~ /"status"\s*:\s*"success"/).find()
+}
+
 // Step 3: confirm the update succeeded and stamp the history entry.
-// POST /device/update returns 302 (redirect to device edit page) on success;
-// the async HTTP client may follow it and deliver 200, so accept both.
+// POST /device/update answers 200 {"status":"success"} (no redirect), or 200 {"status":"failure"} when it
+// refuses the save and changes nothing. A 302 is still accepted as done.
 void handleUpdateResponse(resp, data) {
     int status = resp.getStatus()
     if (resp.hasError() && status != 302) {
@@ -537,6 +548,15 @@ void handleUpdateResponse(resp, data) {
         updateNotesStatus(data.deviceId, data.entryId as long, false)
         logWarn "(notes) Failed to update device notes for ${data.deviceLabel}: HTTP ${status} — replacement is recorded in app history"
         return
+    }
+    if (status == 200) {
+        String body = null
+        try { body = resp.getData()?.toString() } catch (Exception ignored) { }
+        if (!notesUpdateSucceeded(body)) {
+            updateNotesStatus(data.deviceId, data.entryId as long, false)
+            logWarn "(notes) The hub did not accept the notes update for ${data.deviceLabel}: ${body?.take(200)} — replacement is recorded in app history"
+            return
+        }
     }
     updateNotesStatus(data.deviceId, data.entryId as long, true)
     logInfo "Battery replacement logged to device notes for ${data.deviceLabel}"

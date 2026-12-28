@@ -188,6 +188,8 @@ void writeFile(String data) {
     if (safeUploadHubFile(logFileName, newData)) {
         state.lastFileSize = newData.length
         if (settings.rotationEnabled) state.oldestRowSec = rowSeconds(content, firstRowIndex(content))
+    } else {
+        logError "Could not write ${logFileName}. Row lost: ${data.trim()}"
     }
 }
 
@@ -376,39 +378,31 @@ String appendRow(String content, String row) {
 }
 
 
+// One attempt per event: a retry loop with a pause would hold this single-threaded instance, and every
+// queued event behind it, for seconds. A failed read or write logs the lost row (see writeFile).
 byte[] safeDownloadHubFile(String fileName) {
-    for (int i = 1; i <= 3; i++) {
-        try {
-            byte[] bytes = downloadHubFile(fileName)
-            // A missing file throws up to 2.5.2 and returns null from 2.5.3; callers expect the throw.
-            if (bytes == null) throw new NoSuchFileException(fileName)
-            return bytes
-        } catch (NoSuchFileException ex) {
-            throw ex
-        } catch (Exception ex) {
-            logWarn "Failed to download ${fileName}: ${ex.message}. Retrying (${i} / 3) ..."
-            pauseExecution(500)
-        }
+    try {
+        byte[] bytes = downloadHubFile(fileName)
+        // A missing file throws up to 2.5.2 and returns null from 2.5.3; callers expect the throw.
+        if (bytes == null) throw new NoSuchFileException(fileName)
+        return bytes
+    } catch (NoSuchFileException ex) {
+        throw ex
+    } catch (Exception ex) {
+        logError "Failed to download ${fileName}: ${ex.message}"
+        return null
     }
-
-    logError "Failed to download ${fileName} after 3 attempts"
-    return null
 }
 
 
 boolean safeUploadHubFile(String fileName, byte[] bytes) {
-    for (int i = 1; i <= 3; i++) {
-        try {
-            uploadHubFile(fileName, bytes)
-            return true
-        } catch (Exception ex) {
-            logWarn "Failed to upload ${fileName}: ${ex.message}. Retrying (${i} / 3) ..."
-            pauseExecution(500)
-        }
+    try {
+        uploadHubFile(fileName, bytes)
+        return true
+    } catch (Exception ex) {
+        logError "Failed to upload ${fileName}: ${ex.message}"
+        return false
     }
-
-    logError "Failed to upload ${fileName} after 3 attempts - possible data loss"
-    return false
 }
 
 void safeDeleteHubFile(String fileName) {

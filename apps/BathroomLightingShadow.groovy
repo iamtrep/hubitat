@@ -559,12 +559,18 @@ private String buildScoreTable() {
     return sb.toString()
 }
 
+// Labels and driver values reach the admin page as HTML; escape them before they are interpolated.
+private static String escapeHtml(Object v) {
+    return (v == null ? "" : v.toString()).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        .replace('"', "&quot;").replace("'", "&#39;")
+}
+
 private String buildRecentTable() {
     StringBuilder sb = new StringBuilder()
     sb << "<table border='1' cellpadding='4' style='border-collapse:collapse;'>"
     sb << "<tr><th>ts</th><th>source</th><th>device</th><th>detail</th></tr>"
     (state.recent ?: []).reverse().each { Map e ->
-        sb << "<tr><td>${new Date(e.ts as Long)}</td><td>${e.source}</td><td>${e.device}</td><td>${e.detail}</td></tr>"
+        sb << "<tr><td>${new Date(e.ts as Long)}</td><td>${escapeHtml(e.source)}</td><td>${escapeHtml(e.device)}</td><td>${escapeHtml(e.detail)}</td></tr>"
     }
     sb << "</table>"
     return sb.toString()

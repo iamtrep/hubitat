@@ -22,7 +22,7 @@ String body = ['static boolean graceElapsed', 'static Long nextLoadCheckAt', 'st
                'private boolean isPaused', 'private List getPausedSwitches', 'private String getPausedNote', 'private void pauseSwitches',
                'private void schedulePauseEnd', 'void endExpiredPauses()', 'private List<String> dropExpiredPauses',
                'private void resumeSwitch', 'void switchDeviatedHandler(evt)', 'void switchRestoredHandler(evt)', 'void powerHandler(evt)',
-               'private void evaluateGroupLoad'].collect { grab(it) }.join('\n')
+               'private void evaluateGroupLoad', 'private boolean evaluateGroupSwitches', 'private static String escapeHtml'].collect { grab(it) }.join('\n')
 body = body.replace('DeviceWrapper', 'Object')    // the stub devices are maps; only the type name changes
 String stubs = '''
     static final Integer DEFAULT_LOAD_GRACE_MINUTES = 2
@@ -59,7 +59,8 @@ String stubs = '''
     List getAllMonitoredSwitches() { devices }
     List<Integer> findGroupsForDevice(String id, String t) { t == "on" ? [1] : [] }
     List<Integer> findLoadMonitoringGroupsForDevice(String id) { [1] }
-    void runIn(int secs, String h, Map o) { calls << "runIn:${h}:${secs}" }
+    List runOpts = []
+    void runIn(int secs, String h, Map o) { calls << "runIn:${h}:${secs}"; runOpts << o }
     Map getGroupState(int g) { state.groupState = state.groupState ?: [:]; state.groupState["" + g] = state.groupState["" + g] ?: [recoveryActive: false, retryCount: 0, lowLoadDevices: [:]]; state.groupState["" + g] }
     void saveGroupState(int g, Map gs) { state.groupState["" + g] = gs }
     Map sw(String name, String value, Long sinceMs) { [displayName: name, id: name, currentSwitch: value, hasCapability: { String c -> true }, getLastActivity: { -> new Date(clock) }, currentValue: { String a -> 10.0 }, currentState: { String a -> sinceMs == null ? null : [date: new Date(sinceMs)] }] }
@@ -119,6 +120,36 @@ t('recoveryWatchdog: leaves a live chain, a group that gave up, a switch within 
     a.state.powerOutage = true
     a.recoveryWatchdog()
     assert a.calls == [] && a.notes == []
+}
+t('evaluateGroupSwitches: a manual check does not start a second chain, notify again or reset the count') {
+    def a = C.newInstance()
+    a.devices = [a.sw("A", "off", a.clock - 400_000L)]
+    a.getGroupState(1).recoveryActive = true
+    a.getGroupState(1).recoveryStepAt = a.clock - 20_000L
+    a.getGroupState(1).retryCount = 3
+    a.evaluateGroupSwitches(1, a.devices, "on", "Manual check")
+    assert a.calls == [] && a.notes == [] && a.getGroupState(1).retryCount == 3
+}
+t('evaluateGroupSwitches: a stuck chain or none starts a new one') {
+    def a = C.newInstance()
+    a.devices = [a.sw("A", "off", a.clock - 400_000L)]
+    a.evaluateGroupSwitches(1, a.devices, "on", "Startup check")
+    assert a.calls == ["attempt"] && a.notes.size() == 1
+    def b = C.newInstance()
+    b.devices = [b.sw("A", "off", b.clock - 4_000_000L)]
+    b.getGroupState(1).recoveryActive = true
+    b.getGroupState(1).recoveryStepAt = b.clock - 400_000L
+    b.evaluateGroupSwitches(1, b.devices, "on", "Startup check")
+    assert b.calls == ["attempt"]
+}
+t('scheduleLoadCheck: the job runs late rather than being lost (misfire ignore)') {
+    def a = C.newInstance()
+    a.scheduleLoadCheck(1, 120_000L)
+    assert a.runOpts[0].misfire == "ignore"
+}
+t('escapeHtml: & < > quotes') {
+    assert C.escapeHtml('<b>"A" & \'B\'</b>') == '&lt;b&gt;&quot;A&quot; &amp; &#39;B&#39;&lt;/b&gt;'
+    assert C.escapeHtml(null) == ''
 }
 t('startRecovery: starts a chain when none runs') {
     def a = C.newInstance()
