@@ -139,7 +139,7 @@ Map mainPage() {
                 if (orphans.size() > 0) {
                     paragraph "<span style='color:var(--hubitat-warning-color, #8a5a00)'><b>Orphaned devices (${orphans.size()}):</b></span>"
                     orphans.each { Map o ->
-                        paragraph "<a href='/device/edit/${o.id}' target='_blank'>${o.label}</a> (${o.dni})"
+                        paragraph "<a href='/device/edit/${o.id}' target='_blank'>${htmlEsc(o.label)}</a> (${htmlEsc(o.dni)})"
                     }
                     href "confirmRemoveOrphansPage", title: "Remove orphaned devices",
                          description: "Review and confirm before anything is deleted"
@@ -304,7 +304,7 @@ private void renderChildList() {
     if (kids.size() == 0) { paragraph "No child devices yet."; return }
     paragraph "<b>Units (${kids.size()}):</b>"
     kids.each { ChildDeviceWrapper c ->
-        paragraph "<a href='/device/edit/${c.id}' target='_blank'>${c.label ?: c.name}</a>"
+        paragraph "<a href='/device/edit/${c.id}' target='_blank'>${htmlEsc(c.label ?: c.name)}</a>"
     }
 }
 
@@ -322,7 +322,7 @@ Map confirmRemoveOrphansPage() {
                 paragraph "No orphaned devices."
             } else {
                 paragraph "These devices will be deleted. Rules and dashboards that use them stop working. This can't be undone."
-                orphans.each { Map o -> paragraph "${o.label} (${o.dni})" }
+                orphans.each { Map o -> paragraph "${htmlEsc(o.label)} (${htmlEsc(o.dni)})" }
                 href "removeOrphansPage", title: "Delete ${orphans.size()} device(s)",
                      params: [token: issueConfirmToken("removeOrphans")]
             }
@@ -411,7 +411,7 @@ Map discoveredPropertiesPage() {
         }
         section("Properties") {
             known.keySet().sort().each { String name ->
-                paragraph "<code>${name}</code>: ${known[name]}"
+                paragraph "<code>${htmlEsc(name)}</code>: ${htmlEsc(known[name])}"
             }
         }
         section {
@@ -1016,11 +1016,8 @@ private void handlePropertiesResponse(resp, String dsn) {
     ].findAll { k, v -> v != null }
     logTrace "fetchProperties(${dsn}) -> ${stateMap}"
     ChildDeviceWrapper child = getChildDevice("${DNI_PREFIX_UNIT}${dsn}")
-    try {
-        child?.updateState(stateMap)
-    } catch (Exception e) {
-        logError "fetchProperties(${dsn}): unexpected property values: ${e.message}"
-    }
+    // A child method that throws returns null here (the child logs it), so no try around the call.
+    child?.updateState(stateMap)
 }
 
 // Child refresh(): mirrors the lib's refresh_sensed_temp() — wake the sensors,
@@ -1350,6 +1347,11 @@ private String formatClock(long t) {
     return new Date(t).format("yyyy-MM-dd HH:mm", location.timeZone)
 }
 
+private static String htmlEsc(Object v) {
+    if (v == null) return ""
+    return v.toString().replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+}
+
 private static String formatDuration(long ms) {
     long minutes = ms.intdiv(60000L)
     if (minutes < 60) return "${minutes} min"
@@ -1519,6 +1521,17 @@ private Double freshTemp(def dev, long staleMs) {
     Date last = dev?.getLastActivity()
     if (last == null || now() - last.time > staleMs) return null
     return toC(dev.currentValue("temperature"))
+}
+
+// Asked by a unit's driver after a driver swap cleared its state: the bias last written for it,
+// or null when room control is off for that unit.
+BigDecimal controlBiasFor(String dni) {
+    ChildDeviceWrapper c = getChildDevice(dni)
+    if (!c) return null
+    String k = "rc${c.id}"
+    if (!settings["${k}Enable"]) return null
+    Object last = ((state.roomControl ?: [:]) as Map)[k]?.lastBias
+    return last == null ? null : new BigDecimal(last as double).setScale(1, java.math.RoundingMode.HALF_UP)
 }
 
 void roomControlTick() {

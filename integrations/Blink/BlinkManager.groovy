@@ -137,7 +137,7 @@ Map mainPage() {
                 if (orphans.size() > 0) {
                     paragraph "<span style='color:var(--hubitat-warning-color, #8a5a00)'><b>⚠️ Orphaned (${orphans.size()}):</b></span>"
                     orphans.each { Map o ->
-                        paragraph "<a href='/device/edit/${o.id}' target='_blank'>${o.label}</a> <small>(${o.dni})</small>"
+                        paragraph "<a href='/device/edit/${o.id}' target='_blank'>${htmlEsc(o.label)}</a> <small>(${htmlEsc(o.dni)})</small>"
                     }
                     href "confirmRemoveOrphansPage", title: "Remove orphaned devices", description: "Asks for confirmation first"
                 }
@@ -225,6 +225,13 @@ Map diagnosticsPage() {
     }
 }
 
+// Escapes names and ids from the Blink account before they go into page HTML.
+@CompileStatic
+private static String htmlEsc(Object v) {
+    if (v == null) return ""
+    return v.toString().replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+}
+
 // snake_case Blink flag → "Snake case" — humanize the dynamic flag names Blink
 // returns so users see "Low battery" rather than "low_battery" as the toggle label.
 @CompileStatic
@@ -246,7 +253,7 @@ private void renderChildDeviceList() {
     if (networks.size() > 0) {
         StringBuilder sb = new StringBuilder("<b>🛡️ Networks (${networks.size()})</b><br>")
         networks.each { ChildDeviceWrapper c ->
-            sb.append("&nbsp;&nbsp;• <a href='/device/edit/${c.id}' target='_blank'>${c.label ?: c.name}</a><br>")
+            sb.append("&nbsp;&nbsp;• <a href='/device/edit/${c.id}' target='_blank'>${htmlEsc(c.label ?: c.name)}</a><br>")
         }
         paragraph sb.toString()
     }
@@ -254,8 +261,8 @@ private void renderChildDeviceList() {
         StringBuilder sb = new StringBuilder("<b>📹 Cameras (${cameras.size()})</b><br>")
         cameras.each { ChildDeviceWrapper c ->
             String typeTag = c.getDataValue("cameraType") ?: ""
-            String typeSuffix = (typeTag && typeTag != "camera") ? " <small>(${typeTag})</small>" : ""
-            sb.append("&nbsp;&nbsp;• <a href='/device/edit/${c.id}' target='_blank'>${c.label ?: c.name}</a>${typeSuffix}<br>")
+            String typeSuffix = (typeTag && typeTag != "camera") ? " <small>(${htmlEsc(typeTag)})</small>" : ""
+            sb.append("&nbsp;&nbsp;• <a href='/device/edit/${c.id}' target='_blank'>${htmlEsc(c.label ?: c.name)}</a>${typeSuffix}<br>")
         }
         paragraph sb.toString()
     }
@@ -1249,15 +1256,12 @@ private void dispatchToChildren(List<Map> networks, List<Map> cameras, List<Map>
             syncModuleSerial: sm.serial ?: "",
             cameraCount     : countCamerasForNetwork(cameras, netId)
         ]
-        try {
-            child.handleNetworkUpdate(update)
-            String sync = update.online as String
-            if (sync.equalsIgnoreCase("offline")) child.updateHealth("offline", "sync module reports offline")
-            else child.updateHealth("online", recovery ?: "reporting")
-            netsDispatched++
-        } catch (Exception e) {
-            logError "handleNetworkUpdate failed on ${child.deviceNetworkId}: ${e.message}"
-        }
+        // A child method that throws returns null here (the child logs it), so no try around these calls.
+        child.handleNetworkUpdate(update)
+        String sync = update.online as String
+        if (sync.equalsIgnoreCase("offline")) child.updateHealth("offline", "sync module reports offline")
+        else child.updateHealth("online", recovery ?: "reporting")
+        netsDispatched++
     }
 
     String tier = state.tier as String
@@ -1267,18 +1271,14 @@ private void dispatchToChildren(List<Map> networks, List<Map> cameras, List<Map>
         if (!camId) return
         ChildDeviceWrapper child = getChildDevice("${DNI_PREFIX_CAMERA}${camId}")
         if (!child) { missingChildren++; return }
-        try {
-            String rawStatus = c.status?.toString()
-            if (rawStatus && !(rawStatus.toLowerCase() in ["online", "done", "offline"]) && UNKNOWN_CAMERA_STATUS.add(rawStatus)) {
-                logWarn "camera status '${rawStatus}' is not known; passed through as is"
-            }
-            child.handleCameraUpdate(cameraSnapshot(c, tier, acct))
-            if (((c.status ?: "") as String).equalsIgnoreCase("offline")) child.updateHealth("offline", "Blink reports the camera offline")
-            else child.updateHealth("online", recovery ?: "reporting")
-            camsDispatched++
-        } catch (Exception e) {
-            logError "handleCameraUpdate failed on ${child.deviceNetworkId}: ${e.message}"
+        String rawStatus = c.status?.toString()
+        if (rawStatus && !(rawStatus.toLowerCase() in ["online", "done", "offline"]) && UNKNOWN_CAMERA_STATUS.add(rawStatus)) {
+            logWarn "camera status '${rawStatus}' is not known; passed through as is"
         }
+        child.handleCameraUpdate(cameraSnapshot(c, tier, acct))
+        if (((c.status ?: "") as String).equalsIgnoreCase("offline")) child.updateHealth("offline", "Blink reports the camera offline")
+        else child.updateHealth("online", recovery ?: "reporting")
+        camsDispatched++
     }
 
     logInfo "dispatched: ${netsDispatched} networks, ${camsDispatched} cameras${missingChildren > 0 ? ', ' + missingChildren + ' missing' : ''}"
@@ -1397,7 +1397,7 @@ private void updateHomescreenSummary(List<Map> networks, List<Map> cameras, List
     networks.each { Map n ->
         String marker = (n.armed == true) ? "🔒" : "🔓"
         String state = (n.armed == true) ? "armed" : "disarmed"
-        sb.append("&nbsp;&nbsp;${marker} <b>${n.name ?: n.id}</b> — ${state}<br>")
+        sb.append("&nbsp;&nbsp;${marker} <b>${htmlEsc(n.name ?: n.id)}</b> — ${state}<br>")
     }
     // atomicState: same async-chain reasoning as syncChildren's orphan write.
     atomicState.homescreenSummary = sb.toString()
@@ -1764,11 +1764,7 @@ void recentClipsResponse(resp, data) {
         } else {
             inactive++
         }
-        try {
-            child.handleCameraUpdate(update)
-        } catch (Exception e) {
-            logError "clip/motion dispatch to ${child.deviceNetworkId}: ${e.message}"
-        }
+        child.handleCameraUpdate(update)
     }
 
     // Visibility: log on every response so we can diagnose silence vs. response issues.
@@ -2007,11 +2003,7 @@ private String clearCloudFailures() {
 // The next successful homescreen poll restores each child's health.
 private void markChildrenOffline(String reason) {
     getChildDevices().each { ChildDeviceWrapper child ->
-        try {
-            child.updateHealth("offline", reason)
-        } catch (Exception e) {
-            logError "updateHealth failed on ${child.deviceNetworkId}: ${e.message}"
-        }
+        child.updateHealth("offline", reason)
     }
 }
 

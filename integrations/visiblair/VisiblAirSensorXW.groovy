@@ -183,19 +183,19 @@ void updateSensorData(Map data) {
             // --- Config sync to preferences ---
             case "sampleRate":
                 state.sampleRate = value
-                device.updateSetting("sampleRatePref", [value: value as int, type: "number"])
+                setNumberPref("sampleRatePref", value)
                 break
             case "description":
                 device.updateSetting("sensorDescription", [value: value as String, type: "text"])
                 break
             case "audibleAlertLevel":
-                device.updateSetting("audibleAlertLevel", [value: value as int, type: "number"])
+                setNumberPref("audibleAlertLevel", value)
                 break
             case "displayRefresh":
-                device.updateSetting("displayRefresh", [value: value as int, type: "number"])
+                setNumberPref("displayRefresh", value)
                 break
             case "displaySleepTimeout":
-                device.updateSetting("displaySleepTimeout", [value: value as int, type: "number"])
+                setNumberPref("displaySleepTimeout", value)
                 break
             default:
                 logTrace "unhandled field: ${key}=${value}"
@@ -205,6 +205,29 @@ void updateSensorData(Map data) {
 }
 
 // --- Helpers ---
+
+// A configuration value from the cloud as a number, or null when it is missing or not numeric.
+// A bare cast throws on null, and an exception here would skip the rest of this sensor's update.
+static Integer configInt(Object v) {
+    BigDecimal d = configDecimal(v)
+    return d == null ? null : d.intValue()
+}
+
+static BigDecimal configDecimal(Object v) {
+    if (v == null) return null
+    if (v instanceof Number) return new BigDecimal(v.toString())
+    try { return new BigDecimal(v.toString().trim()) } catch (NumberFormatException e) { return null }
+}
+
+private void setNumberPref(String name, Object value) {
+    Integer n = configInt(value)
+    if (n != null) device.updateSetting(name, [value: n, type: "number"])
+}
+
+private void setDecimalPref(String name, Object value) {
+    BigDecimal d = configDecimal(value)
+    if (d != null) device.updateSetting(name, [value: d, type: "decimal"])
+}
 
 @CompileStatic
 static String degreesToCompass(double degrees) {

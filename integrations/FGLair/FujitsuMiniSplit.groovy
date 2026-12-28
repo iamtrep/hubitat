@@ -121,7 +121,15 @@ void updated() {
     if (settings.debugEnable || settings.traceEnable) runIn(DEBUG_LOG_TIMEOUT, "logsOff")
 }
 // Re-seeds the supported-mode lists and setpoint bounds, which a driver swap leaves unset.
-void deviceTypeUpdated() { logDebug "driver change detected"; initialize() }
+// A swap clears state, so the room-control bias is asked back from the parent.
+void deviceTypeUpdated() {
+    logDebug "driver change detected"
+    initialize()
+    if (state.controlBias == null) {
+        Object bias = parent?.controlBiasFor(device.deviceNetworkId)
+        if (bias != null) setControlBias(bias as BigDecimal)
+    }
+}
 void initialize() {
     logDebug "initialize"
     if (state.version != CODE_VERSION) {

@@ -17,6 +17,7 @@ abstract class StubDriver extends Script {
     String scale = 'C'
     Map dev = [id: 1, deviceNetworkId: 'fglair-unit-TEST', displayName: 'Test Unit']
     Map current = [:]
+    def parentBias = null
 
     def getDevice() {
         def d = new Expando(dev)
@@ -32,6 +33,7 @@ abstract class StubDriver extends Script {
         def p = new Expando()
         p.sendCommand = { String dni, String prop, Integer v -> writes << [prop, v] }
         p.refreshUnit = { String dni -> }
+        p.controlBiasFor = { String dni -> parentBias }
         return p
     }
     def getLog() { [debug: {}, info: {}, warn: {}, error: {}, trace: {}] as Expando }
@@ -199,6 +201,18 @@ check "cleared: back to the heat offset (22.5)", d.writes == [['adjust_temperatu
 settle(d)
 poll(d, 6, 225, 7200)
 check "cleared: temperature is the unit's corrected reading again", d.current.temperature == 20.2
+
+println "Driver swap while room control is on"
+d = fresh([heatOffset: "2.0"])
+poll(d, 6, 210, 7200)
+d.parentBias = 4.0
+d.writes.clear()
+d.deviceTypeUpdated()
+check "bias asked back from the parent after a swap (19 written as 23.0)", d.state.controlBias == 4.0 && d.writes.contains(['adjust_temperature', 230])
+d = fresh([heatOffset: "2.0"])
+poll(d, 6, 210, 7200)
+d.deviceTypeUpdated()
+check "no bias from the parent: heat offset stays", d.state.controlBias == null
 
 println "Fahrenheit hub"
 d = fresh([heatOffset: "2.0"])

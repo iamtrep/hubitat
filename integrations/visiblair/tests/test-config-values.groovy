@@ -26,7 +26,11 @@ t('numeric string') { assert C.configInt('300') == 300 && C.configInt(' 12 ') ==
 t('decimal string to int drops the fraction') { assert C.configInt('12.5') == 12 }
 t('decimal kept') { assert C.configDecimal('-1.5') == -1.5 && C.configDecimal(0.5d) == 0.5 }
 t('not numeric gives null') { assert C.configInt('n/a') == null && C.configDecimal('') == null }
-t('the shipped update uses no bare cast on a config value') { assert !(text =~ /value as int|value as BigDecimal/) }
+['C', 'E', 'O', 'X', 'XW'].each { String m ->
+    String sensorText = new File(src.parentFile, "VisiblAirSensor${m}.groovy").text
+    t("sensor ${m}: the shipped update uses no bare cast on a config value") { assert !(sensorText =~ /value as int|value as BigDecimal/) }
+    t("sensor ${m}: has the config helpers") { assert sensorText.contains('static Integer configInt') && sensorText.contains('static BigDecimal configDecimal') }
+}
 
 println "\n${pass} passed, ${fail} failed"
 System.exit(fail ? 1 : 0)

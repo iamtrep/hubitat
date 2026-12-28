@@ -60,6 +60,9 @@ preferences {
 Map mainPage() {
     dynamicPage(name: "mainPage", install: true, uninstall: true) {
         section("API Configuration") {
+            if (state.loginRejected) {
+                paragraph "<b>VisiblAir refused the email or password, so polling is stopped.</b> Enter the current password below and press Done."
+            }
             input "apiEmail", "text", title: "VisiblAir Email", required: true
             input "apiPassword", "password", title: state.passwordEnc ? "VisiblAir Password (stored, enter only to change it)" : "VisiblAir Password",
                   required: !hasSecret("password", "apiPassword")
@@ -75,14 +78,14 @@ Map mainPage() {
                     String uuid = sensor.uuid
                     String model = sensor.model ?: "?"
                     String variant = sensor.modelVariant ?: ""
-                    String desc = sensor.description ?: uuid
+                    String desc = htmlEsc(sensor.description ?: uuid)
                     String driverName = resolveDriverName(model, variant)
                     String dni = "${DNI_PREFIX}${uuid}"
                     ChildDeviceWrapper child = getChildDevice(dni)
                     if (child) {
-                        paragraph "<a href='/device/edit/${child.id}' target='_blank'><b>${desc}</b></a> (${model}${variant ? '/' + variant : ''}) — ${driverName}"
+                        paragraph "<a href='/device/edit/${child.id}' target='_blank'><b>${desc}</b></a> (${htmlEsc(model)}${variant ? '/' + htmlEsc(variant) : ''}) — ${driverName}"
                     } else {
-                        paragraph "<b>${desc}</b> (${model}${variant ? '/' + variant : ''}) — ${driverName} [pending creation]"
+                        paragraph "<b>${desc}</b> (${htmlEsc(model)}${variant ? '/' + htmlEsc(variant) : ''}) — ${driverName} [pending creation]"
                     }
                 }
             }
@@ -92,7 +95,7 @@ Map mainPage() {
             if (orphans.size() > 0) {
                 paragraph "<span style='color:var(--hubitat-warning-color, #8a5a00)'><b>Orphaned devices (${orphans.size()}):</b></span>"
                 orphans.each { Map orphan ->
-                    paragraph "<a href='/device/edit/${orphan.id}' target='_blank'>${orphan.label}</a> (${orphan.dni})"
+                    paragraph "<a href='/device/edit/${orphan.id}' target='_blank'>${htmlEsc(orphan.label)}</a> (${htmlEsc(orphan.dni)})"
                 }
                 input name: "btnRemoveOrphans", type: "button", title: "Remove orphaned devices"
             }
@@ -105,6 +108,12 @@ Map mainPage() {
             }
         }
     }
+}
+
+// Escapes text from the VisiblAir API or the hub before it goes into page HTML.
+private static String htmlEsc(Object v) {
+    if (v == null) return ""
+    return v.toString().replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
 }
 
 void installed() {
