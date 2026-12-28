@@ -27,7 +27,7 @@ The flow meter sits *downstream* of the pressure tank, so it measures household 
 - Automatically turns off the pump switch if it runs beyond a configurable timeout
 - Defense-in-depth: a scheduled callback at the timeout, a check every minute while the pump runs (so a callback the hub drops under load, as in the minutes after a restart, is retried), and a check when the pump stops
 - The off command goes out first; the notification and the leak sensor follow
-- After a shutoff, sends off again every minute until the pump reads below the off threshold (10 attempts), and notifies at the third
+- After a shutoff, sends off again every minute for 10 attempts, then every 10 minutes, until the pump reads below the off threshold; notifies at the third attempt and logs an error at the first slow resend. Resends are only `off`, so they cannot work against the hub's Command Retry on the pump switch
 - Activates an optional virtual leak sensor (for integration with other automations). A sensor without a `wet` command is skipped with a warning
 - Sends push notifications on shutoff
 
@@ -83,7 +83,7 @@ The flow meter sits *downstream* of the pressure tank, so it measures household 
 ## Requirements
 
 ### Devices
-- **Pump switch with power metering** (required) -- a switch with the `powerMeter` capability that controls and monitors the well pump (e.g., Zooz ZEN15 with a Grundfos submersible pump)
+- **Pump switch with power metering** (required) -- a switch with the `powerMeter` capability and an `off` command that controls and monitors the well pump (the settings page and the log show an error for a device without `off`) (e.g., Zooz ZEN15 with a Grundfos submersible pump)
 - **Water meter** (required) -- a device with `liquidFlowRate` capability that reports volume and rate attributes (e.g., Sinope VA4220ZB)
 
 ### Optional Devices

@@ -17,10 +17,13 @@ import com.hubitat.app.DeviceWrapper
 import com.hubitat.hub.domain.Event
 import com.hubitat.hub.domain.Hub
 import java.nio.file.AccessDeniedException
+import java.nio.file.NoSuchFileException
 
 @Field static final String APP_NAME = "Well Monitor"
 @Field static final String CODE_VERSION = "0.11.9"
 @Field static final int SHUTOFF_MAX_ATTEMPTS = 10
+// After SHUTOFF_MAX_ATTEMPTS one-minute resends, off goes out once per this many watchdog minutes.
+@Field static final int SHUTOFF_SLOW_RESEND_MINUTES = 10
 @Field static final String DASHBOARD_FILE = "wellmonitor-dashboard.html"
 @Field static final String CHARTJS_FILE = "wellpump-chart.min.js"
 
@@ -93,7 +96,10 @@ Map mainPage() {
         section("Devices", hideable: true, hidden: false) {
             input "pumpSwitch", "capability.powerMeter",
                 title: "Pump Switch (with power metering)",
-                required: true
+                required: true, submitOnChange: true
+            if (pumpSwitch && !pumpSwitch.hasCommand("off")) {
+                paragraph "<b style='color:var(--hubitat-validation-color, #d32f2f)'>${esc(pumpSwitch.displayName)} has no off command: the emergency shutoff cannot turn it off. Select a switch with power metering.</b>"
+            }
             input "waterMeter", "capability.liquidFlowRate",
                 title: "Water Meter Device",
                 description: "Device with a volume attribute (e.g., Sinope VA4220ZB)",
@@ -342,11 +348,13 @@ void updated() {
 void initialize() {
     logDebug("Initializing...")
     checkVersion(false)
+    if (pumpSwitch && !pumpSwitch.hasCommand("off")) {
+        logError("${pumpSwitch.displayName} has no off command: the emergency shutoff cannot turn it off. Select a switch with power metering.")
+    }
 
     // Initialize state variables if not set
     if (state.previousPower == null) state.previousPower = 0
     if (state.pumpBegin == null) state.pumpBegin = 0
-    if (state.volumeBegin == null) state.volumeBegin = 0.0
     if (state.pumpRunning == null) state.pumpRunning = false
     if (state.pumpCurrentDuration == null) state.pumpCurrentDuration = 0
     if (state.lastRunDuration == null) state.lastRunDuration = 0
@@ -371,7 +379,6 @@ void initialize() {
     // Flow tracking state
     if (state.flowActive == null) state.flowActive = false
     if (state.flowBeginTime == null) state.flowBeginTime = 0
-    if (state.flowVolumeBegin == null) state.flowVolumeBegin = 0.0
     if (state.lastFlowDuration == null) state.lastFlowDuration = 0.0
     if (state.lastFlowVolume == null) state.lastFlowVolume = 0.0
     if (state.flowHistory == null) state.flowHistory = []
@@ -567,7 +574,7 @@ private void handlePumpStarted(long currentTime) {
     state.pumpCurrentDuration = 0
 
     // Compute tank usage since last cycle ended
-    if (state.lastCycleVolumeAtEnd != null) {
+    if (state.lastCycleVolumeAtEnd != null && state.volumeBegin != null) {
         BigDecimal tankUsage = (state.volumeBegin as BigDecimal) - (state.lastCycleVolumeAtEnd as BigDecimal)
         if (tankUsage >= 0) {
             state.totalTankUsage = ((state.totalTankUsage ?: 0.0) as BigDecimal) + tankUsage
@@ -615,9 +622,8 @@ private void recordCycle(long currentTime) {
     BigDecimal durationSeconds = durationMs / 1000.0
 
     BigDecimal volumeEnd = readVolume()
-    BigDecimal volumeBegin = (state.volumeBegin ?: 0.0) as BigDecimal
-    BigDecimal coincidentFlow = volumeEnd - volumeBegin
-    if (coincidentFlow < 0) coincidentFlow = 0.0
+    BigDecimal volumeBegin = state.volumeBegin as BigDecimal
+    BigDecimal coincidentFlow = volumeDelta(volumeBegin, volumeEnd)
 
     BigDecimal coincidentLpm = 0.0
     if (durationMs > 0 && coincidentFlow > 0) {
@@ -716,11 +722,7 @@ private void performEmergencyShutoff(BigDecimal durationSeconds) {
     logError("EMERGENCY SHUTOFF: Pump has run for ${fmtDec(durationSeconds)}s (limit: ${timeout}s)")
     if (pumpActiveSwitch) pumpActiveSwitch.off()
 
-    try {
-        sendNotification("EMERGENCY STOP: Well pump has run for ${fmtDec(durationSeconds)}s, exceeding ${timeout}s limit")
-    } catch (Exception e) {
-        logError("Emergency notification failed: ${e.message}")
-    }
+    sendNotification("EMERGENCY STOP: Well pump has run for ${fmtDec(durationSeconds)}s, exceeding ${timeout}s limit")
 
     if (emergencyLeakSensor) {
         // Calling a command the device lacks throws; only virtual water sensors have wet().
@@ -733,11 +735,12 @@ private void performEmergencyShutoff(BigDecimal durationSeconds) {
     }
 }
 
+// Calling a command the device lacks throws in the app and would drop this run's state writes.
 private void sendPumpOff() {
-    try {
+    if (pumpSwitch.hasCommand("off")) {
         pumpSwitch.off()
-    } catch (Exception e) {
-        logError("Could not turn the pump off: ${e.message}")
+    } else {
+        logError("Could not turn the pump off: ${pumpSwitch.displayName} has no off command")
     }
 }
 
@@ -747,8 +750,13 @@ private void confirmShutoff(BigDecimal power) {
     logInfo("Emergency shutoff confirmed: pump at ${power}W")
 }
 
-// After an emergency shutoff, sends off again every minute until the pump reads below the off
-// threshold, for SHUTOFF_MAX_ATTEMPTS attempts.
+// After an emergency shutoff, sends off again until the pump reads below the off threshold: every
+// minute for SHUTOFF_MAX_ATTEMPTS attempts, then every SHUTOFF_SLOW_RESEND_MINUTES minutes. The
+// shutoff state and the watchdog stay until the pump is seen off.
+// Coexists with the platform's Command Retry (a per-device opt-in that resends a command the device
+// did not act on): this loop resends only off, the same command the platform would retry, only while
+// the pump still reads on (or has no reading), and at most once a minute, then once per 10 minutes,
+// so the two can never send opposite commands, and an overlap only repeats an off.
 private void retryShutoff() {
     Map pending = state.shutoffPending as Map
     BigDecimal power = currentPumpPower()
@@ -758,23 +766,32 @@ private void retryShutoff() {
     }
     String reading = power == null ? "has no power reading" : "still draws ${power}W"
     int attempts = ((pending.attempts ?: 1) as int) + 1
-    if (attempts > SHUTOFF_MAX_ATTEMPTS) {
-        state.remove("shutoffPending")
-        unschedule("pumpWatchdog")
-        logError("Pump ${reading} after ${SHUTOFF_MAX_ATTEMPTS} off commands. Giving up.")
-        return
-    }
-    logWarn("Pump ${reading} after the emergency shutoff. Sending off again (attempt ${attempts} of ${SHUTOFF_MAX_ATTEMPTS}).")
-    sendPumpOff()
     pending.attempts = attempts
     state.shutoffPending = pending
-    if (attempts == 3) {
-        try {
-            sendNotification("Well pump ${reading} after the emergency shutoff. Check the pump switch.")
-        } catch (Exception e) {
-            logError("Notification failed: ${e.message}")
-        }
+    String action = shutoffResendAction(attempts, SHUTOFF_MAX_ATTEMPTS, SHUTOFF_SLOW_RESEND_MINUTES)
+    if (action == "wait") return
+    if (action == "slow-first") {
+        logError("Pump ${reading} after ${SHUTOFF_MAX_ATTEMPTS} off commands. Sending off every ${SHUTOFF_SLOW_RESEND_MINUTES} minutes until it reads off.")
+    } else if (action == "send") {
+        logWarn("Pump ${reading} after the emergency shutoff. Sending off again (attempt ${attempts} of ${SHUTOFF_MAX_ATTEMPTS}).")
+    } else if (action == "slow-log") {
+        logWarn("Pump ${reading} after the emergency shutoff. Sending off again (attempt ${attempts}).")
     }
+    sendPumpOff()
+    if (attempts == 3) {
+        sendNotification("Well pump ${reading} after the emergency shutoff. Check the pump switch.")
+    }
+}
+
+// What the watchdog does at a given attempt (the first off is attempt 1): "send" (and log) up to the
+// cap; past it, a resend every slowEvery attempts: "slow-first" (log the error once), "slow-log" (one
+// warning an hour), "slow" (silent); "wait" in between.
+static String shutoffResendAction(int attempts, int maxAttempts, int slowEvery) {
+    if (attempts <= maxAttempts) return "send"
+    int past = attempts - maxAttempts
+    if (past % slowEvery != 0) return "wait"
+    if (past == slowEvery) return "slow-first"
+    return (past % 60 == 0) ? "slow-log" : "slow"
 }
 
 // Checks the time limit every minute while the pump runs. The one-shot emergencyShutoff job is
@@ -835,9 +852,8 @@ void rateHandler(Event evt) {
 
         long flowEnd = eventTimeMs(evt)
         BigDecimal volumeEnd = readVolume()
-        BigDecimal volumeBegin = (state.flowVolumeBegin ?: 0.0) as BigDecimal
-        BigDecimal volumeDelivered = volumeEnd - volumeBegin
-        if (volumeDelivered < 0) volumeDelivered = 0.0
+        BigDecimal volumeBegin = state.flowVolumeBegin as BigDecimal
+        BigDecimal volumeDelivered = volumeDelta(volumeBegin, volumeEnd)
 
         long durationMs = flowEnd - ((state.flowBeginTime ?: flowEnd) as long)
         BigDecimal durationSeconds = durationMs / 1000.0
@@ -882,14 +898,24 @@ private void appendToFlowCsvLog(long timestamp, BigDecimal durationSeconds, BigD
 
 // ==================== Volume and Flow ====================
 
+// null when the meter has no reading: a 0.0 there would count the meter's whole total as one
+// cycle's or one flow's volume.
 private BigDecimal readVolume() {
     if (!waterMeter || !waterMeterAttribute) return 0.0
     Object value = waterMeter.currentValue(waterMeterAttribute)
     if (value == null) {
         logWarn("Could not read '${waterMeterAttribute}' from ${waterMeter.displayName}")
-        return 0.0
+        return null
     }
     return value as BigDecimal
+}
+
+// The volume between two meter readings; 0 when either is missing or the meter went back.
+@CompileStatic
+static BigDecimal volumeDelta(BigDecimal begin, BigDecimal end) {
+    if (begin == null || end == null) return 0.0G
+    BigDecimal d = end - begin
+    return d < 0 ? 0.0G : d
 }
 
 // ==================== Statistics ====================
@@ -1478,7 +1504,7 @@ private void appendToCsvLog(long timestamp, BigDecimal durationSeconds, BigDecim
                              BigDecimal volumeAtStart, BigDecimal volumeAtEnd) {
     String fileName = csvFileName ?: "pumpCycles.csv"
     String dateStr = formatDate(timestamp)
-    String csvLine = "${dateStr},${durationSeconds},${coincidentFlow},${coincidentLpm},${volumeAtStart},${volumeAtEnd}\n"
+    String csvLine = "${dateStr},${durationSeconds},${coincidentFlow},${coincidentLpm},${volumeAtStart == null ? '' : volumeAtStart},${volumeAtEnd == null ? '' : volumeAtEnd}\n"
 
     appendCsvRow(fileName, "datetime,duration_s,coincident_flow_L,coincident_lpm,vol_at_start,vol_at_end\n", csvLine)
     logDebug("Appended pump cycle to ${fileName}")
@@ -1666,6 +1692,8 @@ private byte[] safeDownloadHubFile(String fileName) {
         } catch (AccessDeniedException ex) {
             logWarn("Failed to download ${fileName}: ${ex.message}. Retrying (${i} / 3) ...")
             pauseExecution(500)
+        } catch (NoSuchFileException ex) {
+            return null   // not written yet (thrown from 2.5.3.105; earlier firmware returns null)
         }
     }
     logError("Failed to download ${fileName} after 3 attempts")
@@ -1794,11 +1822,11 @@ private String getStatusText() {
     if (pumpSwitch) {
         Object rawPower = pumpSwitch.currentValue("power")
         String powerLabel = rawPower != null ? "${rawPower as BigDecimal}W" : "—"
-        status.append("<br/><small>Pump: ${pumpSwitch.displayName} (${powerLabel})</small><br/>")
+        status.append("<br/><small>Pump: ${esc(pumpSwitch.displayName)} (${powerLabel})</small><br/>")
     }
     if (waterMeter) {
         Object currentVolume = waterMeter.currentValue(waterMeterAttribute ?: "volume")
-        status.append("<small>Meter: ${waterMeter.displayName} (${currentVolume}L)</small><br/>")
+        status.append("<small>Meter: ${esc(waterMeter.displayName)} (${esc(currentVolume)}L)</small><br/>")
     }
 
     return status.toString()
@@ -1826,6 +1854,10 @@ private void sendNotification(String message) {
 }
 
 // ==================== Utilities ====================
+
+// HTML-escapes text for paragraph content and single-quoted attributes.
+@CompileStatic
+static String esc(Object s) { s == null ? '' : s.toString().replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;').replace("'", '&#39;') }
 
 /**
  * Derive tank usage (between-cycle consumption) from adjacent history entries.
