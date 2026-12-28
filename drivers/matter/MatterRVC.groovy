@@ -24,6 +24,7 @@
 
 import groovy.json.JsonOutput
 import groovy.transform.Field
+import java.util.concurrent.ConcurrentHashMap
 
 @Field static final String CODE_VERSION = '0.1.0'
 
@@ -66,6 +67,11 @@ import groovy.transform.Field
 
 // Seconds to wait for SelectAreasResponse before reading SelectedAreas back instead.
 @Field static final int SELECT_TIMEOUT_S = 6
+
+// The room clean waiting for the robot to confirm its selection, keyed by device id. In memory, not in state:
+// every driver method saves the whole state when it ends, so a parse() overlapping the command could wipe it.
+// A code push or reboot during the wait drops it, and the clean is not started.
+@Field static final ConcurrentHashMap<String, Map> PENDING_CLEAN = new ConcurrentHashMap<>()
 
 metadata {
     definition(name: 'Matter RVC with Service Area', namespace: 'iamtrep', author: 'pj',
@@ -117,6 +123,8 @@ void installed() {
     configure()
 }
 
+void uninstalled() { PENDING_CLEAN.remove(device.id.toString()) }
+
 void updated() {
     logCfg 'preferences saved'
     recordVersion()
@@ -132,6 +140,7 @@ void initialize() {
 
 void configure() {
     state.version = CODE_VERSION
+    state.remove('pendingClean')   // where earlier versions kept it
     if (debugEnable || traceEnable) runIn(1800, 'logsOff')
     logCfg 'reading attributes and subscribing'
     sendCommands([readAllCmd(), subscribeCmd()])
@@ -142,10 +151,11 @@ void refresh() {
     sendCommands([readAllCmd()])
 }
 
+// configure() records the version once it has re-read and re-subscribed.
 private void recordVersion() {
     if (state.version == CODE_VERSION) return
-    logVer "New version: ${CODE_VERSION} (was: ${state.version})"
-    state.version = CODE_VERSION
+    logVer "New version: ${CODE_VERSION} (was: ${state.version}); reconfiguring"
+    runIn(2, 'configure', [misfire: 'ignore'])
 }
 
 // ── Commands ──────────────────────────────────────────────────────────
@@ -227,37 +237,37 @@ void setCleanMode(String name) {
 }
 
 // SelectAreas, then ChangeToMode(Cleaning) once the robot accepts the selection.
-// The run waits in state.pendingClean until SelectAreasResponse (or a read-back of
+// The run waits in PENDING_CLEAN until SelectAreasResponse (or a read-back of
 // SelectedAreas, if no response is seen) confirms the selection.
 private void selectAreasThenClean(List<Long> ids, String label) {
     if (modeByTag(state.runModes, TAG_CLEANING) == null) {
         raiseError('no Cleaning run mode known; run Refresh')
         return
     }
-    state.pendingClean = [ids: ids, label: label, at: now(), readBack: false]
+    PENDING_CLEAN.put(device.id.toString(), [ids: ids, label: label, at: now(), readBack: false])
     sendCommands([selectAreasCmd(ids)])
     runIn(SELECT_TIMEOUT_S, 'selectAreasTimeout')
 }
 
 void selectAreasTimeout() {
-    Map p = state.pendingClean
+    String key = device.id.toString()
+    Map p = PENDING_CLEAN.get(key)
     if (!p) return
     if (!p.readBack) {
+        // replace() fails when the selection was confirmed or replaced meanwhile.
+        if (!PENDING_CLEAN.replace(key, p, p + [readBack: true])) return
         logSched 'no SelectAreasResponse seen; reading SelectedAreas back'
-        p.readBack = true
-        state.pendingClean = p
         sendCommands([matter.readAttributes([matter.attributePath(ep(), CL_AREA, 0x0002)])])
         runIn(SELECT_TIMEOUT_S, 'selectAreasTimeout')
         return
     }
-    state.remove('pendingClean')
+    if (!PENDING_CLEAN.remove(key, p)) return
     raiseError("robot did not confirm the room selection for ${p.label}; not started")
 }
 
-private void startPendingClean(String how) {
-    Map p = state.pendingClean
-    if (!p) return
-    state.remove('pendingClean')
+private void startPendingClean(Map p, String how) {
+    // Only the caller that removes the selection starts the clean.
+    if (!p || !PENDING_CLEAN.remove(device.id.toString(), p)) return
     unschedule('selectAreasTimeout')
     // A selection older than both timeouts lost its timeout job; starting it now would surprise
     // (ARCHITECTURE.md, Shared hub resources, rule 4).
@@ -266,6 +276,10 @@ private void startPendingClean(String how) {
         return
     }
     Integer cleaning = modeByTag(state.runModes, TAG_CLEANING)
+    if (cleaning == null) {
+        raiseError("no Cleaning run mode known any more; ${p.label} not started")
+        return
+    }
     logDebug "selection confirmed (${how}); starting ${p.label}"
     sendCommands([changeModeCmd(CL_RUN_MODE, cleaning)])
 }
@@ -443,9 +457,9 @@ private void handleArea(int attr, value) {
             emitSelected()
             // The hub does not pass invoke responses to the driver, so SelectAreasResponse never
             // arrives: the pushed (or read-back) SelectedAreas report is the confirmation.
-            Map p = state.pendingClean
+            Map p = PENDING_CLEAN.get(device.id.toString())
             if (p && (p.ids as List).collect { it as Long }.sort() == ids.collect { it as Long }.sort()) {
-                startPendingClean(p.readBack ? 'SelectedAreas read-back' : 'SelectedAreas report')
+                startPendingClean(p, p.readBack ? 'SelectedAreas read-back' : 'SelectedAreas report')
             }
             break
         case 0x0003:
@@ -463,7 +477,12 @@ private void handleArea(int attr, value) {
             }
             break
         case 0xFFFB:
-            if (value instanceof List) state.areaAttrs = value
+            if (value instanceof List) {
+                List<Integer> before = areaOptionalAttrs()
+                state.areaAttrs = value
+                // configure() subscribes before this list first arrives: add CurrentArea and Progress once listed.
+                if (!before.containsAll(areaOptionalAttrs())) sendCommands([subscribeCmd()])
+            }
             break
     }
 }
@@ -513,10 +532,9 @@ private void handleInvokeResponse(String description) {
     if (cluster == CL_AREA && cmd == 0x01) {
         String s = SELECT_AREAS_STATUS[status] ?: "status ${status}"
         if (status == 0) {
-            startPendingClean('SelectAreasResponse')
+            startPendingClean(PENDING_CLEAN.get(device.id.toString()), 'SelectAreasResponse')
         } else {
-            Map p = state.pendingClean
-            state.remove('pendingClean')
+            Map p = PENDING_CLEAN.remove(device.id.toString())
             unschedule('selectAreasTimeout')
             raiseError("room selection${p ? " for ${p.label}" : ''} refused: ${s}${text ? " (${text})" : ''}")
         }
