@@ -95,7 +95,7 @@ Map mainPage() {
                 paragraph "Included sensors: ${state.includedSensors?.size() ?: 0} of ${inputSensors.size()}"
                 if (state.excludedSensors?.size() > 0) {
                     List<String> excludedLinks = inputSensors.findAll { it.id.toString() in state.excludedSensors }.collect {
-                        "<a href='/device/edit/${it.id}' target='_blank'>${it.getLabel()}</a>"
+                        "<a href='/device/edit/${it.id}' target='_blank'>${esc(it.getLabel() as String)}</a>"
                     }
                     paragraph "<span style='color:var(--hubitat-warning-color, #8a5a00)'><b>Excluded sensors:</b> ${excludedLinks.join(', ')}</span>"
                 }
@@ -480,9 +480,14 @@ private void sampleActivity() {
     if (changed) state.sensors = all
 }
 
+String esc(String s) {
+    if (s == null) return ""
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("'", "&#39;").replace('"', "&quot;")
+}
+
 private Long limitFor(String id) {
     Map s = ((state.sensors ?: [:]) as Map)[id] as Map
-    Long fallbackMs = ((excludeAfter ?: 60) as Long) * 60000L
+    Long fallbackMs = ((excludeAfter != null ? excludeAfter : 60) as Long) * 60000L
     return quietLimitMs((s?.gaps ?: []) as List, fallbackMs, QUIET_FLOOR_MIN * 60000L, MIN_GAPS)
 }
 
