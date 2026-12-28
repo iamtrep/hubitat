@@ -49,5 +49,9 @@ check('connect: one responder on with a device listed connects') {
     drv.responderActive(true, ['12'], false, []) && drv.responderActive(false, ['12'], true, ['13']) && !drv.responderActive(false, ['12'], true, [])
 }
 
+check('raw endpoint: written as 0x-prefixed hex, 11 as 0x0B') {
+    drv.rawEp(1) == '0x01' && drv.rawEp(11) == '0x0B' && drv.rawEp(242) == '0xF2'
+}
+
 println "${passed} passed, ${failed} failed"
 System.exit(failed ? 1 : 0)

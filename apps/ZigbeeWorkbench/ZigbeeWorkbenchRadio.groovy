@@ -199,7 +199,7 @@ void updated() {
     unschedule()
     Long ends = sessionEnds[device.id.toString()]
     disconnectSocket()
-    if (debugEnable) runIn(1800, "logsOff", [overwrite: true])
+    recordVersionAndLogsOff()
     if (sessionActive(ends, now())) {
         scheduleSessionEnd(ends)
         queueConnect()
@@ -208,21 +208,26 @@ void updated() {
 
 void initialize() {
     logCfg "initialize v${CODE_VERSION}"
+    recordVersionAndLogsOff()
+    // Runs at boot through the Initialize capability: no socket survives a reboot, and none opens
+    // until the next session. Initialize pressed by hand also ends the session, so close any open socket.
+    String id = device.id.toString()
+    dropCounts.remove(id)
+    unschedule("sessionTimeout")
+    sessionEnds.remove(id)
+    state.remove("sessionEnds")
+    disconnectSocket()
+    sendEvent(name: "sessionEnds", value: "none")
+}
+
+// Shared by updated() and initialize(): Save keeps a running session, a boot or Initialize ends it,
+// and both record the code version so afterReload() does not rerun updated() after every later push.
+private void recordVersionAndLogsOff() {
     if (state.version != CODE_VERSION) {
         logVer "New version: ${CODE_VERSION} (was: ${state.version})"
         state.version = CODE_VERSION
     }
     if (settings?.debugEnable) runIn(1800, "logsOff", [overwrite: true])
-    // Runs at boot through the Initialize capability: no socket survives a reboot, and none opens
-    // until the next session.
-    String id = device.id.toString()
-    dropCounts.remove(id)
-    unschedule("connectSocket")
-    unschedule("sessionTimeout")
-    sessionEnds.remove(id)
-    state.remove("sessionEnds")
-    setStatus("disconnected")
-    sendEvent(name: "sessionEnds", value: "none")
 }
 
 void uninstalled() {
@@ -339,7 +344,8 @@ private void setStatus(String v) {
 }
 
 private void queueConnect() {
-    runInMillis(connectDelayMs(ownCloseAt[device.id.toString()], now()), "connectSocket", [overwrite: true])
+    // must run: a lost connect leaves the session's requests failing until it ends
+    runInMillis(connectDelayMs(ownCloseAt[device.id.toString()], now()), "connectSocket", [overwrite: true, misfire: "ignore"])
 }
 
 void connectSocket() {
@@ -410,7 +416,7 @@ private void handleDrop(String reason, String detail) {
     if (drops == DROPS_BEFORE_WARN) logWarn m + "; later attempts log at debug level"
     else if (drops < DROPS_BEFORE_WARN) logCfg m
     else logNet m
-    runIn(delay, "connectSocket", [overwrite: true])
+    runIn(delay, "connectSocket", [overwrite: true, misfire: "ignore"])
     // unknown after a code push: tell the app anyway, which does nothing when nothing is pending
     Set<String> w = watchSet()
     if (w != null && w.isEmpty()) return

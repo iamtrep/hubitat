@@ -38,7 +38,7 @@ String method(String text, String name) {
 }
 
 List<String> names = ['scheduleSweep', 'sweepPending', 'expireOverdue', 'failAllPending', 'flushRadio',
-                      'radioDown', 'putResult', 'interviewSweep']
+                      'radioDown', 'putResult', 'interviewSweep', 'initialize']
 // The app-level constants the glue uses, taken from their @Field lines in the shipped source.
 String consts = ['BACKSTOP_GRACE_MS', 'REPLY_TIMEOUT_MS', 'RADIO_DRIVER'].collect { String c ->
     def m = (src =~ /(?m)^@Field static final .* ${c} = .*$/)
@@ -61,7 +61,13 @@ ${consts}
 @Field Object radio = null
 long now() { return clock }
 void runInMillis(long ms, String fn) { scheduled << [ms: ms, fn: fn] }
-void checkVersion() { }
+void checkVersion(boolean reinit = true) { }
+@Field boolean debugEnable = false
+@Field Object location = null
+void ensureRadio() { }
+void syncTargets() { }
+void subscribe(Object src, String evt, String fn) { }
+void runIn(long s, String fn) { scheduled << [s: s, fn: fn] }
 void logWarn(String s) { logs << s }
 void logDebug(String s) { logs << s }
 void logError(String s) { logs << s }
@@ -125,6 +131,15 @@ reset()
 app.state.pending = ['A:6:01': req('A', [sent: true, deadline: 1000100L])]
 app.scheduleSweep()
 check('delay never drops below 500 ms') { app.scheduled[0].ms == 500L }
+
+// ---- initialize after a Save ----
+reset()
+app.state.pending = ['A:6:01': req('A', [sent: true, deadline: 1010000L])]
+app.state.sweepAt = 1004000L   // a sweep that updated() has just unscheduled
+app.initialize()
+check('initialize re-arms the sweep for requests pending at a Save') {
+    app.scheduled.any { it.fn == 'sweepPending' } && app.state.sweepAt == 1010200L
+}
 
 // ---- expireOverdue / sweepPending ----
 reset()

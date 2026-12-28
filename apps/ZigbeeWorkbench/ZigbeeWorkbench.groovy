@@ -2089,6 +2089,8 @@ void initialize() {
     subscribe(location, "systemStart", "systemStartHandler")
     state.remove("monitorPolls")
     state.watchSent = null
+    // updated() unscheduled the sweep; a recent sweepAt would stop scheduleSweep() from arming it again
+    state.remove("sweepAt")
     if (state.pending) flushRadio()
 }
 

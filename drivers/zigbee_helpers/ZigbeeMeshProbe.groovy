@@ -102,12 +102,15 @@ private String buildZdoFrame(String addr, String clusterHex, int startIndex) {
 }
 
 void readAttributes(String addr, String endpoint, String cluster, String attrs, String mfgCode = null) {
-    String ids = attrs.split(",").collect { String a -> littleEndian(a.trim()) }.join(" ")
-    sendZclGlobal(addr, endpoint, cluster, "00", ids, mfgCode)
+    List<String> ids = attrs.split(",").collect { String a -> littleEndian(a) }
+    if (ids.contains(null)) { logError "attribute ids must be 1 to 4 hex digits, with or without 0x: ${attrs}"; return }
+    sendZclGlobal(addr, endpoint, cluster, "00", ids.join(" "), mfgCode)
 }
 
 void discoverAttributes(String addr, String endpoint, String cluster, String startAttr = "0000", String mfgCode = null) {
-    sendZclGlobal(addr, endpoint, cluster, "0C", "${littleEndian(startAttr ?: '0000')} FF", mfgCode)
+    String start = littleEndian(startAttr ?: '0000')
+    if (start == null) { logError "start attribute must be 1 to 4 hex digits, with or without 0x: ${startAttr}"; return }
+    sendZclGlobal(addr, endpoint, cluster, "0C", "${start} FF", mfgCode)
 }
 
 // ZCL global command frame: frame control (0x04 adds the manufacturer code), sequence 00,
@@ -115,15 +118,21 @@ void discoverAttributes(String addr, String endpoint, String cluster, String sta
 private void sendZclGlobal(String addr, String endpoint, String cluster, String cmdId, String payload, String mfgCode) {
     checkVersion()
     String ep = endpoint ?: "01"
-    String header = mfgCode ? "04 ${littleEndian(mfgCode)} 00" : "00 00"
+    String mfg = mfgCode ? littleEndian(mfgCode) : null
+    if (mfgCode && mfg == null) { logError "manufacturer code must be 1 to 4 hex digits, with or without 0x: ${mfgCode}"; return }
+    String header = mfgCode ? "04 ${mfg} 00" : "00 00"
     String frame = "he raw 0x${addr} 1 0x${ep} 0x${cluster} {${header} ${cmdId} ${payload}}"
     sendHubCommand new hubitat.device.HubMultiAction([frame], hubitat.device.Protocol.ZIGBEE)
     logCmd "ZCL 0x${cmdId} cluster 0x${cluster} → ${addr}/${ep}: ${frame}"
 }
 
+// "119C", "0x119C" or "1" to its two bytes little-endian ("9C 11"); null for anything else.
 @CompileStatic
 private static String littleEndian(String hex4) {
-    String h = hex4.padLeft(4, "0")
+    String h = hex4?.trim() ?: ""
+    if (h.toLowerCase().startsWith("0x")) h = h.substring(2)
+    if (!(h ==~ /[0-9A-Fa-f]{1,4}/)) return null
+    h = h.padLeft(4, "0")
     return "${h.substring(2, 4)} ${h.substring(0, 2)}"
 }
 

@@ -42,7 +42,7 @@ metadata {
         capability 'Configuration'
         capability 'Refresh'
 
-        attribute 'wsStatus', 'enum', ['disconnected', 'connecting', 'connected', 'failed']
+        attribute 'wsStatus', 'enum', ['disconnected', 'connecting', 'connected', 'failed', 'idle']
 
         command 'reconnect', [[name: 'Force a WebSocket reconnect']]
     }
@@ -122,7 +122,7 @@ void initialize() {
             "allowedIds=${c.ota}"
 
     if (responderActive(settings?.enableTimeResponder != false, (List) c.time, settings?.enableOtaResponder != false, (List) c.ota)) {
-        runIn(2, 'connectZigbeeLogSocket', [overwrite: true])
+        runIn(2, 'connectZigbeeLogSocket', [overwrite: true, misfire: 'ignore'])
     } else {
         // Nothing to answer: keep off the hub's Zigbee message stream.
         logCfg "no responder has devices listed; not connecting"
@@ -179,7 +179,7 @@ private ConcurrentHashMap<String, Boolean> ws() {
 void reconnect() {
     logCmd 'reconnect requested'
     disconnectZigbeeLogSocket()
-    runIn(2, 'connectZigbeeLogSocket', [overwrite: true])
+    runIn(2, 'connectZigbeeLogSocket', [overwrite: true, misfire: 'ignore'])
 }
 
 // ══════════════════════════════════════════════════════════════════════════
@@ -218,7 +218,8 @@ private void scheduleZigbeeLogSocketReconnect() {
     // put() returns the previous value, so only one caller schedules the reconnect.
     if (ws().put('reconnectPending', true) == true) return
     logWarn 'reconnect in 10s'
-    runIn(10, 'connectZigbeeLogSocket', [overwrite: true])
+    // must run: a lost reconnect leaves the socket closed, and reconnectPending blocks every later one
+    runIn(10, 'connectZigbeeLogSocket', [overwrite: true, misfire: 'ignore'])
 }
 
 void webSocketStatus(String status) {
@@ -272,6 +273,14 @@ static boolean wantsFrame(String json) {
 @CompileStatic
 static boolean responderActive(boolean timeOn, List timeIds, boolean otaOn, List otaIds) {
     return (timeOn && timeIds != null && !timeIds.isEmpty()) || (otaOn && otaIds != null && !otaIds.isEmpty())
+}
+
+// An endpoint for an `he raw` command, in the 0x-prefixed hex the platform's own helpers write
+// (`he raw 0x<dni> 0x01 0x<ep> ...`). Endpoints are hex: written in decimal, 0x0B would go out as `11`,
+// which the hub may read as 0x11.
+@CompileStatic
+static String rawEp(int ep) {
+    return String.format('0x%02X', ep & 0xFF)
 }
 // ==== Frame filter end ====
 
@@ -457,7 +466,7 @@ private void sendTimeClusterResponse(String srcDniHex, String zclSeq, List<Integ
     }
 
     String payload = sb.toString()
-    List<String> cmds = ["he raw 0x${srcDniHex} ${responseSrcEp} ${responseDstEp} 0x000A {${payload}} {0x0104}"]
+    List<String> cmds = ["he raw 0x${srcDniHex} ${rawEp(responseSrcEp)} ${rawEp(responseDstEp)} 0x000A {${payload}} {0x0104}"]
     String epochLabel = useUnixEpoch ? '1970' : '2000'
     logCmd "Time response → 0x${srcDniHex}: seq=0x${zclSeq}, epoch=${epochLabel}, time=${timeBase}, TZ=${tzOffsetSec}s, DST=${dstSec}s"
     logDebug "Time response payload: ${payload}"
@@ -551,7 +560,7 @@ private void sendOtaNoImageResponse(String srcDniHex, String zclSeq, Integer src
     int responseSrcEp = dstEp
     int responseDstEp = srcEp
     String payload = "09 ${zclSeq} 02 98 ${mfrLE} ${typeLE} ${verLE} FF FF FF FF"
-    List<String> cmds = ["he raw 0x${srcDniHex} ${responseSrcEp} ${responseDstEp} 0x0019 {${payload}} {0x0104}"]
+    List<String> cmds = ["he raw 0x${srcDniHex} ${rawEp(responseSrcEp)} ${rawEp(responseDstEp)} 0x0019 {${payload}} {0x0104}"]
     logCmd "OTA response → 0x${srcDniHex}: seq=0x${zclSeq}, status=0x98 NO_IMAGE_AVAILABLE"
     logDebug "OTA response payload: ${payload}"
     sendHubCommand(new hubitat.device.HubMultiAction(cmds, hubitat.device.Protocol.ZIGBEE))
