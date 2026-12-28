@@ -7,8 +7,9 @@ app to its outputs (test-log-monitor-e2e.sh runs this; the rig is spec-log-monit
 The test reads only what the app produced: the Notification Capture's events, the File
 Manager file and the app's saved counters, never the log socket. Every case waits on a
 barrier (a counter, a notification, a file row) with a timeout that fails it. A claim that
-something does not happen is checked only on a sim, once the app's counters show every line
-of the case handled; a hub case checks only what arrived. Lines go out one at a time, far
+something does not happen is checked only on a target that says when it has finished its work
+(a clock that moves the target's time, behavior_harness.extension), once the app's counters show
+every line of the case handled; a hub case checks only what arrived. Lines go out one at a time, far
 below the hub's lossless rate.
 
 The lines are warn and info, never error: another hub's Log Monitor may watch this hub through
@@ -26,7 +27,6 @@ import subprocess
 import sys
 import threading
 import time
-import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -39,7 +39,6 @@ EMIT, EMIT2, NOTIFY = "zz LM Emitter", "zz LM Emitter 2", "zz LM Notify"
 FILE = "zz-lm-e2e.csv"
 FILE_DEDUPE = "zz-lm-e2e-dedupe.csv"
 FILE_OWN = "zz-lm-e2e-own.csv"
-FILE_BURST = "zz-lm-e2e-burst.csv"
 FILE_SIZE = "zz-lm-e2e-size.csv"
 NOTIFY_LABEL = "e2e notify & it's <ok>"
 # The app saves its counts when a notification, incident or POST backoff changes, else once a minute:
@@ -67,9 +66,12 @@ class Post(BaseHTTPRequestHandler):
 class E2E:
     def __init__(self, t, rig, post_read=None):
         self.t, self.rig = t, rig
-        self.sim = rig.hub_ip.startswith("127.0.0.1")
-        # On a sim (rig.clock.is_sim) the waits below move the sim's clock instead of sleeping; on a hub they sleep.
+        # A target on this machine can reach a server the test starts here.
+        self.local = rig.hub_ip.split(":")[0] in ("127.0.0.1", "localhost")
+        # The waits below sleep on a hub; a clock that moves the target's time moves it instead.
         self.clock = rig.clock
+        # Such a target says when it is idle, so "this did not happen" can be checked.
+        self.exact = rig.clock.moves_time
         self.ids = {}
         self.post_read = post_read
 
@@ -130,10 +132,10 @@ class E2E:
 
     def _poll(self, probe, timeout, interval):
         """probe() until true or `timeout` passed on the target's clock. A hub sleeps `interval` between
-        reads; a sim reads once it is idle, then jumps its clock to the next due job (nothing in flight,
-        so nothing changes before it)."""
+        reads; a clock that moves the target's time reads once the target is idle, then jumps to the next
+        due job (nothing in flight, so nothing changes before it)."""
         c = self.clock
-        if not c.is_sim:
+        if not c.moves_time:
             deadline = time.time() + timeout
             while True:
                 got = probe()
@@ -182,18 +184,11 @@ class E2E:
                     return int(g.group(1)) if g else 0
         return 0
 
-    def sim_faults(self, rules):
-        req = urllib.request.Request(f"http://{self.rig.hub_ip}/sim/logsocket-faults", data=json.dumps({"rules": rules}).encode(),
-                                     headers={"Content-Type": "application/json"})
-        with self.rig.opener.open(req, timeout=10) as r:
-            if r.status != 200:
-                bh.die(f"the sim refused the socket faults: {r.status}")
-
     def notified(self, needle, timeout=30):
         return self.wait(f"a notification with {needle!r}", lambda: [m for m in self.notifications() if needle in (m or "")], timeout)
 
     def post_bodies(self):
-        """The bodies POSTed so far: the local server's on a sim, else what --post-read prints."""
+        """The bodies POSTed so far: the local server's, else what --post-read prints."""
         if not self.post_read:
             return list(Post.bodies)
         r = subprocess.run(shlex.split(self.post_read), capture_output=True, text=True, timeout=60)
@@ -313,7 +308,7 @@ def main(argv):
                                    "fOutputLog": True, "fLogFile": FILE_SIZE})
     server = None
     fp = None
-    if e.sim and not post_url:
+    if e.local and not post_url:
         server = HTTPServer(("127.0.0.1", 0), Post)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         post_url = f"http://127.0.0.1:{server.server_port}/lm"
@@ -327,7 +322,7 @@ def main(argv):
     own0 = e.count("e.ownLine")
 
     t.section("Pipeline ready")
-    # The bridge connects 60 s after a hub start (a fresh sim has just started), and a filter save
+    # The bridge connects 60 s after a hub start (the target may have just started), and a filter save
     # makes it fetch the watched levels again. Each try logs a new line, until one reaches the file.
     t.ok(f"a warm-up line reached the file (try {e.warm_up('w')})")
 
@@ -352,7 +347,7 @@ def main(argv):
     e.emit(EMIT, "warn", f"{tag(5)} after the skipped ones")
     if e.notified(tag(5)) and e.row(tag(5)):
         t.ok("a line after the excluded ones is handled")
-    if e.sim:
+    if e.exact:
         if e.settled(every) is not None:
             if any(tag(3) in (m or "") for m in e.notifications()):
                 t.fail("an excluded pattern was notified")
@@ -413,7 +408,7 @@ def main(argv):
     e.emit(EMIT, "warn", f"{tag('D1')} repeated")
     if e.row(tag("D1"), FILE_DEDUPE) and e.wait("the repeat to be held back", lambda: e.count(f"f:{fd}:limitedDropped") > held0, COUNT_WAIT):
         t.ok("a repeat inside the dedupe window is held back")
-        if e.sim and e.settled(every) is not None:
+        if e.exact and e.settled(every) is not None:
             n = sum(1 for r in e.file_rows(FILE_DEDUPE) if r and tag("D1") in r[-1])
             if n == 1 and e.count(f"f:{fd}:limitedDropped") == held0 + 1:
                 t.ok("it reaches the file once")
@@ -430,7 +425,7 @@ def main(argv):
     rig.maker_send(cap, "setFailing", ["false"])
     if e.wait("the app's own lines to be counted", lambda: e.count("e.ownLine") > own0, COUNT_WAIT):
         t.ok("the app's own lines are left out before any filter")
-    if e.sim and e.settled(every) is not None:
+    if e.exact and e.settled(every) is not None:
         if e.count(f"f:{fn}:loopGuarded") != guarded0 + 1:
             t.fail(f"{e.count(f'f:{fn}:loopGuarded') - guarded0} lines loop guarded, not 1")
         own_rows = [r for r in e.file_rows(FILE_OWN) if r and f"LMT{RUN}" in r[-1]]
@@ -463,7 +458,7 @@ def main(argv):
         t.ok("repeats held back by dedupe still count in their incident")
         if e.wait("the incident to count 3", lambda: e.incident_count(fi) >= 3, COUNT_WAIT):
             t.ok("the incident counts every occurrence")
-        if e.sim and e.settled(every) is not None:
+        if e.exact and e.settled(every) is not None:
             n = sum(1 for m in e.notifications() if (m or "").startswith("e2e incident: ") and tag("I1") in m)
             if n == 1 and e.incident_count(fi) == 3:
                 t.ok("the incident sent one notification")
@@ -491,55 +486,10 @@ def main(argv):
                 t.fail(f"the file is {size} bytes and its first row is {'kept' if first else 'gone'}")
         rig.app_settings({"logFileMaxKb": 512})
 
-    if e.sim:
-        t.section("A burst with no rate limit (sim)")
-        fb = e.add_filter("e2e burst", {"fLevels": ["warn"], "fDeviceIds": em, "fIncludePattern": f"{tag(14)} ",
-                                        "fOutputLog": True, "fLogFile": FILE_BURST})
-        every.append(fb)
-        if not rig.maker_send(em, "logLines", ["warn", f"{tag(14)} burst", 40]):
-            t.fail("logLines refused")
-        rows = e.wait("40 burst rows", lambda: (lambda r: r if len(r) >= 40 else None)(
-            [r for r in e.file_rows(FILE_BURST) if r and f"{tag(14)} " in r[-1]]))
-        if rows and e.settled(every) is not None:
-            got = sorted(int(r[-1].rsplit("#", 1)[1]) for r in e.file_rows(FILE_BURST) if r and f"{tag(14)} " in r[-1])
-            if got == list(range(1, 41)):
-                t.ok("40 lines logged at once with no rate limit each reach the file once")
-            else:
-                t.fail(f"burst rows: {got}")
-
-        t.section("A dropped line and a socket close (sim)")
-        gaps0 = e.gaps()
-        own_dev0 = e.bridge_count("ownDevice")
-        e.sim_faults([{"match": tag(8), "action": "drop"}, {"match": tag(9), "action": "close", "times": 1}])
-        e.emit(EMIT, "warn", f"{tag(8)} dropped on the socket")
-        e.emit(EMIT, "warn", f"{tag(9)} closes the socket")
-        # The bridge reconnects on its own; each try logs a new line, until one is notified.
-        back = None
-        for k in range(30):
-            e.emit(EMIT, "warn", f"{tag('r' + str(k))} after the close")
-            back = e.wait_quiet(lambda: [m for m in e.notifications() if f"LMT{RUN}-r" in (m or "")], 2)
-            if back:
-                break
-        e.sim_faults([])
-        if not back:
-            t.fail("no line came through within 60 s of the socket close: the bridge did not reconnect")
-        elif e.settled(every) is not None:
-            sent = e.notifications()
-            lost = [n for n in (8, 9) if any(f"{tag(n)} " in (m or "") for m in sent)]
-            twice = [n for n in (1, 5, 6, 7) if sum(f"{tag(n)} " in (m or "") for m in sent) != 1]
-            if lost:
-                t.fail(f"lines the socket never sent were notified: {lost}")
-            elif twice:
-                t.fail(f"lines not notified exactly once across the break: {twice}")
-            else:
-                t.ok("across a dropped line and a socket close, nothing is notified twice and nothing invented")
-            if e.wait("the bridge's own line after the reconnect to be left out",
-                      lambda: e.bridge_count("ownDevice") > own_dev0, COUNT_WAIT):
-                t.ok("the bridge leaves out its own device's line (WebSocket connected)")
-            if e.gaps() == gaps0 + 1:
-                t.ok("the close shows on the main page as one more gap")
-            else:
-                t.fail(f"the main page shows {e.gaps()} gaps, not {gaps0 + 1}")
+    # Cases a caller adds for a target it controls (behavior_harness.extension).
+    more = getattr(bh.extension(), "log_monitor_e2e_cases", None)
+    if more:
+        more(e, t, rig, every, sys.modules[__name__])
 
     if fp:
         t.section("POST URL with encryption off, then back on")

@@ -7,8 +7,7 @@
  Logs the line a test asks for, at the level it asks for, so a behavior test of a log
  consumer (Log Monitor) controls exactly what the hub logs. The two characters \n in a message
  become a line break (a Maker API argument can't carry one). logLines writes count lines in
- one execution, each ending in " #<n>", n from 1: a burst, for sim runs (on a hub a
- burst is lossy on the log socket).
+ one execution, each ending in " #<n>", n from 1: a burst (lossy on a hub's log socket).
 */
 
 import groovy.transform.Field

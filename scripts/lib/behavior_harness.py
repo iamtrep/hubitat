@@ -24,7 +24,6 @@ before each step) show which verdicts depend on time.
 from __future__ import annotations
 
 import datetime
-import html
 import http.cookiejar
 import json
 import os
@@ -109,53 +108,7 @@ def unexpected_logs(lines, allow_patterns):
     return [m for m in lines if not any(r.search(m.get("msg") or "") for r in allowed)]
 
 
-def journal_signature(entry):
-    """What a capture frame of this journal entry carries, as a hashable key:
-    ("log", owner id, message) or ("event", device id, name, value). A text the
-    journal cut is kept as its prefix, marked by a trailing None."""
-    def text(s):
-        s = "null" if s is None else str(s)
-        return (s[:-1], None) if s.endswith("…") and len(s) > JOURNAL_TEXT_CAP else (s,)
-    if entry.get("kind") == "log":
-        owner = entry.get("app") if entry.get("app") is not None else entry.get("dev")
-        return ("log", int(owner or 0)) + text(entry.get("msg"))
-    return ("event", int(entry.get("dev") or 0), str(entry.get("name"))) + text(entry.get("value"))
-
-
-def frame_matches(sig, frame):
-    """Whether a capture frame (log or event) is the one `sig` describes."""
-    if sig[0] == "log":
-        if int(frame.get("id") or 0) != sig[1]:
-            return False
-        got = html.unescape(frame.get("msg") or "")
-        rest = sig[2:]
-    else:
-        if int(frame.get("deviceId") or 0) != sig[1] or str(frame.get("name")) != sig[2]:
-            return False
-        got = str(frame.get("value"))
-        rest = sig[3:]
-    return got.startswith(rest[0]) if len(rest) == 2 else got == rest[0]
-
-
-def missing_frames(entries, frames):
-    """Journal entries (log and event) with no capture frame yet, counting
-    repeats: three identical lines need three frames. Returns their signatures."""
-    need = {}
-    for e in entries:
-        s = journal_signature(e)
-        need[s] = need.get(s, 0) + 1
-    missing = []
-    for s, n in need.items():
-        have = sum(1 for f in frames if frame_matches(s, f))
-        if have < n:
-            missing.append(s)
-    return missing
-
-
-# ── Time: one place decides whether the target is a hub or a sim ─────────
-
-JOURNAL_TEXT_CAP = 500      # the sim journal cuts longer texts and ends them with "…"
-
+# ── Time: one place decides how time passes on the target ────────────────
 
 def parse_force(value):
     """BEHAVIOR_FORCE: None, ("fast", 0) or ("late", N)."""
@@ -170,7 +123,7 @@ def parse_force(value):
 
 
 class _Forced:
-    """The forced timings (BEHAVIOR_FORCE), shared by both clocks:
+    """The base of every clock, and the forced timings (BEHAVIOR_FORCE):
     `fast` passes every declared wait and spacing as 0, `late:N` passes N s
     before each step. A case that ends on facts gives the same verdict in both."""
 
@@ -189,7 +142,7 @@ class WallClock(_Forced):
     """A real hub: time passes by sleeping, and nothing tells the test when the
     hub has finished, so a declared wait is slept in full and an await polls."""
 
-    is_sim = False
+    moves_time = False
 
     def __init__(self, sleep=time.sleep, now=time.time):
         self.sleep, self._now = sleep, now
@@ -213,160 +166,60 @@ class WallClock(_Forced):
     def sync_captures(self, mark, cap, evt_cap):
         return None
 
+    def handler_ran(self, mark, app_id, handler):
+        """None: this clock cannot say, and the caller reads the hub's job table."""
+        return None
 
-class SimClock(_Forced):
-    """A sim (GET /sim/info answers "sim": true). Nothing is slept:
 
-    - settle: GET /sim/idle, which returns once no work is in flight and no job
-      is due, so a read after it sees everything the steps before caused. It
-      answers the sim's time (`now`) and when its next job falls due (`nextDue`);
-    - pass_time(s): the time a hub test sleeps through passes on the sim's clock
-      (POST /sim/clock). The clock jumps to the next due job or the end of the
-      window, whichever comes first, and settles; then it reads nextDue again,
-      so timers due in the window run in order, each at its own time, and a
-      timer a fired job sets inside the window runs too. Code comparing now()
-      sees the same gap as on the hub;
-    - wait_change(limit): an await's poll. With nothing in flight, nothing can
-      change before the next job, so the clock jumps there (or to the limit);
-    - sync_captures: the capture sockets are read on other threads, so before
-      the case is judged every log line and event the journal holds after the
-      case's mark must have reached the captures.
+def extension():
+    """The caller's extension module, or None: the Python file BEHAVIOR_EXTENSION
+    names, else `behavior_extension.py` beside this file when the checkout has
+    one (it is not part of the repository; .gitignore lists it).
 
-    A spec's meaning is the same on both: every duration it declares passes on
-    the target's clock, on the hub by waiting, on the sim by moving the clock."""
-
-    is_sim = True
-    IDLE_GUARD_MS = 120000      # hang guards, never verdicts on a working sim
-    CAPTURE_GUARD_S = 30
-
-    def __init__(self, hub_ip, opener, t, sleep=time.sleep):
-        self.hub_ip, self.opener, self.t, self._sleep = hub_ip, opener, t, sleep
-
-    def _json(self, path, body=None, timeout=None):
-        url = f"http://{self.hub_ip}{path}"
-        req = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode())
-        if body is not None:
-            req.add_header("Content-Type", "application/json")
+    A caller that runs the tests against a target it controls can give the
+    harness a clock of its own: one that moves the target's time where a hub
+    test sleeps, and that knows when the target has finished its work. The
+    module may define `clock_for(hub, hub_ip, opener, t)`, returning such a
+    clock or None for a hub. A clock extends `_Forced` and provides what
+    `WallClock` does: now, pass_time, wait_change, settle, mark, sync_captures
+    and handler_ran, with `moves_time = True`. A test may look up further
+    hooks by name with getattr."""
+    global _EXTENSION
+    path = os.environ.get("BEHAVIOR_EXTENSION")
+    if not path:
+        beside = os.path.join(os.path.dirname(os.path.abspath(__file__)), "behavior_extension.py")
+        path = beside if os.path.isfile(beside) else None
+    if not path:
+        return None
+    if _EXTENSION is None or _EXTENSION[0] != path:
+        import importlib.util
+        sys.modules.setdefault("behavior_harness", sys.modules[__name__])
+        spec = importlib.util.spec_from_file_location("behavior_extension", path)
+        if spec is None or spec.loader is None:
+            die(f"extension {path!r} is not a Python file")
+        mod = importlib.util.module_from_spec(spec)
         try:
-            with self.opener.open(req, timeout=timeout or 30) as r:
-                return r.status, json.loads(r.read().decode())
-        except urllib.error.HTTPError as e:
-            try:
-                return e.code, json.loads(e.read().decode())
-            except ValueError:
-                return e.code, None
+            spec.loader.exec_module(mod)
+        except OSError as e:
+            die(f"extension {path!r}: {e}")
+        _EXTENSION = (path, mod)
+    return _EXTENSION[1]
 
-    def now(self):
-        """The sim's own time, in seconds."""
-        code, r = self._json("/sim/info")
-        if code != 200 or not r or r.get("now") is None:
-            self.t.fail(f"sim time unreadable (HTTP {code})")
-            return float("inf")
-        return r["now"] / 1000.0
 
-    def settle(self):
-        """Waits for idle; returns the idle answer (seq, now, nextDue), or None
-        after failing the case when the sim never goes idle."""
-        code, r = self._json(f"/sim/idle?timeout={self.IDLE_GUARD_MS}", timeout=self.IDLE_GUARD_MS / 1000 + 30)
-        if code != 200 or not r or r.get("now") is None:
-            pending = "; ".join(f"{p.get('kind')} {p.get('instance')} {p.get('method')} {p.get('ageMs')}ms"
-                                for p in (r or {}).get("pending") or [])[:300]
-            self.t.fail(f"sim not idle ({(r or {}).get('why', code)}): {pending}")
-            return None
-        return r
-
-    def _jump(self, r, end_ms):
-        """From an idle answer, moves the clock to the next due job or end_ms,
-        whichever is first, and settles. Returns the new idle answer."""
-        now, due = r["now"], r.get("nextDue")
-        to = end_ms if due is None or due > end_ms else due
-        code, _ = self._json("/sim/clock", {"advanceMs": max(int(to - now), 1)})
-        if code != 200:
-            self.t.fail(f"sim clock refused a move to {to} (HTTP {code})")
-            return None
-        return self.settle()
-
-    def pass_time(self, seconds):
-        r = self.settle()
-        if r is None:
-            return
-        end = r["now"] + int(round(float(seconds) * 1000))
-        while r is not None and r["now"] < end:
-            r = self._jump(r, end)
-
-    def wait_change(self, limit):
-        r = self.settle()
-        if r is not None and limit > 0:
-            self._jump(r, r["now"] + int(round(limit * 1000)))
-
-    def mark(self):
-        code, r = self._json("/sim/info")
-        return r.get("seq") if code == 200 and r else None
-
-    def journal(self, since, kinds="log,event", app=None):
-        out, nxt = [], since
-        while True:
-            code, r = self._json(f"/sim/journal?since={nxt}&kind={kinds}&limit=10000"
-                                 + (f"&app={app}" if app is not None else ""))
-            if code != 200 or not r:
-                self.t.fail(f"sim journal unreadable after {nxt} (HTTP {code})")
-                return None
-            out += r.get("entries") or []
-            if not r.get("entries") or r.get("next", nxt) == nxt:
-                return out
-            nxt = r["next"]
-
-    def sync_captures(self, mark, cap, evt_cap):
-        if mark is None:
-            self.t.fail("sim journal position unknown; captures not synchronised")
-            return
-        entries = self.journal(mark)
-        if entries is None:
-            return
-        logs = [e for e in entries if e.get("kind") == "log"]
-        evts = [e for e in entries if e.get("kind") == "event"]
-        deadline = time.time() + self.CAPTURE_GUARD_S
-        while True:
-            missing = missing_frames(logs, cap.messages) + missing_frames(evts, evt_cap.events)
-            if not missing or time.time() > deadline:
-                break
-            self._sleep(0.02)
-        if missing:
-            self.t.fail(f"captures lack {len(missing)} journal entr(ies) after {self.CAPTURE_GUARD_S}s, e.g. {missing[:2]}")
+_EXTENSION = None
 
 
 def clock_for(hub, hub_ip, opener, t):
-    """SimClock when the target is a sim, else WallClock. A config entry with
-    "sim": true, or a loopback address, is asked GET /sim/info; any other
-    address is a hub and is never asked. BEHAVIOR_WALL_CLOCK=1 runs a sim as a
-    hub is run (every wait slept), to compare the two. BEHAVIOR_FORCE sets the
-    forced timing on either (parse_force)."""
-    clock = _clock_for(hub, hub_ip, opener, t)
+    """The extension's clock for this target when it gives one (extension),
+    else WallClock. BEHAVIOR_FORCE sets the forced timing on either
+    (parse_force)."""
+    ext = extension()
+    make = getattr(ext, "clock_for", None)
+    clock = (make(hub, hub_ip, opener, t) if make else None) or WallClock()
     clock.force = parse_force(os.environ.get("BEHAVIOR_FORCE"))
     if clock.force:
         t.info(f"Forced timing: BEHAVIOR_FORCE={os.environ['BEHAVIOR_FORCE']}")
     return clock
-
-
-def _clock_for(hub, hub_ip, opener, t):
-    loopback = hub_ip.split(":")[0] in ("127.0.0.1", "localhost", "::1")
-    if not (hub.get("sim") or loopback):
-        return WallClock()
-    try:
-        with opener.open(f"http://{hub_ip}/sim/info", timeout=10) as r:
-            info = json.loads(r.read().decode())
-    except Exception:
-        info = None
-    is_sim = isinstance(info, dict) and info.get("sim") is True
-    if hub.get("sim") and not is_sim:
-        die(f"the hub config says {hub_ip} is a sim, but GET /sim/info does not answer as one")
-    if not is_sim:
-        return WallClock()
-    if os.environ.get("BEHAVIOR_WALL_CLOCK") == "1":
-        t.info("Sim: waits slept in full (BEHAVIOR_WALL_CLOCK=1)")
-        return WallClock()
-    t.info(f"Sim: waits end on GET /sim/idle; declared time passes on the sim's {info.get('clock', 'real')} clock")
-    return SimClock(hub_ip, opener, t)
 
 
 def walk_apps(entries, hits):
@@ -813,18 +666,16 @@ def _utc(stamp):
 
 
 class JobWatch:
-    """Whether an app's handler ran after the watch was made. On a sim: an
-    `exec.end` of that method in the journal. On a hub: statusJson
-    `scheduledJobs`, where a row's `prevRunTime` changes, or a one-shot row
+    """Whether an app's handler ran after the watch was made. A clock that
+    can say so is asked (handler_ran). On a hub: statusJson `scheduledJobs`, where a row's `prevRunTime` changes, or a one-shot row
     seen at the mark or a later read is gone once its time has passed. A
     one-shot set and run between two reads is not seen on a hub; mark that run
     with its log line or event instead."""
 
     def __init__(self, rig, clock, app_id, handler):
         self.rig, self.clock, self.app_id, self.handler = rig, clock, app_id, handler
-        if clock.is_sim:
-            self.seq = clock.mark()
-        else:
+        self.seq = clock.mark()
+        if not clock.moves_time:
             rows = self._rows()
             self.prev = {r.get("prevRunTime") for r in rows}
             self.seen = {r.get("nextRunTime") for r in rows if r.get("nextRunTime")}
@@ -834,11 +685,8 @@ class JobWatch:
         return [r for r in st.get("scheduledJobs") or [] if r.get("handler") == self.handler]
 
     def ran(self):
-        if self.clock.is_sim:
-            if self.seq is None:
-                return False
-            entries = self.clock.journal(self.seq, kinds="exec.end", app=self.app_id) or []
-            return any(e.get("method") == self.handler for e in entries)
+        if self.clock.moves_time:
+            return bool(self.clock.handler_ran(self.seq, self.app_id, self.handler))
         rows = self._rows()
         if any(r.get("prevRunTime") and r.get("prevRunTime") not in self.prev for r in rows):
             return True
@@ -853,8 +701,8 @@ class JobWatch:
 
 
 class Mark:
-    """Where a step or a case counts from: both captures' positions, the sim
-    journal's, and for an await what it watches as it stood then."""
+    """Where a step or a case counts from: both captures' positions, the
+    clock's own mark, and for an await what it watches as it stood then."""
 
     def __init__(self, caps, clock, rig=None, a=None):
         self.pos = caps.position() if caps is not None else None
@@ -892,7 +740,7 @@ def await_step(a, kind, rig, t, clock, caps=None, mark=None, app_label=None):
     views = caps.views(mark.pos) if caps is not None else None
 
     def sync():
-        if clock.is_sim and views is not None:
+        if views is not None:
             clock.sync_captures(mark.seq, *views)
 
     if "job" in a:
@@ -1173,9 +1021,8 @@ def run_case(case, rig, t, app_instance_label, caps, clock=None, prev=None):
     log guard of the previous case (`prev`) is judged at this case's mark. Returns this case's Pending guard.
 
     Every duration the spec declares passes on the target's clock: slept on a
-    hub, moved on a sim's clock (SimClock), where each wait also ends on
-    GET /sim/idle and the captures are brought up to the journal before an
-    assertion reads them."""
+    hub, moved by a clock that moves the target's time (extension), which also
+    brings the captures up to date before an assertion reads them."""
     clock = clock or WallClock()
     name = case.get("name", "<unnamed>")
     t.section(f"Case: {name}")
