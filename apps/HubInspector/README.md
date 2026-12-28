@@ -8,7 +8,7 @@ SPDX-License-Identifier: MIT
 A comprehensive diagnostic dashboard for Hubitat Elevation hubs. Provides real-time and historical visibility into devices, apps, network health, performance, and configuration — all in a single web UI served directly from your hub.
 
 <!-- AUTO:hubinspector-version -->
-**Current version:** 6.6.0
+**Current version:** 6.6.1
 <!-- /AUTO -->
 
 ---
@@ -327,7 +327,7 @@ The canonical place for all user-installed source code on this hub. The Apps and
 |---|---|
 | Name | Variable name |
 | Type | string / integer / decimal / boolean / datetime |
-| Value | Current value, rendered as monospace code |
+| Value | Current value, rendered as monospace code. Left out of saved HTML reports: File Manager serves them without a login |
 | Last Updated | Timestamp if exposed by the platform |
 
 ---

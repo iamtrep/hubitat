@@ -221,7 +221,7 @@ table[data-sortable] th[data-dir] .arr{opacity:1}
 </div>
 <script>
 // ===== VERSION =====
-const CODE_VERSION = "6.6.0";
+const CODE_VERSION = "6.6.1";
 
 // ===== CONFIG & MOCKS =====
 const WORKBENCH = false; // Set to true for local development without a hub
@@ -2948,7 +2948,10 @@ async function rDashboard(){const P='p-dashboard';loading(P);try{
       const ts=new Date();
       const pad=n=>String(n).padStart(2,'0');
       const generated=ts.getFullYear()+'-'+pad(ts.getMonth()+1)+'-'+pad(ts.getDate())+' '+pad(ts.getHours())+':'+pad(ts.getMinutes())+':'+pad(ts.getSeconds());
-      const reportData={_generated:generated,dashboard,devices,apps,code,network,health,'health/history':healthHistory,performance,snapshots,reports:{lastReport:null,reports:[]}};
+      // Hub variable values stay out: a saved report is readable on the LAN without a login.
+      const hv=code&&code.hubVariables;
+      const codeNoValues=hv&&hv.variables?{...code,hubVariables:{...hv,variables:hv.variables.map(({value,...v})=>v)}}:code;
+      const reportData={_generated:generated,dashboard,devices,apps,code:codeNoValues,network,health,'health/history':healthHistory,performance,snapshots,reports:{lastReport:null,reports:[]}};
       html=embedReportData(html,reportData);
       // Strip the hub's runtime placeholders. The placeholder strings are assembled at
       // runtime so the hub's own serve-time substitution does not rewrite them in this source.

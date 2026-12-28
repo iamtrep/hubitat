@@ -127,7 +127,7 @@ t('A-3 snapshotFetchFailure: failed apps') { assert app.snapshotFetchFailure([to
 t('A-3 snapshotFetchFailure: both real') { assert app.snapshotFetchFailure([totalDevices: 3], [totalApps: 3]) == null }
 t('A-3 snapshotFetchFailure: null input') { assert app.snapshotFetchFailure(null, [:]) }
 t('A-3 createSnapshot checks before it saves') {
-    String body = extract('void createSnapshot(long statsMaxAgeMs = RUNTIME_STATS_CACHE_TTL_MS) {')
+    String body = extract('boolean createSnapshot(long statsMaxAgeMs = RUNTIME_STATS_CACHE_TTL_MS) {')
     int chk = body.indexOf('snapshotFetchFailure(')
     int save = body.indexOf('saveSnapshots(')
     assert chk > 0 : 'createSnapshot does not call snapshotFetchFailure'

@@ -17,7 +17,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 
-@Field static final String CODE_VERSION = "6.6.0"
+@Field static final String CODE_VERSION = "6.6.1"
 
 // API endpoint paths (all relative to HUB_BASE)
 @Field static final String HUB_BASE = "http://127.0.0.1:8080"
@@ -106,6 +106,13 @@ import java.util.concurrent.atomic.AtomicInteger
 @Field static final long   FW_UPDATE_CACHE_TTL_MS = 3600_000L
 @Field static final long   FW_UPDATE_FAIL_TTL_MS = 300_000L   // a failed firmware check is not repeated on every load
 
+@Field static final Map CHECKPOINT_INTERVALS = ["5": "5 minutes", "15": "15 minutes", "30": "30 minutes",
+    "60": "1 hour", "360": "6 hours", "720": "12 hours", "1440": "24 hours"]
+// The ranges the settings page declares (temperatures in °C), enforced for API clients too.
+@Field static final Map SETTING_RANGES = [maxSnapshots: [1, 50], maxCheckpoints: [1, 50], snapshotInterval: [1, 30],
+    inactivityDays: [1, 90], lowBatteryThreshold: [1, 50], chattyDeviceThreshold: [1, 1000], warnMemMb: [10, 2000],
+    critMemMb: [10, 2000], warnCpuLoad: [0.1, 32], critCpuLoad: [0.1, 32], warnTempC: [20, 100], critTempC: [20, 100]]
+
 // ===== Device Usage Audit constants =====
 @Field static final String FULL_JSON_PATH_PREFIX = "/device/fullJson/"
 @Field static final int    AUDIT_MAX_INFLIGHT  = 8       // Hubitat platform cap on concurrent async HTTP per app
@@ -129,6 +136,8 @@ import java.util.concurrent.atomic.AtomicInteger
 // [scanId, status, processed] of the last finalized scan. finalizeAudit drops the scan from
 // AUDIT_SCANS before its state.audit write commits; this bridges that gap for status reads.
 @Field static volatile Map lastFinalizedAudit = null
+// 'at': start time of the audit start in progress, so two starts at once cannot both build a scan.
+@Field static final ConcurrentHashMap<String, Long> AUDIT_START_CLAIM = new ConcurrentHashMap<>()
 
 // Hub alert flag display names
 @Field static final Map ALERT_DISPLAY_NAMES = [
@@ -610,9 +619,7 @@ Map settingsPage() {
             input "autoCheckpoint", "bool", title: "Record perf checkpoints on a schedule", defaultValue: false, submitOnChange: true
             if (autoCheckpoint) {
                 input "checkpointInterval", "enum", title: "Schedule interval",
-                    options: ["5": "5 minutes", "15": "15 minutes", "30": "30 minutes",
-                             "60": "1 hour", "360": "6 hours", "720": "12 hours", "1440": "24 hours"],
-                    defaultValue: "60", required: true
+                    options: CHECKPOINT_INTERVALS, defaultValue: "60", required: true
             }
             input "maxCheckpoints", "number", title: "Maximum checkpoints to keep", defaultValue: 10, range: "1..50", required: true
             input "checkpointTriggerSwitch", "capability.switch", title: "On-demand trigger switch (optional)",
@@ -1294,16 +1301,12 @@ Map apiSnapshotView() {
 
 Map apiCreateSnapshot() {
     checkVersion()
-    // C1: createSnapshot() is void and swallows save failures (writeFile catches internally), so a
-    // failed live snapshot would otherwise return success and the SPA would diff against a stale
-    // snapshot with no error. Detect real success by checking the newest snapshot's timestampMs
-    // actually changed — robust even at the retention cap, where the total count stays flat.
-    Long prevNewestMs = loadSnapshots()?.getAt(0)?.timestampMs as Long
-    createSnapshot()
+    // C1: a failed live snapshot must not answer success, or the SPA would diff against a stale one.
+    boolean saved = createSnapshot()
     List snapshots = loadSnapshots()
     Long newestMs = snapshots?.getAt(0)?.timestampMs as Long
-    if (newestMs == null || newestMs == prevNewestMs) {
-        logWarn "apiCreateSnapshot: live snapshot did not persist (newest timestampMs unchanged) — creation failed"
+    if (!saved || newestMs == null) {
+        logWarn "apiCreateSnapshot: live snapshot was not saved"
         return jsonResponse([success: false, error: "Failed to create live snapshot — check hub logs", snapshotCount: snapshots?.size() ?: 0])
     }
     return jsonResponse([success: true, snapshotCount: snapshots.size(), key: newestMs])
@@ -1331,13 +1334,13 @@ Map apiDeleteCheckpoint() {
 
 Map apiClearCheckpoints() {
     checkVersion()
-    clearAllCheckpoints()
+    if (!clearAllCheckpoints()) return jsonResponse([success: false, error: "Some checkpoint files could not be deleted"])
     return jsonResponse([success: true])
 }
 
 Map apiClearSnapshots() {
     checkVersion()
-    clearAllSnapshots()
+    if (!clearAllSnapshots()) return jsonResponse([success: false, error: "Snapshots file could not be deleted"])
     return jsonResponse([success: true])
 }
 
@@ -1384,7 +1387,7 @@ Map apiSaveReport() {
     String nameError = reportSaveError(filename, html)
     if (nameError) return jsonResponse([success: false, error: nameError])
 
-    writeFile(filename, html)
+    if (!writeFile(filename, html)) return jsonResponse([success: false, error: "Report could not be written to File Manager"])
     state.lastReportFile = filename
     logInfo "Report saved: ${filename} (${html.length().intdiv(1024)} KB)"
     return jsonResponse([success: true, filename: filename])
@@ -1436,6 +1439,11 @@ String aliasSalt() {
     return state.aliasSalt
 }
 
+static Number clampSetting(String key, Number v) {
+    List r = (List) SETTING_RANGES[key]
+    return r ? [[v, (Number) r[0]].max(), (Number) r[1]].min() : v
+}
+
 Map apiUpdateSettings() {
     checkVersion()
     Map body = [:]
@@ -1460,13 +1468,14 @@ Map apiUpdateSettings() {
         } else if (numberKeys.contains(key)) {
             String numStr = value.toString()
             if (!numStr.isInteger()) return
-            app.updateSetting(key, [type: "number", value: numStr.toInteger()])
+            app.updateSetting(key, [type: "number", value: clampSetting(key, numStr.toInteger()) as int])
             if (key == "snapshotInterval") reschedule = true
         } else if (decimalKeys.contains(key)) {
             String numStr = value.toString()
             if (!numStr.isBigDecimal()) return
-            updateDecimalSetting(key, numStr.toBigDecimal())
+            updateDecimalSetting(key, clampSetting(key, numStr.toBigDecimal()) as BigDecimal)
         } else if (enumKeys.contains(key)) {
+            if (!CHECKPOINT_INTERVALS.containsKey(value as String)) return
             app.updateSetting(key, [type: "enum", value: value as String])
             if (key == "checkpointInterval") reschedule = true
         }
@@ -2110,24 +2119,30 @@ private Map parseResourceRow(Map row) {
 
 Map fetchSystemResources() {
     return (Map) cachedFetch('systemResources', SYSTEM_RESOURCES_CACHE_TTL_MS) {
-        String text = (String) hubRequest(FREE_MEMORY_PATH, "system resources", "text", 15)
-        if (!text) return null
-        try {
-            Map parsed = parseHubCsv(text)
-            if (!parsed || !parsed.rows) return null
-            Map p = parseResourceRow((Map) ((List) parsed.rows)[0])
-            if (p == null) { logWarn "system resources CSV missing expected columns; header=${parsed.header}"; return null }
-            return [timestamp: p.timestamp, freeOSMemory: p.freeOS, cpuAvg5min: p.cpu,
-                    totalJavaMemory: p.totalJava, freeJavaMemory: p.freeJava, directJavaMemory: p.directJava]
-        } catch (Exception e) {
-            logError "Error parsing system resources: ${e.message}"
-            return null
-        }
+        parseSystemResources((String) hubRequest(FREE_MEMORY_PATH, "system resources", "text", 15))
+    }
+}
+
+private Map parseSystemResources(String text) {
+    if (!text) return null
+    try {
+        Map parsed = parseHubCsv(text)
+        if (!parsed || !parsed.rows) return null
+        Map p = parseResourceRow((Map) ((List) parsed.rows)[0])
+        if (p == null) { logWarn "system resources CSV missing expected columns; header=${parsed.header}"; return null }
+        return [timestamp: p.timestamp, freeOSMemory: p.freeOS, cpuAvg5min: p.cpu,
+                totalJavaMemory: p.totalJava, freeJavaMemory: p.freeJava, directJavaMemory: p.directJava]
+    } catch (Exception e) {
+        logError "Error parsing system resources: ${e.message}"
+        return null
     }
 }
 
 List fetchMemoryHistory() {
-    String text = (String) hubRequest(MEMORY_HISTORY_PATH, "memory history", "text", 30)
+    return parseMemoryHistory((String) hubRequest(MEMORY_HISTORY_PATH, "memory history", "text", 30))
+}
+
+private List parseMemoryHistory(String text) {
     if (!text) return []
     List dataPoints = []
     try {
@@ -2297,19 +2312,35 @@ private void rollupHours(List samples, long nowMs) {
 void onHourlyDbSize(resp, data) {
     List rows = (List) data.rows
     try { rows[-1][5] = asyncText(resp, "database size")?.toInteger() } catch (Exception e) { /* not a number: the row keeps no size */ }
-    addCloudCalls(rows)
+    // The cloud calls next, read fresh (a cached read can predate the hour's last calls); their callback writes the file.
+    if (isVersionAtLeast(getHubFirmwareVersion(), CLOUD_CALLS_MIN_FW)) {
+        try {
+            asynchttpGet('onHourlyCloudCalls', [uri: HUB_BASE, path: CLOUD_CALLS_PATH, contentType: "application/json", timeout: 10], [rows: rows, doneMs: data.doneMs])
+            return
+        } catch (Exception e) { logNet "cloud calls: ${e.message}" }
+    }
+    writeHourlyRows(rows, data.doneMs as Long)
+}
+
+void onHourlyCloudCalls(resp, data) {
+    List rows = (List) data.rows
+    Map cc = null
+    try { if (!resp.hasError() && resp.status == 200 && resp.json instanceof Map) cc = (Map) resp.json } catch (Exception e) { logNet "cloud calls: ${e.message}" }
+    if (cc) { cachePut('cloudCalls', cc); addCloudCalls(rows, cc) }
+    writeHourlyRows(rows, data.doneMs as Long)
+}
+
+private void writeHourlyRows(List rows, Long doneMs) {
     List stored = loadHourlyChecked()
     if (stored == null) return
     List all = new ArrayList(stored) + rowsAfter(rows, state.hourlyDoneMs as Long)
     if (all.size() > HOURLY_KEEP) all = all.subList(all.size() - HOURLY_KEEP, all.size())
-    if (writeFile(HOURLY_FILE, groovy.json.JsonOutput.toJson(all))) state.hourlyDoneMs = data.doneMs as Long
+    if (writeFile(HOURLY_FILE, groovy.json.JsonOutput.toJson(all))) state.hourlyDoneMs = doneMs
 }
 
 // The hub's cloud-call buckets reset at boot, so each completed hour's counts are copied into
-// its rollup row. Uncached: a cached read can predate the hour's last calls.
-private void addCloudCalls(List rows) {
-    Map cc = fetchCloudCalls(0L)
-    if (cc == null) return
+// its rollup row.
+private void addCloudCalls(List rows, Map cc) {
     long boot = (cc.startedAt ?: 0L) as long
     rows.each { List r ->
         long h = r[0] as long
@@ -2357,9 +2388,22 @@ Long hubStampToMs(String stamp, Map hourCache) {
             int year = new Date().format("yyyy", location.timeZone).toInteger()
             hourMs = Date.parse("yyyy-MM-dd HH", "${year}-${hourKey}", location.timeZone).time
             if (hourMs > now() + 86_400_000L) hourMs = Date.parse("yyyy-MM-dd HH", "${year - 1}-${hourKey}", location.timeZone).time
+            // The hour repeated when daylight time ends parses as its second pass: start at the first.
+            if (new Date(hourMs - 3_600_000L).format("MM-dd HH", location.timeZone) == hourKey) {
+                hourMs -= 3_600_000L
+                hourCache["2nd:" + hourKey] = hourMs + 3_600_000L
+            }
             hourCache[hourKey] = hourMs
         }
-        return hourMs + stamp.substring(9, 11).toInteger() * 60_000L + stamp.substring(12, 14).toInteger() * 1000L
+        long ms = hourMs + stamp.substring(9, 11).toInteger() * 60_000L + stamp.substring(12, 14).toInteger() * 1000L
+        // Rows come in time order: in the repeated hour, a stamp earlier than the last one starts the second pass.
+        Long second = hourCache["2nd:" + hourKey] as Long
+        if (second != null && hourMs != second && ms < ((hourCache['lastMs'] ?: 0L) as long)) {
+            hourCache[hourKey] = second
+            ms += second - hourMs
+        }
+        hourCache['lastMs'] = ms
+        return ms
     } catch (Exception e) {
         return null
     }
@@ -2367,12 +2411,13 @@ Long hubStampToMs(String stamp, Map hourCache) {
 
 // Free memory, CPU load and temperature over the interval since the previous checkpoint
 // (or since the earliest sample available): [fromMs, toMs, freeOS:{min,avg,max,n}, cpu:…, temperature:…].
-private Map buildIntervalSummary(long toMs) {
+// memHistory: rows the caller already read (the async checkpoint chain); null reads them here.
+private Map buildIntervalSummary(long toMs, List memHistory = null) {
     List idx = loadCheckpointIndex()
     Long fromMs = idx ? (idx[0].timestampMs as Long) : null
     List mem = [], cpu = [], temp = []
     Long firstMs = null
-    (fetchMemoryHistory() ?: []).each { Map p ->
+    ((memHistory != null ? memHistory : fetchMemoryHistory()) ?: []).each { Map p ->
         Long ms = p.timeMs as Long
         if (ms == null || ms > toMs || (fromMs != null && ms <= fromMs)) return
         if (firstMs == null || ms < firstMs) firstMs = ms
@@ -4113,16 +4158,46 @@ void asyncOnRuntimeStats(resp, data) {
         asyncCheckpointStaging.stats = resp.json
         // Share this read: tab loads within the TTL and the scheduled snapshot reuse it.
         if (resp.json instanceof Map && resp.json) cachePut('runtimeStats', new LinkedHashMap((Map) resp.json))
-        asyncCheckpointStaging.resources = fetchSystemResources()
-        asyncCheckpointStaging.temperature = fetchTemperature()
-        asyncCheckpointStaging.databaseSize = fetchDatabaseSize()
         asyncCheckpointStaging.timestamp = new Date().format("yyyy-MM-dd HH:mm:ss")
         asyncCheckpointStaging.timestampMs = now()
     } catch (Exception e) {
         logError "scheduledCheckpoint: stage stats: ${e.message}"
         abortAsyncChain(); return
     }
+    chainNextCheckpointRead(0)
+}
+
+// The other hub reads, one async leg each so no callback waits on the hub: [staging key, path,
+// timeout s, TTL slot]. A fresh slot skips its request; a failed read leaves the value null.
+private void chainNextCheckpointRead(int i) {
+    List legs = [['resources', FREE_MEMORY_PATH, 15, 'systemResources', SYSTEM_RESOURCES_CACHE_TTL_MS],
+                 ['temperature', INTERNAL_TEMP_PATH, 10, 'temperature', TEMPERATURE_CACHE_TTL_MS],
+                 ['databaseSize', DATABASE_SIZE_PATH, 10, 'databaseSize', DATABASE_SIZE_CACHE_TTL_MS],
+                 ['memHistory', MEMORY_HISTORY_PATH, 30, null, 0L]]
+    for (; i < legs.size(); i++) {
+        List leg = (List) legs[i]
+        Object hit = leg[3] ? cachePeek(leg[3] as String, leg[4] as long) : null
+        if (hit != null) { asyncCheckpointStaging[leg[0]] = hit; continue }
+        try {
+            asynchttpGet('asyncOnCheckpointRead', [uri: HUB_BASE, path: leg[1], contentType: "text/plain", timeout: leg[2]], [i: i])
+            return
+        } catch (Exception e) { logError "scheduledCheckpoint: dispatch ${leg[0]}: ${e.message}" }
+    }
     chainNextRadio(true)
+}
+
+void asyncOnCheckpointRead(resp, data) {
+    if (asyncCheckpointStaging == null) return
+    int i = data.i as int
+    String text = asyncText(resp, "checkpoint read ${i}")
+    try {
+        // A CSV served as text/csv would arrive base64-encoded; CSV text always holds a comma.
+        if (i in [0, 3] && text && !text.contains(',')) text = new String(text.decodeBase64(), 'UTF-8')
+        Object v = i == 0 ? parseSystemResources(text) : i == 1 ? text?.toFloat() : i == 2 ? text?.toInteger() : parseMemoryHistory(text)
+        asyncCheckpointStaging[['resources', 'temperature', 'databaseSize', 'memHistory'][i]] = v
+        if (i < 3) cachePut(['systemResources', 'temperature', 'databaseSize'][i], v)
+    } catch (Exception e) { logDebug "scheduledCheckpoint: read ${i}: ${e.message}" }
+    chainNextCheckpointRead(i + 1)
 }
 
 private void chainNextRadio(boolean zwave) {
@@ -4187,7 +4262,7 @@ private void finalizeAsyncCheckpoint() {
             databaseSize: asyncCheckpointStaging.databaseSize,
             radioStats: buildRadioStats(zwaveData, zigbeeData)
         ]
-        persistCheckpoint(cp)
+        if (!persistCheckpoint(cp, (List) (asyncCheckpointStaging.memHistory ?: []))) return
         long elapsed = now() - (asyncCheckpointStaging.chainStartMs as Long)
         logInfo "Scheduled checkpoint created (async chain, ${elapsed}ms wall)"
     } catch (Exception e) {
@@ -4245,7 +4320,7 @@ private boolean doCreateCheckpoint() {
         radioStats: buildRadioStats(zwaveData, zigbeeData)
     ]
 
-    persistCheckpoint(checkpoint)
+    if (!persistCheckpoint(checkpoint)) return false
     logInfo "Perf checkpoint created successfully"
     return true
 }
@@ -4275,20 +4350,22 @@ String deleteCheckpoint(Object key) {
     if (pos < 0) return "Unknown checkpoint key"
     Map dropped = (Map) idx.remove(pos)
     logInfo "Deleting checkpoint ${dropped?.timestamp}"
+    if (!saveCheckpointIndex(idx)) return "Checkpoint index could not be written; nothing deleted"
     deleteCheckpointDetail(dropped?.detailFile as String)
-    saveCheckpointIndex(idx)
     return null
 }
 
-void clearAllCheckpoints() {
+// True when every file was deleted.
+boolean clearAllCheckpoints() {
     // Drop any per-checkpoint detail files lingering in File Manager (includes orphans
     // from interrupted writes — listHubFiles is the source of truth).
     List detailFiles = listHubFiles(CHECKPOINT_DETAIL_PREFIX)
-    detailFiles.each { Map f -> deleteCheckpointDetail(f.name as String) }
-    deleteFile(CHECKPOINT_INDEX_FILE)
-    deleteFile(PERFORMANCE_COMPARISON_FILE)
-    cachedCheckpointIndex = []
-    logInfo "All perf checkpoints cleared (${detailFiles.size()} detail file(s) removed)"
+    int failed = detailFiles.count { Map f -> !deleteCheckpointDetail(f.name as String) } as int
+    boolean indexGone = deleteFile(CHECKPOINT_INDEX_FILE)
+    if (!deleteFile(PERFORMANCE_COMPARISON_FILE)) failed++
+    cachedCheckpointIndex = indexGone ? [] : null
+    logInfo "All perf checkpoints cleared (${detailFiles.size() - failed} detail file(s) removed)"
+    return indexGone && failed == 0
 }
 
 // ===== SNAPSHOT SYSTEM =====
@@ -4300,12 +4377,12 @@ void scheduledSnapshot() {
     int days = (settings.snapshotInterval ?: 1).toInteger()
     Long last = state.lastScheduledSnapshotMs as Long
     if (last != null && now() - last < days * 86400000L - 3600000L) return
-    state.lastScheduledSnapshotMs = now()
     runIn(jitterDelaySec(), "createScheduledSnapshot")
 }
 
+// The time is recorded only once a snapshot is saved, so a failed one is tried again the next day.
 void createScheduledSnapshot() {
-    createSnapshot(SNAPSHOT_STATS_MAX_AGE_MS)
+    if (createSnapshot(SNAPSHOT_STATS_MAX_AGE_MS)) state.lastScheduledSnapshotMs = now()
 }
 
 // Scheduled jobs fire on a fixed cron slot, then wait a fresh random delay each run
@@ -4314,7 +4391,8 @@ private int jitterDelaySec() {
     return 1 + new Random().nextInt(JITTER_MAX_S)
 }
 
-void createSnapshot(long statsMaxAgeMs = RUNTIME_STATS_CACHE_TTL_MS) {
+// True when the snapshot was saved.
+boolean createSnapshot(long statsMaxAgeMs = RUNTIME_STATS_CACHE_TTL_MS) {
     checkVersion()
     logInfo "Creating config snapshot..."
 
@@ -4344,7 +4422,7 @@ void createSnapshot(long statsMaxAgeMs = RUNTIME_STATS_CACHE_TTL_MS) {
     String fetchFailure = snapshotFetchFailure(snapDevices, snapApps)
     if (fetchFailure) {
         logWarn "Config snapshot not saved: ${fetchFailure}"
-        return
+        return false
     }
 
     Map snapshot = [
@@ -4378,7 +4456,7 @@ void createSnapshot(long statsMaxAgeMs = RUNTIME_STATS_CACHE_TTL_MS) {
     List loadedSnaps = loadSnapshotsChecked()
     if (loadedSnaps == null) {
         logWarn "Config snapshot not saved: the stored snapshots cannot be read"
-        return
+        return false
     }
     List snapshots = new ArrayList(loadedSnaps)
     snapshots.add(0, snapshot)
@@ -4388,8 +4466,9 @@ void createSnapshot(long statsMaxAgeMs = RUNTIME_STATS_CACHE_TTL_MS) {
         snapshots = snapshots.take(maxSnap)
     }
 
-    saveSnapshots(snapshots)
+    if (!saveSnapshots(snapshots)) return false
     logInfo "Config snapshot created successfully (${snapshots.size()} total)"
+    return true
 }
 
 // Returns an error message, or null when the snapshot was deleted.
@@ -4401,13 +4480,14 @@ String deleteSnapshot(Object key) {
     if (pos < 0) return "Unknown snapshot key"
     logInfo "Deleting snapshot ${snapshots[pos]?.timestamp}"
     snapshots.remove(pos)
-    saveSnapshots(snapshots)
+    if (!saveSnapshots(snapshots)) return "Snapshots file could not be written; nothing deleted"
     return null
 }
 
-void clearAllSnapshots() {
-    deleteFile(SNAPSHOTS_FILE)
+boolean clearAllSnapshots() {
+    if (!deleteFile(SNAPSHOTS_FILE)) return false
     logInfo "All config snapshots cleared"
+    return true
 }
 
 // ===== FILE MANAGEMENT =====
@@ -4646,12 +4726,15 @@ List loadCheckpointIndexChecked() {
     return null
 }
 
-void saveCheckpointIndex(List index) {
+// True when the index was written; the cached copy changes only then.
+boolean saveCheckpointIndex(List index) {
     try {
-        writeFile(CHECKPOINT_INDEX_FILE, groovy.json.JsonOutput.toJson(index))
+        if (!writeFile(CHECKPOINT_INDEX_FILE, groovy.json.JsonOutput.toJson(index))) return false
         cachedCheckpointIndex = (index == null ? null : new ArrayList(index))
+        return true
     } catch (Exception e) {
         logError "Error saving checkpoint index: ${e}"
+        return false
     }
 }
 
@@ -4670,52 +4753,53 @@ String saveCheckpointDetail(Map cp) {
     String filename = detailFilenameFor(cp.timestampMs)
     try {
         String json = groovy.json.JsonOutput.toJson(cp)
-        writeFile(filename, json)
-        return filename
+        return writeFile(filename, json) ? filename : null
     } catch (Exception e) {
         logError "Error writing checkpoint detail ${filename}: ${e.message}"
         return null
     }
 }
 
-void deleteCheckpointDetail(String filename) {
-    if (!filename) return
+boolean deleteCheckpointDetail(String filename) {
+    if (!filename) return true
     try {
-        deleteFile(filename)
+        return deleteFile(filename)
     } catch (Exception e) {
         logDebug "Error deleting checkpoint detail ${filename}: ${e.message}"
+        return false
     }
 }
 
 // v5.33.0: write a new checkpoint to disk. Used by both the sync (apiCreateCheckpoint)
 // and async (scheduledCheckpoint) paths. Persists detail file first, then updates the
 // index. Trims oldest entries beyond settings.maxCheckpoints, deleting their detail files.
-void persistCheckpoint(Map cp) {
+// True when the index write landed.
+boolean persistCheckpoint(Map cp, List memHistory = null) {
     try {
-        cp.interval = buildIntervalSummary((cp.timestampMs ?: now()) as long)
+        cp.interval = buildIntervalSummary((cp.timestampMs ?: now()) as long, memHistory)
     } catch (Exception e) {
         logWarn "persistCheckpoint: interval summary skipped: ${e.message}"
     }
     String filename = saveCheckpointDetail(cp)
     if (!filename) {
         logError "persistCheckpoint: detail file write failed; index unchanged"
-        return
+        return false
     }
     Map indexEntry = buildCheckpointIndexEntry(cp, filename)
     List loadedIdx = loadCheckpointIndexChecked()
     if (loadedIdx == null) {
         logWarn "persistCheckpoint: checkpoint index unreadable; index unchanged (detail file ${filename} kept)"
-        return
+        return false
     }
     List idx = new ArrayList(loadedIdx)
     idx.add(0, indexEntry)
     int cap = (settings.maxCheckpoints ?: 10) as int
-    if (idx.size() > cap) {
-        List dropped = idx.subList(cap, idx.size()) as List
-        dropped.each { Map d -> deleteCheckpointDetail(d.detailFile as String) }
-        idx = idx.take(cap)
-    }
-    saveCheckpointIndex(idx)
+    // Detail files leave only once the index no longer points at them.
+    List dropped = idx.size() > cap ? new ArrayList(idx.subList(cap, idx.size())) : []
+    if (dropped) idx = idx.take(cap)
+    if (!saveCheckpointIndex(idx)) return false
+    dropped.each { Map d -> deleteCheckpointDetail(d.detailFile as String) }
+    return true
 }
 
 List loadSnapshots() {
@@ -4733,12 +4817,12 @@ List loadSnapshotsChecked() {
     return null
 }
 
-void saveSnapshots(List snapshots) {
+boolean saveSnapshots(List snapshots) {
     try {
-        String json = groovy.json.JsonOutput.toJson(snapshots)
-        writeFile(SNAPSHOTS_FILE, json)
+        return writeFile(SNAPSHOTS_FILE, groovy.json.JsonOutput.toJson(snapshots))
     } catch (Exception e) {
         logError "Error saving snapshots: ${e}"
+        return false
     }
 }
 
@@ -5429,6 +5513,16 @@ private Map currentAuditSnapshot() {
  */
 Map apiAuditStart() {
     checkVersion()
+    long claimMs = now()
+    Long held = AUDIT_START_CLAIM.putIfAbsent('at', claimMs)
+    // A claim older than the start's longest step (the 30 s devices-list read) is a lost one.
+    if (held != null && (claimMs - held < 60_000L || !AUDIT_START_CLAIM.replace('at', held, claimMs))) {
+        return jsonResponse([error: "An audit is already starting"])
+    }
+    try { return startAuditClaimed() } finally { AUDIT_START_CLAIM.remove('at', claimMs) }
+}
+
+private Map startAuditClaimed() {
     // Force-clear stale scan (>10 min in 'scanning' state) on entry
     Map prev = currentAuditSnapshot()
     if (prev.status == 'scanning' && prev.startedAt && (now() - (prev.startedAt as Long) > AUDIT_STALE_MS)) {
@@ -5441,6 +5535,9 @@ Map apiAuditStart() {
     if (state.audit?.status == 'scanning' && AUDIT_SCANS[state.audit.scanId]) {
         return jsonResponse([scanId: state.audit.scanId, total: state.audit.total, alreadyRunning: true])
     }
+    // A scan started by a request whose state.audit write this one cannot see yet.
+    Map.Entry live = AUDIT_SCANS.find { String id, Map sc -> now() - ((sc.startedAt ?: 0L) as long) < AUDIT_STALE_MS }
+    if (live) return jsonResponse([scanId: live.key, total: ((Map) live.value).total, alreadyRunning: true])
 
     // Build pending queue from /hub2/devicesList
     Map bulkWrap = hubMapRequest(DEVICES_LIST_PATH, "devices list", 30)
@@ -5538,11 +5635,14 @@ boolean writeFile(String fileName, String data) {
     }
 }
 
-void deleteFile(String fileName) {
+// True when the file is gone (deleting an absent file throws nothing).
+boolean deleteFile(String fileName) {
     try {
         deleteHubFile(fileName)
+        return true
     } catch (Exception e) {
         logError "Error deleting file ${fileName}: ${e}"
+        return false
     }
 }
 
@@ -5744,7 +5844,12 @@ void initialize() {
     ['snapshotOffsetSeconds', 'checkpointOffsetSeconds', 'checkpointIndex', 'storageSchemaVersion',
      'lastZwaveGhostCheckMs'].each { state.remove(it) }    // retired keys
 
-    currentAuditSnapshot()      // mark a scan orphaned by a reload as failed
+    Map audit = currentAuditSnapshot()      // mark a scan orphaned by a reload as failed
+    ConcurrentHashMap liveScan = audit.status == 'scanning' ? AUDIT_SCANS[audit.scanId as String] : null
+    if (liveScan != null) {   // the unschedule() before this cancelled the live scan's watchdog and reaper
+        runIn(Math.max(1L, AUDIT_WATCHDOG_SEC - (now() - (liveScan.startedAt as long)).intdiv(1000L)) as int, 'auditWatchdog', [data: [scanId: audit.scanId]])
+        runIn(AUDIT_REAP_INTERVAL_SEC, 'auditClaimReaper', [data: [scanId: audit.scanId]])
+    }
 
     if (settings.autoSnapshot) {
         int days = (settings.snapshotInterval ?: 1).toInteger()
