@@ -129,6 +129,7 @@ How app and driver code is executed and serialized, how events are deduplicated,
 ## `state`, `atomicState` and `@Field`
 
 - **`state` vs `atomicState`.** The commit timing is [documented](https://docs2.hubitat.com/en/developer/app/overview). Not documented: mid-method, another request reads the new `atomicState` value and the old `state` value, and a handler that throws keeps its `atomicState` writes and loses its `state` writes *(regression 2.5.2.129–2.5.3.102, apps/tests/test-architecture-claims.sh)*.
+- **A driver method that only reads `state` still writes the whole of it back when it ends.** With `singleThreaded` off, a command read `state.x`, waited 6 s and sent an event; a second command set `state.x` to a new value meanwhile, which the device showed; when the first command ended the old value was back *(probed 2.5.3.161)*. A concurrent method therefore loses its `state` writes whether or not the slower one writes anything.
 - **In-place changes to `state` collections persist; in-place changes to `atomicState` collections never do.** Checked in an app and a driver, from a command or button, a scheduled handler and an async callback *(probed 2.5.2.134, throwaway app and driver)*.
   - Every `state` shape persisted: nested maps, a local alias of a `state` collection, `List` additions and removals, `sort()`, `clear()`, `putAll()` and a change right after `state.m = [...]` in the same method.
   - Every `atomicState` shape was lost, every time: `atomicState.m.k = v`, `atomicState.l << v`, a local alias of an `atomicState` map, nested writes. `atomicState` hands back a copy, so write the whole value back, or in an app use `atomicState.updateMapValue(key, mapKey, value)`, which works; drivers throw `MissingMethodException` for it.
@@ -186,6 +187,7 @@ How app and driver code is executed and serialized, how events are deduplicated,
 
 
 - **`schedule()` takes Quartz cron and fails at the call.** A malformed expression throws `java.lang.RuntimeException` ("CronExpression '0 0 12 * * *' is invalid."), including a day of the month and a day of the week both given or both `?`, an hour of 25 and a five-field expression *(probed 2.5.2.135, throwaway app and driver)*.
+  - A step above the field's range throws the same exception: `0 0 */25 ? * *` is refused and `0 0 */23 ? * *` accepted *(probed 2.5.3.161)*.
   - One that can never fire throws `org.quartz.SchedulerException` ("Based on configured schedule, the given trigger 'app123Recur.handler' will never fire."): a past year, February 31, and a time inside the hour the clocks skip in spring.
   - `L`, `L-3`, `LW`, `15W` (day of the month), `6L`, `L` and `2#1` (day of the week) and a year field are accepted and fire as in Quartz..
 - **An app can hold at most 76 scheduled jobs.** The 74th of a burst of `runInMillis(…, [overwrite: false])` calls, with three other jobs already scheduled, threw `IllegalStateException: app <id> has 76 scheduled jobs already`, and the jobs after it were never scheduled *(probed 2.5.3.147, C-8 Pro, throwaway app; reported: [topic 153719](https://community.hubitat.com/t/153719) and [topic 154145](https://community.hubitat.com/t/154145), 2025)*.
