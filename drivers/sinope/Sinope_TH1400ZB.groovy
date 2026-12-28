@@ -1,6 +1,8 @@
 /*
  *  Sinope TH1400ZB Low Voltage (24 VAC) Thermostat Device Driver for Hubitat
  *
+ *  Copyright (c) 2025-2026 PJ
+ *
  *  PROTOTYPE: written from the published attribute list, not yet run on a device. Derived from the
  *  TH13X0ZB driver in this repository; the floor-sensing attributes are shared with that model.
  *  The TH1400ZB has no Electrical Measurement cluster and does not measure its load, so there is no power
@@ -12,6 +14,8 @@
  *  Source: https://github.com/sacua/SinopeDriverHubitat/blob/main/drivers/TH112xZB_Sinope_Hubitat.groovy
  *  Source: https://github.com/erilaj/hubitat/blob/main/drivers/Sinope/erilaj-Sinope-TH1300ZB.groovy
  *  Source: https://github.com/sacua/SinopeDriverHubitat/blob/main/drivers/mergeDrivers/TH1300ZB_Sinope_Hubitat.groovy
+ *
+ *  SPDX-License-Identifier: Apache-2.0
  *
  *  Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
  *  in compliance with the License. You may obtain a copy of the License at:

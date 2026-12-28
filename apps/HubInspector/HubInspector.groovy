@@ -2239,7 +2239,7 @@ private String asyncText(resp, String name) {
 
 void onTempSample(resp, data) {
     Float t = null
-    try { t = asyncText(resp, "temperature sample")?.toFloat() } catch (Exception e) { }
+    try { t = asyncText(resp, "temperature sample")?.toFloat() } catch (Exception e) { /* not a number: no sample this time */ }
     if (t == null) return
     long ms = now()
     List next = new ArrayList(tempSamples())
@@ -2296,7 +2296,7 @@ private void rollupHours(List samples, long nowMs) {
 // The database size goes on the last (just completed) hour's row.
 void onHourlyDbSize(resp, data) {
     List rows = (List) data.rows
-    try { rows[-1][5] = asyncText(resp, "database size")?.toInteger() } catch (Exception e) { }
+    try { rows[-1][5] = asyncText(resp, "database size")?.toInteger() } catch (Exception e) { /* not a number: the row keeps no size */ }
     addCloudCalls(rows)
     List stored = loadHourlyChecked()
     if (stored == null) return

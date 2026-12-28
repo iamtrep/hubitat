@@ -661,7 +661,7 @@ private List currentNotifyDeviceIds() {
 void uninstalled() {
     logDebug "uninstalled()"
     (state.bridges ?: []).each { Map br ->
-        try { deleteChildDevice(br.dni) } catch (Exception e) {}
+        deleteChildDevice(br.dni)   // an unknown DNI does nothing and throws nothing
     }
     forgetSecrets()
     NAME_ORDER.keySet().removeIf { it.startsWith("${app.id}:") }
