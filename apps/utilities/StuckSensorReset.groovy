@@ -98,9 +98,14 @@ private String statusReport() {
     lines.join("<br>")
 }
 
+String esc(String s) {
+    if (s == null) return ""
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("'", "&#39;").replace('"', "&quot;")
+}
+
 private String describe(Map s) {
     String why = s.offline ? ", offline" : ""
-    "${s.dev.displayName} (${s.attr} ${s.value}, last activity ${formatAge(s.lastActivity)}${why})"
+    "${esc(s.dev.displayName as String)} (${s.attr} ${s.value}, last activity ${formatAge(s.lastActivity)}${why})"
 }
 
 // Every selected sensor in its stuck value, with whether it qualifies as stuck.
@@ -186,7 +191,7 @@ void switchOnHandler(evt) {
     checkVersion()
     logEvt "reset triggered by ${evt.device.displayName}"
     resetStuck()
-    runIn(1, "switchOff")
+    runIn(1, "switchOff", [misfire: "ignore"])
 }
 
 void switchOff() {

@@ -25,6 +25,7 @@ String extract(String src, String signature) {
 }
 
 def advice = new GroovyShell().evaluate(
+    extract(src, 'private String esc(String s) {') + "\n" +
     extract(src, 'String dashboardAdvice(String sourceRoom, String targetRoom, String targetName, Long targetId) {') +
     "\nthis.&dashboardAdvice")
 
@@ -41,6 +42,7 @@ check 'target without a room: put it in the source room, linked',
     !moveFromNone.contains('it is in')
 check 'target in another room: says where it is now', advice('Kitchen', 'Garage', 'New plug', 42L).contains('(it is in <b>Garage</b> now)')
 check 'same room: nothing to do', advice('Kitchen', 'Kitchen', 'New plug', 42L).startsWith('Nothing to do')
+check 'names and rooms are escaped', advice("Kid's <room>", null, 'Plug & <b>lamp</b>', 42L).contains('>Plug &amp; &lt;b&gt;lamp&lt;/b&gt;</a> in room <b>Kid&#39;s &lt;room&gt;</b>')
 check 'source without a room: nothing to do', advice(null, 'Garage', 'New plug', 42L).startsWith('Nothing to do')
 
 println "\n${pass}/${pass + fail} passed${fail ? ", ${fail} failed" : ''}"

@@ -79,5 +79,39 @@ check 'the third input interrupted the run', threw
 check 'audit lines for the two swapped inputs exist', audit == ['swap 10', 'swap 11']
 check 'undo record holds the two swapped inputs', ((state.lastSwap as Map)?.results as List)?.size() == 2
 
+println 'Device Swap Helper: a hub swap whose devices could not be read stays until a check settles it'
+Binding b3 = new Binding()
+Map st3 = [native: [api: 'app', mode: 'swap', oldId: 5, newId: 6, framed: true,
+                    before: ['5': [dni: 'AA', label: 'Old'], '6': [dni: 'BB', label: 'New']]]]
+int reads = 0
+List<String> audit3 = []
+b3.setVariable('state', st3)
+b3.setVariable('nativeDiscard', { -> })
+b3.setVariable('deviceRecords', { List ids -> reads++; reads == 1 ? [:] : ['5': [dni: 'BB', label: 'New'], '6': [dni: 'AA', label: 'Old']] })
+b3.setVariable('hubSwapName', { Map n -> 'Swap Apps Device' })
+b3.setVariable('location', [timeZone: TimeZone.getTimeZone('UTC')])
+b3.setVariable('appendAudit', { List<String> l -> audit3.addAll(l); null })
+b3.setVariable('logCmd', { Object m -> })
+b3.setVariable('app', [removeSetting: { String k -> }])
+b3.setVariable('nativeCleanup', { Map n, Map a, Map b, Map c -> [] })
+Script s3 = new GroovyShell(b3).parse(extract(src, 'private Map nativeFinalize() {') + "\n" + extract(src, 'private String esc(String s) {') + "\nreturn this")
+Object fin3 = s3.run()
+Map first = fin3.nativeFinalize() as Map
+check 'a failed read is reported as pending, not settled', first.pending == true && first.outcome == 'unclear'
+check 'the swap stays stored, unsettled, with nothing audited', (st3.native as Map)?.framed && !(st3.native as Map).result && audit3.isEmpty()
+String mainBody = extract(src, 'Map mainPage(Map params = null) {')
+check 'the main page keeps a pending swap', mainBody.contains('Map fin = nativeFinalize()') && mainBody.contains('if (!fin?.pending) {')
+String prepBody = extract(src, 'private Map nativePrepare(String mode, int oldId, int newId) {')
+check 'a new preview keeps a pending swap', prepBody.contains('if (nativeFinalize()?.pending) return n + [reason:')
+Map second = fin3.nativeFinalize() as Map
+check 'the next check reads again and settles', reads == 2 && second.outcome == 'swapped' && !second.pending && (st3.native as Map).result == second
+check 'the settled swap is audited and kept for undo', audit3.size() == 1 && (st3.lastSwap as Map)?.sourceId == 5
+
+println 'Device Swap Helper: a failed read before the swap stops it'
+String apiBody = extract(src, 'private void apiSwap() {')
+check 'apiSwap does not post without both records', apiBody.indexOf('could not be read before the swap') in 0..<apiBody.indexOf('swapApiCall(')
+String frameBody = extract(src, 'private Map nativeFramePage(String pageName) {')
+check 'the framed swap is not shown without both records', frameBody.indexOf('The devices could not be read') in 0..<frameBody.indexOf('n.framed = true')
+
 println "\n${pass}/${pass + fail} passed${fail ? ", ${fail} failed" : ''}"
 System.exit(fail ? 1 : 0)

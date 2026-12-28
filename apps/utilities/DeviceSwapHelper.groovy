@@ -61,30 +61,37 @@ Map mainPage(Map params = null) {
     state.remove("showPerInput")
     state.remove("scanCache")
     // A hub swap shown or sent without a check is settled now; an unused one is deleted.
-    nativeFinalize()
-    nativeDiscard()
-    state.remove("native")
+    // One whose devices could not be read is kept, so the check can read them again.
+    Map fin = nativeFinalize()
+    if (!fin?.pending) {
+        nativeDiscard()
+        state.remove("native")
+    }
 
     dynamicPage(name: "mainPage", title: "", install: true, uninstall: true) {
+        if (fin?.pending) section {
+            paragraph rawHtml: true, msgBox("warn", "Last swap not checked", fin.message as String)
+            href "nativeCheckPage", title: "Check the result", description: ""
+        }
         Map lastSwap = state.lastSwap as Map
         List<Map> lastUndo = state.lastUndo as List<Map>
         if (lastSwap || lastUndo) section {
             if (lastSwap?.method == "native") {
                 paragraph rawHtml: true, msgBox("info", "Last swap",
-                    "${hubSwapName([api: lastSwap.api ?: 'app'])} swapped ${lastSwap.sourceLabel} (${lastSwap.sourceId}) and ${lastSwap.targetLabel} (${lastSwap.targetId}) in all apps.")
+                    "${hubSwapName([api: lastSwap.api ?: 'app'])} swapped ${esc(lastSwap.sourceLabel as String)} (${lastSwap.sourceId}) and ${esc(lastSwap.targetLabel as String)} (${lastSwap.targetId}) in all apps.")
                 href "nativeUndoPage", title: "Undo: swap them back",
                     description: useSwapApi() ? "Asks for confirmation, then swaps them back" : "Opens the hub's swap page with the same two devices"
             } else if (lastSwap) {
                 int successCount = (lastSwap.results as List)?.count { (it as Map).success } ?: 0
                 paragraph rawHtml: true, msgBox("info", "Last swap",
-                    "Replaced ${lastSwap.sourceLabel ?: 'device ' + lastSwap.sourceId} with ${lastSwap.targetLabel ?: 'device ' + lastSwap.targetId} in ${plural(successCount, 'app input')}.")
+                    "Replaced ${esc((lastSwap.sourceLabel ?: 'device ' + lastSwap.sourceId) as String)} with ${esc((lastSwap.targetLabel ?: 'device ' + lastSwap.targetId) as String)} in ${plural(successCount, 'app input')}.")
                 href "undoConfirmPage", title: "Undo: put the inputs back",
                     description: "Asks for confirmation, then gives each input its devices from before the swap"
             }
             if (lastUndo) {
                 boolean allOk = lastUndo.every { (it as Map).success }
                 paragraph rawHtml: true, msgBox(allOk ? "success" : "warn", allOk ? "Undone" : "Undo incomplete",
-                    "<ul>" + lastUndo.collect { Map r -> "<li>${r.success ? tone('success', '&#10003;') : tone('danger', '&#10007;')} ${r.appLabel}: ${r.inputName}: ${r.message}</li>" }.join("") + "</ul>")
+                    "<ul>" + lastUndo.collect { Map r -> "<li>${r.success ? tone('success', '&#10003;') : tone('danger', '&#10007;')} ${esc(r.appLabel as String)}: ${esc(r.inputName as String)}: ${esc(r.message as String)}</li>" }.join("") + "</ul>")
             }
         }
 
@@ -150,7 +157,7 @@ Map undoConfirmPage(Map params = null) {
             }
             paragraph rawHtml: true, pageCss() + "Each of these inputs gets back the devices it held before the swap. " +
                 "An input that changed since then is left alone and reported." +
-                "<ul>" + rows.collect { Map r -> "<li>${r.appLabel}: ${r.inputName}</li>" }.join("") + "</ul>" +
+                "<ul>" + rows.collect { Map r -> "<li>${esc(r.appLabel as String)}: ${esc(r.inputName as String)}</li>" }.join("") + "</ul>" +
                 "<div class='dsh-note'>Each app's settings are saved, so each one runs its updated().</div>"
             href name: "dshGoUndo", page: "mainPage", title: "Undo", description: "", width: 4,
                 params: [token: issueConfirmToken("undo")]
@@ -190,7 +197,7 @@ Map previewPage(Map params = null) {
         }
 
         if (scanning) {
-            section { paragraph rawHtml: true, msgBox("info", "Scan in progress", "Reading the apps that use ${sourceDevice.displayName}; this page updates by itself.") }
+            section { paragraph rawHtml: true, msgBox("info", "Scan in progress", "Reading the apps that use ${esc(sourceDevice.displayName as String)}; this page updates by itself.") }
             return
         }
         Map scan = ((state.scanCache as Map)?.result ?: [:]) as Map
@@ -211,7 +218,7 @@ Map previewPage(Map params = null) {
         }
         if (!swappable && !manual && !unmatched && !dashboards) {
             section {
-                paragraph rawHtml: true, msgBox("info", "Nothing to swap", "No app uses ${sourceDevice.displayName}.")
+                paragraph rawHtml: true, msgBox("info", "Nothing to swap", "No app uses ${esc(sourceDevice.displayName as String)}.")
             }
             state.pendingScan = []
             return
@@ -273,7 +280,7 @@ Map previewPage(Map params = null) {
 
         if (manual) {
             section("Change by hand (${manual.size()})") {
-                paragraph "These inputs live on sub-pages or in app state that the per-input swap can't safely write to. Use <b>Edit</b> to open the right page: set the input to <b>${targetDevice.displayName}</b> (ID ${targetId}) and remove <b>${sourceDevice.displayName}</b> (ID ${sourceId})."
+                paragraph "These inputs live on sub-pages or in app state that the per-input swap can't safely write to. Use <b>Edit</b> to open the right page: set the input to <b>${esc(targetDevice.displayName as String)}</b> (ID ${targetId}) and remove <b>${esc(sourceDevice.displayName as String)}</b> (ID ${sourceId})."
                 List<List<String>> rows = manual.collect { Map entry ->
                     List<String> attrs = (entry.subscribedAttrs ?: []) as List<String>
                     List currentIds = (entry.currentDeviceIds ?: []) as List
@@ -290,7 +297,7 @@ Map previewPage(Map params = null) {
 
         if (unmatched) {
             section("Other apps using ${sourceDevice.displayName} (${unmatched.size()})") {
-                paragraph "The hub lists these apps as using <b>${sourceDevice.displayName}</b>, but the scan can't read how they reference it, so it can't change it. Open each app and replace the device by hand, or use ${hubSwapName()}."
+                paragraph "The hub lists these apps as using <b>${esc(sourceDevice.displayName as String)}</b>, but the scan can't read how they reference it, so it can't change it. Open each app and replace the device by hand, or use ${hubSwapName()}."
                 List<List<String>> rows = unmatched.collect { Map entry ->
                     [entry.appLabel as String, entry.appType as String, entry.reason as String,
                      "<a href='/installedapp/configure/${entry.appId}' target='_blank'>Open &rarr;</a>"] as List<String>
@@ -302,9 +309,9 @@ Map previewPage(Map params = null) {
         if (dashboards) {
             section("Mobile dashboards (${dashboards.size()})") {
                 String links = dashboards.sort { it.label }.collect { Map d ->
-                    "<a href='/installedapp/configure/${d.id}' target='_blank'>${d.label}</a>"
+                    "<a href='/installedapp/configure/${d.id}' target='_blank'>${esc(d.label as String)}</a>"
                 }.join(", ")
-                paragraph "Showing ${sourceDevice.displayName}: ${links}"
+                paragraph "Showing ${esc(sourceDevice.displayName as String)}: ${links}"
                 paragraph dashboardAdvice(sourceDevice.getRoomName(), targetDevice.getRoomName(),
                                           targetDevice.displayName as String, targetId as Long)
             }
@@ -393,21 +400,21 @@ private void usageSection(List<Map> swappable, List<Map> manual, List<Map> unmat
                  w ? tone("warning", w.join("<br>")) : ""] as List<String>
     }
     manual.each { Map e ->
-        rows << [appLink(e), e.appType, "input ${e.inputName} (${e.homePage ?: 'page unknown'})", ((e.subscribedAttrs ?: []) as List).join(", "), e.reason] as List<String>
+        rows << [appLink(e), e.appType, "input ${e.inputName} (${e.homePage ?: 'page unknown'})", ((e.subscribedAttrs ?: []) as List).join(", "), esc(e.reason as String)] as List<String>
     }
     unmatched.each { Map e ->
-        rows << ["<a href='/installedapp/configure/${e.appId}' target='_blank'>${e.appLabel}</a>", e.appType, "used (per the hub); how isn't visible to the scan", "", e.reason] as List<String>
+        rows << ["<a href='/installedapp/configure/${e.appId}' target='_blank'>${esc(e.appLabel as String)}</a>", e.appType, "used (per the hub); how isn't visible to the scan", "", esc(e.reason as String)] as List<String>
     }
     dashboards.each { Map d ->
-        rows << ["<a href='/installedapp/configure/${d.id}' target='_blank'>${d.label}</a>", "Mobile dashboard", "lists devices by room", "", ""] as List<String>
+        rows << ["<a href='/installedapp/configure/${d.id}' target='_blank'>${esc(d.label as String)}</a>", "Mobile dashboard", "lists devices by room", "", ""] as List<String>
     }
-    section("Apps using ${sourceDevice.displayName} (${rows.size()})") {
+    section("Apps using ${esc(sourceDevice.displayName as String)} (${rows.size()})") {
         paragraph rawHtml: true, dshTable(["App", "Type", "Where", "Subscribes to", "Notes"], rows)
     }
 }
 
 private String appLink(Map e) {
-    return "<a href='/installedapp/configure/${e.appId}' target='_blank'>${e.appLabel}</a>"
+    return "<a href='/installedapp/configure/${e.appId}' target='_blank'>${esc(e.appLabel as String)}</a>"
 }
 
 // Scans the apps the hub lists as using the source. The result is cached per device pair, since
@@ -640,8 +647,8 @@ Map confirmSwapPage(Map params = null) {
                 return
             }
             paragraph rawHtml: true, pageCss() + backupBox()
-            paragraph rawHtml: true, "${sourceDevice.displayName} (ID ${sourceDevice.id}) will be replaced by ${targetDevice.displayName} (ID ${targetDevice.id}) in:" +
-                "<ul>" + pending.collect { Map e -> "<li>${e.appLabel}: ${e.inputName}</li>" }.join("") + "</ul>" +
+            paragraph rawHtml: true, "${esc(sourceDevice.displayName as String)} (ID ${sourceDevice.id}) will be replaced by ${esc(targetDevice.displayName as String)} (ID ${targetDevice.id}) in:" +
+                "<ul>" + pending.collect { Map e -> "<li>${esc(e.appLabel as String)}: ${esc(e.inputName as String)}</li>" }.join("") + "</ul>" +
                 "<div class='dsh-note'>Each app's settings are saved, so each one runs its updated().</div>"
             href name: "dshGoSwapInputs", page: "resultsPage", title: "Swap in ${plural(pending.size(), 'input')}", description: "", width: 4,
                 params: [token: issueConfirmToken("swap")]
@@ -672,8 +679,8 @@ Map resultsPage(Map params) {
                 ? msgBox("success", "Swapped in ${plural(ok, 'input')}", "Each app was saved, then checked.")
                 : msgBox(ok ? "warn" : "error", "Swapped in ${ok} of ${plural(results.size(), 'input')}", "See the details below. Undo is on the main page."))
             List<List<String>> rows = results.collect { Map r ->
-                ["<a href='/installedapp/configure/${r.appId}' target='_blank'>${r.appLabel}</a>", r.inputName as String,
-                 (r.success as boolean) ? tone("success", "&#10003;") : tone("danger", "&#10007;"), r.message as String] as List<String>
+                ["<a href='/installedapp/configure/${r.appId}' target='_blank'>${esc(r.appLabel as String)}</a>", esc(r.inputName as String),
+                 (r.success as boolean) ? tone("success", "&#10003;") : tone("danger", "&#10007;"), esc(r.message as String)] as List<String>
             }
             paragraph rawHtml: true, dshTable(["App", "Input", "Status", "Details"], rows, [2])
             paragraph rawHtml: true, auditNote()
@@ -827,15 +834,15 @@ private String pairHtml(DeviceWrapper src, DeviceWrapper tgt) {
         String chips = caps.collect { "<span class='dsh-chip'>${it}</span>" }.join("") +
             lacks.collect { "<span class='dsh-chip dsh-warn'>no ${it}</span>" }.join("")
         return "<div class='dsh-dev'><div class='dsh-role'>${role}</div>" +
-            "<div class='font-semibold'><a href='/device/edit/${d.id}' target='_blank'>${d.displayName}</a></div>" +
+            "<div class='font-semibold'><a href='/device/edit/${d.id}' target='_blank'>${esc(d.displayName as String)}</a></div>" +
             "<div class='dsh-note'>ID ${d.id} · ${d.getTypeName()}</div>" +
             (chips ? "<div class='dsh-chips'>${chips}</div>" : "") + "</div>"
     }
     String verdict = ""
     if (src && tgt) {
         List<String> extra = (tgtCaps - srcCaps).sort()
-        verdict = missing ? tone("warning", "${tgt.displayName} lacks ${missing.join(', ')}") :
-            (extra ? muted("Capabilities match; ${tgt.displayName} also has ${extra.join(', ')}") : tone("success", "Capabilities match"))
+        verdict = missing ? tone("warning", "${esc(tgt.displayName as String)} lacks ${missing.join(', ')}") :
+            (extra ? muted("Capabilities match; ${esc(tgt.displayName as String)} also has ${extra.join(', ')}") : tone("success", "Capabilities match"))
         verdict = "<div class='mt-2'>${verdict}</div>"
     }
     return "<div class='dsh-pair'>" + box("Device to replace", src, srcCaps, []) +
@@ -1141,9 +1148,7 @@ private void checkApps(List<Map> pending, List<Map> results, int targetId, Strin
 
 void appButtonHandler(String evt) {
     checkVersion()
-    if (evt == "undoLastSwap") {
-        performUndo()
-    } else if (evt == "showPerInput") {
+    if (evt == "showPerInput") {
         state.showPerInput = true
     } else if (evt == "refreshScan") {
         state.remove("swapSelections")
@@ -1304,7 +1309,7 @@ private boolean nativeSwapSection(int sourceId, int targetId, Set<String> subscr
     if (!nativeReady(n)) {
         section(name) {
             paragraph rawHtml: true, msgBox("info", "${name} isn't available for this pair",
-                "The hub's ${name} can't do this swap: ${n.reason}. The per-input swap below can still change the inputs that accept ${targetDevice.displayName}.")
+                "The hub's ${name} can't do this swap: ${esc(n.reason as String)}. The per-input swap below can still change the inputs that accept ${esc(targetDevice.displayName as String)}.")
         }
         return false
     }
@@ -1321,19 +1326,19 @@ private boolean nativeSwapSection(int sourceId, int targetId, Set<String> subscr
     section("Swap everywhere with ${name}") {
         List<String> cautions = []
         if (onTarget) {
-            cautions << "Apps that use ${targetDevice.displayName} now will move to the old hardware: " +
-                onTarget.collect { Map a -> "<a href='/installedapp/configure/${a.id}' target='_blank'>${a.label}</a>" }.join(", ")
+            cautions << "Apps that use ${esc(targetDevice.displayName as String)} now will move to the old hardware: " +
+                onTarget.collect { Map a -> "<a href='/installedapp/configure/${a.id}' target='_blank'>${esc(a.label as String)}</a>" }.join(", ")
         }
         if (missing) {
-            cautions << "Apps subscribe to ${missing.join(', ')}, which ${targetDevice.displayName} doesn't report."
+            cautions << "Apps subscribe to ${missing.join(', ')}, which ${esc(targetDevice.displayName as String)} doesn't report."
         }
-        String lead = "${name} swaps ${sourceDevice.displayName} in every app that uses it, however the app references it."
+        String lead = "${name} swaps ${esc(sourceDevice.displayName as String)} in every app that uses it, however the app references it."
         paragraph rawHtml: true, cautions
             ? msgBox("warn", "Ready to swap everywhere, with cautions", lead + "<ul>" + cautions.collect { "<li>${it}</li>" }.join("") + "</ul>")
             : msgBox("success", "Ready to swap everywhere", lead)
         paragraph rawHtml: true, "<ul class='m-0'>" + [
             "Every app keeps using device ${sourceId}, which takes over the new hardware. No app setting changes.",
-            "The name, label, room and driver move with the hardware: device ${sourceId} takes ${targetDevice.displayName}'s, and the old hardware becomes device ${targetId}.",
+            "The name, label, room and driver move with the hardware: device ${sourceId} takes ${esc(targetDevice.displayName as String)}'s, and the old hardware becomes device ${targetId}.",
             "Event history stays with the device id."
         ].collect { "<li>${it}</li>" }.join("") + "</ul>"
         href name: "dshGoHubSwap", page: "nativeSwapPage", title: "Swap with ${name}…",
@@ -1348,7 +1353,8 @@ private boolean nativeSwapSection(int sourceId, int targetId, Set<String> subscr
 private Map nativePrepare(String mode, int oldId, int newId) {
     Map n = state.native as Map
     if (n?.framed && !n.result) {
-        nativeFinalize()   // a swap shown but never checked is settled and logged first
+        // a swap shown but never checked is settled and logged first
+        if (nativeFinalize()?.pending) return n + [reason: "the last swap is not checked yet; open Check the result"]
         n = state.native as Map
     }
     boolean api = useSwapApi()
@@ -1563,7 +1569,7 @@ private Map nativeFramePage(String pageName) {
         }
         if (!nativeReady(n)) {
             section {
-                paragraph rawHtml: true, pageCss() + (n?.reason ? msgBox("error", "${name} can't do this", "${n.reason}.") : "Nothing to swap.")
+                paragraph rawHtml: true, pageCss() + (n?.reason ? msgBox("error", "${name} can't do this", "${esc(n.reason as String)}.") : "Nothing to swap.")
                 href "mainPage", title: "Back to the devices", description: ""
             }
             return
@@ -1573,6 +1579,14 @@ private Map nativeFramePage(String pageName) {
             return
         }
         n.before = deviceRecords([n.oldId as int, n.newId as int])
+        if (!n.before[n.oldId.toString()] || !n.before[n.newId.toString()]) {
+            // Without both records the swap could never be checked: stop before it is shown.
+            section {
+                paragraph rawHtml: true, pageCss() + msgBox("error", "The devices could not be read", "Go back and try again.")
+                href "mainPage", title: "Back to the devices", description: ""
+            }
+            return
+        }
         n.framed = true
         state.native = n
         section(sectionClass: "swap-confirm") {
@@ -1589,8 +1603,8 @@ private Map nativeFramePage(String pageName) {
 // The Swap Device confirmation. Its link carries a single-use token to the check page, which
 // sends the swap only the first time it sees that token.
 private void apiConfirmSections(Map n, boolean undo) {
-    String oldLabel = deviceLabel(n.oldId as int)
-    String newLabel = deviceLabel(n.newId as int)
+    String oldLabel = esc(deviceLabel(n.oldId as int))
+    String newLabel = esc(deviceLabel(n.newId as int))
     section(sectionClass: "swap-confirm") {
         hideDoneButton()
         paragraph rawHtml: true, pageCss() + (undo ? "" : backupBox())
@@ -1615,6 +1629,14 @@ private void apiSwap() {
     Map n = state.native as Map
     if (n?.api != "hub2" || !n.token || n.framed) return
     n.before = deviceRecords([n.oldId as int, n.newId as int])
+    if (!n.before[n.oldId.toString()] || !n.before[n.newId.toString()]) {
+        // Without both records the swap could never be checked: it is not sent.
+        n.remove("token")
+        n.framed = true
+        n.result = [outcome: "unchanged", cleanup: [], message: "Nothing changed: the devices could not be read before the swap. Try again."]
+        state.native = n
+        return
+    }
     n.framed = true
     String token = n.remove("token") as String
     state.native = n
@@ -1688,6 +1710,11 @@ private Map nativeFinalize() {
     String newKey = n.newId.toString()
     Map before = (n.before ?: [:]) as Map
     Map after = deviceRecords([n.oldId as int, n.newId as int])
+    if (!before[oldKey] || !before[newKey] || !after[oldKey] || !after[newKey]) {
+        // A device read failed: report it without settling, so the next check reads again.
+        return [outcome: "unclear", cleanup: [], pending: true,
+                message: "The devices could not be read to check the swap; check devices ${oldKey} and ${newKey}."]
+    }
     Map bOld = (before[oldKey] ?: [:]) as Map, bNew = (before[newKey] ?: [:]) as Map
     Map aOld = (after[oldKey] ?: [:]) as Map, aNew = (after[newKey] ?: [:]) as Map
     boolean undo = n.mode == "undo"
@@ -1700,7 +1727,7 @@ private Map nativeFinalize() {
     if (outcome == "swapped") {
         state.remove("scanCache")
         result.message = undo ? "Swapped back: the apps use the original hardware again." :
-            "Swapped: every app that used device ${oldKey} now reaches the hardware that was ${bNew.label}."
+            "Swapped: every app that used device ${oldKey} now reaches the hardware that was ${esc(bNew.label as String)}."
         if (undo) {
             state.remove("lastSwap")
             state.lastUndo = [[appLabel: name, inputName: "all apps", success: true, message: "swapped back"]]
@@ -1728,17 +1755,22 @@ private Map nativeFinalize() {
     return result
 }
 
+private String esc(String s) {
+    if (s == null) return ""
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("'", "&#39;").replace('"', "&quot;")
+}
+
 private List<String> nativeCleanup(Map n, Map bOld, Map aOld, Map aNew) {
     List<String> lines = []
-    lines << "Device ${n.oldId}, the one your apps use, is now named <b>${aOld.label}</b>. " +
+    lines << "Device ${n.oldId}, the one your apps use, is now named <b>${esc(aOld.label as String)}</b>. " +
         "<a href='/device/edit/${n.oldId}' target='_blank'>Open it</a> to rename it" +
-        (bOld.room && bOld.room != aOld.room ? " or put it back in room <b>${bOld.room}</b>" : "") + "."
-    lines << "The old hardware is now device ${n.newId}, <b>${aNew.label}</b>. " +
+        (bOld.room && bOld.room != aOld.room ? " or put it back in room <b>${esc(bOld.room as String)}</b>" : "") + "."
+    lines << "The old hardware is now device ${n.newId}, <b>${esc(aNew.label as String)}</b>. " +
         "<a href='/device/edit/${n.newId}' target='_blank'>Open it</a> to remove it or reuse it."
     List onTarget = (n.onTarget ?: []) as List
     if (onTarget) {
         lines << tone("warning", "These apps used the replacement before the swap and now use the old hardware: " +
-            onTarget.collect { a -> "<a href='/installedapp/configure/${(a as Map).id}' target='_blank'>${(a as Map).label}</a>" }.join(", "))
+            onTarget.collect { a -> "<a href='/installedapp/configure/${(a as Map).id}' target='_blank'>${esc((a as Map).label as String)}</a>" }.join(", "))
     }
     List missing = (n.missingAttrs ?: []) as List
     if (missing) {
@@ -1751,9 +1783,14 @@ private List<String> nativeCleanup(Map n, Map bOld, Map aOld, Map aNew) {
 private Map deviceRecords(List<Integer> ids) {
     Map out = [:]
     ids.each { Integer id ->
-        httpGet([uri: BASE_URL, path: "/device/fullJson/${id}", timeout: 15]) { resp ->
-            Map d = ((resp.data as Map)?.device ?: [:]) as Map
-            out[id.toString()] = [dni: d.deviceNetworkId, label: (d.label ?: d.name) as String, room: d.roomName]
+        try {
+            httpGet([uri: BASE_URL, path: "/device/fullJson/${id}", timeout: 15]) { resp ->
+                Map d = ((resp.data as Map)?.device ?: [:]) as Map
+                out[id.toString()] = [dni: d.deviceNetworkId, label: (d.label ?: d.name) as String, room: d.roomName]
+            }
+        } catch (Exception e) {
+            // A failed read leaves the id out; callers treat a missing record as unknown.
+            logWarn "Device ${id} read failed: ${e.message}"
         }
     }
     return out
@@ -1797,11 +1834,11 @@ private String appendAudit(List<String> lines) {
 // room"), so they follow the target once it is in the source's room; nothing in them is swapped.
 String dashboardAdvice(String sourceRoom, String targetRoom, String targetName, Long targetId) {
     if (sourceRoom && sourceRoom != targetRoom) {
-        return "These dashboards list devices by room. Put <a href='/device/edit/${targetId}' target='_blank'>${targetName}</a> " +
-            "in room <b>${sourceRoom}</b>" + (targetRoom ? " (it is in <b>${targetRoom}</b> now)" : "") +
+        return "These dashboards list devices by room. Put <a href='/device/edit/${targetId}' target='_blank'>${esc(targetName)}</a> " +
+            "in room <b>${esc(sourceRoom)}</b>" + (targetRoom ? " (it is in <b>${esc(targetRoom)}</b> now)" : "") +
             " so they show it. The source drops off them once it is removed."
     }
-    return "Nothing to do: these dashboards list devices by room, and they will show ${targetName} on their own."
+    return "Nothing to do: these dashboards list devices by room, and they will show ${esc(targetName)} on their own."
 }
 
 // ---- Apps using a device ----

@@ -85,7 +85,7 @@ Map mainPage() {
         section("Status") {
             paragraph statusReport()
             if (app.id) {
-                String err = state.fileLogError ? "<br><span style='color:var(--hubitat-warning-color, #8a5a00)'>Last write failed: ${state.fileLogError}</span>" : ""
+                String err = state.fileLogError ? "<br><span style='color:var(--hubitat-warning-color, #8a5a00)'>Last write failed: ${esc(state.fileLogError as String)}</span>" : ""
                 paragraph "<a href='/local/${logFileName()}' target='_blank'>Log file</a> (File Manager: ${logFileName()})${err}"
             }
         }
@@ -104,6 +104,11 @@ Map mainPage() {
     }
 }
 
+String esc(String s) {
+    if (s == null) return ""
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("'", "&#39;").replace('"', "&quot;")
+}
+
 private String statusReport() {
     if (!settings.devices) return "No device selected."
     Map offline = state.offline ?: [:]
@@ -111,10 +116,10 @@ private String statusReport() {
     List<String> lines = []
     settings.devices.sort { it.displayName }.each { dev ->
         if (!dev.hasAttribute(attr)) {
-            lines << "• ${dev.displayName}: <b>no ${attr} attribute</b>, never revived by this app"
+            lines << "• ${esc(dev.displayName as String)}: <b>no ${esc(attr)} attribute</b>, never revived by this app"
             return
         }
-        String line = "• ${dev.displayName}: ${attr} ${dev.currentState(attr)?.value ?: 'unknown'}"
+        String line = "• ${esc(dev.displayName as String)}: ${esc(attr)} ${esc(dev.currentState(attr)?.value as String) ?: 'unknown'}"
         Map e = offline[dev.id as String]
         if (e) {
             line += " since ${formatAge(e.since as long)}"
