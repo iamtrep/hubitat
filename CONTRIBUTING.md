@@ -47,6 +47,7 @@ README.md         As per usual convention
 TESTING.md        Testing methodology & the closed-loop contract
 TEST_COVERAGE.md  Every app, driver and integration with its tests
 TODO.md           Work that spans several apps; links to per-project backlogs
+catalog.json      Projects past work-in-progress: a permanent id, a name and the files
 ```
 
 ## Marking work-in-progress
@@ -56,6 +57,10 @@ intentionally hidden from ancestor/index narratives. The directory's own `README
 still authoritative; only mentions from parent READMEs (e.g. the root `README.md`,
 `integrations/README.md`) are suppressed until the marker is removed. Find all WIP
 directories with `git ls-files | grep '\.wip$'`.
+
+When the marker goes, add the project to [`catalog.json`](catalog.json): an id that will never
+change, its name, its area and its files. A new app or driver that starts without a marker is added
+in its first commit.
 
 Work-in-progress code is held to every rule in `ARCHITECTURE.md` except `app-ui-version-lockstep`;
 mark the exception with `// arch:ok app-ui-version-lockstep: work in progress`.
