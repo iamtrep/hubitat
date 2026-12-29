@@ -333,20 +333,23 @@ void fetchObservation(Map poll) {
 void observationResponse(resp, Map data) {
     List errors = ((data?.errors ?: []) as List).collect()
     boolean observationOk = false
+    // The value this poll observed goes to the forecast step in the poll data: an event sent here
+    // is not always readable from the attribute by the time the forecast's callback runs.
+    Map seen = [:]
     try {
         if (resp.hasError()) {
             errors << "observation: ${resp.getErrorMessage()}".toString()
         } else {
-            observationOk = parseObservationResponse(resp, errors)
+            observationOk = parseObservationResponse(resp, errors, seen)
         }
     } catch (Exception e) {
         errors << "observation: ${e.message}".toString()
     }
-    fetchForecast([sid: data.sid, errors: errors, observationOk: observationOk])
+    fetchForecast([sid: data.sid, errors: errors, observationOk: observationOk, observedAqhi: seen.aqhi?.toString()])
 }
 
 // True when the API answered, with or without a new observation. Adds failures to errors.
-boolean parseObservationResponse(resp, List errors) {
+boolean parseObservationResponse(resp, List errors, Map seen = [:]) {
     if (resp.status != 200) {
         errors << "observation: HTTP ${resp.status}".toString()
         return false
@@ -363,6 +366,7 @@ boolean parseObservationResponse(resp, List errors) {
     if (!props) return true
 
     BigDecimal aqhi = props.aqhi as BigDecimal
+    seen.aqhi = aqhi
     String locationName = props.location_name_en as String
     String obsTime = props.observation_datetime_text_en as String
     String obsDt = props.observation_datetime as String
@@ -453,7 +457,7 @@ void forecastResponse(resp, Map data) {
         if (resp.hasError()) {
             errors << "forecast: ${resp.getErrorMessage()}".toString()
         } else {
-            forecastOk = parseForecastResponse(resp, errors)
+            forecastOk = parseForecastResponse(resp, errors, data?.observedAqhi ? new BigDecimal(data.observedAqhi as String) : null)
         }
     } catch (Exception e) {
         errors << "forecast: ${e.message}".toString()
@@ -463,7 +467,7 @@ void forecastResponse(resp, Map data) {
 }
 
 // True when the API answered, with or without forecasts. Adds failures to errors.
-boolean parseForecastResponse(resp, List errors) {
+boolean parseForecastResponse(resp, List errors, BigDecimal observedAqhi = null) {
     if (resp.status != 200) {
         errors << "forecast: HTTP ${resp.status}".toString()
         return false
@@ -549,7 +553,7 @@ boolean parseForecastResponse(resp, List errors) {
     }
 
     // Trend: compare current AQHI to average of next 3 hours
-    BigDecimal currentAqhi = device.currentValue("aqhi") as BigDecimal
+    BigDecimal currentAqhi = observedAqhi != null ? observedAqhi : device.currentValue("aqhi") as BigDecimal
     if (currentAqhi != null && futureForecasts.size() >= 3) {
         BigDecimal sum = 0
         int count = 0
@@ -575,7 +579,7 @@ boolean parseForecastResponse(resp, List errors) {
     buildForecastHtml(futureForecasts)
 
     // Fall back to forecast when observation is missing or stale
-    boolean useForecastFallback = (device.currentValue("aqhi") == null) || state.observationStale
+    boolean useForecastFallback = (currentAqhi == null) || state.observationStale
     if (useForecastFallback && !futureForecasts.isEmpty()) {
         BigDecimal aqhi = futureForecasts[0].aqhi as BigDecimal
         int rounded = Math.round(aqhi) as int
