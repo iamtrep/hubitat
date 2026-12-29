@@ -312,6 +312,10 @@ cases:
     # Case 8's rejected file name is still set, so this cycle's row is lost too.
     allow_log_patterns:
       - "Skipping write to .*could not read it"
+      # The next case's setup saves a setting inside this case's log window: the save re-syncs the
+      # dashboard file from GitHub and logs the outcome at warn, or the failure.
+      - "Dashboard UI"
+      - "UI sync rejected"
       - "Async UI sync failed"
 
   # ─── Case 10: the pump ignores the off command ──────────────────────

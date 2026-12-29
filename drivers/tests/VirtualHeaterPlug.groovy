@@ -56,7 +56,8 @@ void setStuck(String v) { sendEvent(name: "stuck", value: v, descriptionText: "$
 
 void setUnplugged(String v) {
     sendEvent(name: "unplugged", value: v, descriptionText: "${device.displayName} unplugged ${v}")
-    if (device.currentValue("switch") == "on") sendEvent(name: "power", value: drawWhenOn(), unit: "W")
+    // The new value is passed on: an event just sent is not yet readable from the attribute.
+    if (device.currentValue("switch") == "on") sendEvent(name: "power", value: drawWhenOn(v), unit: "W")
 }
 
 void setPower(BigDecimal w) { sendEvent(name: "power", value: w, unit: "W") }
@@ -67,4 +68,6 @@ private void countCommand() { sendEvent(name: "commandCount", value: ((device.cu
 
 private boolean stuck() { device.currentValue("stuck") == "true" }
 
-private Integer drawWhenOn() { device.currentValue("unplugged") == "true" ? 0 : ((ratedW ?: 1000) as Integer) }
+private Integer drawWhenOn(String unplugged = null) {
+    (unplugged ?: device.currentValue("unplugged")) == "true" ? 0 : ((ratedW ?: 1000) as Integer)
+}
