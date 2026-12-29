@@ -543,6 +543,8 @@ From that page: the device sends power only when it changes by more than 1 % and
 
 An older plug is expected to refuse them with an error status in the Write Attributes Response *(inferred: the version that added them)*.
 
+On a 3RSP02028BZ, `countdownToTurnOn` (`0xFF03`/`0x0002`, UINT16 seconds, manufacturer code `0x1233`) is a lasting setting, not a one-shot timer. With 30 written while the relay was on, an Off command opened the relay and the plug closed it again by itself 30 s later. The attribute still read 30, and a second Off with no new write did the same. 0 written back read 0 *(probed 2.5.3.155, C-7, plug firmware 1.01.01, `/zigbeeLogsocket`)*.
+
 The `StartupOnOff` factory default is `PreviousValue` from 1.00.98 *(reported: vendor firmware-history page, link not kept)*.
 
 Seen in a capture: `AC_PowerFactor` is not subject to the power floor and floods at idle, an idle plug sending one report every 10–20 s that alternates between about 0.16 and 0.26 on the factory reporting setup *(probed firmware not recorded, one 3RSP plug, `/zigbeeLogsocket`)*.
@@ -558,6 +560,8 @@ On a 3RSP02064Z with plug firmware 1.00.63, writes to `powerRiseThreshold` and `
 Read with manufacturer code `0x1407` after the update: both thresholds 3200 W, `meteringOnlyMode` 0, the two countdowns (`0x0001`, `0x0002`) 0, and LED brightness (Basic `0xFF01`) 2 *(probed 2.5.3.133, C-7, plug firmware 1.00.63)*.
 
 On plug firmware 1.00.63, 10 W written to both thresholds read back as 10 W, and 3200 W written back read 3200 W *(probed 2.5.3.158, C-8 Pro, plug firmware 1.00.63, `/zigbeeLogsocket`)*.
+
+On a 3RSP02064Z, `countdownToTurnOn` (`0xFF03`/`0x0002`, manufacturer code `0x1407`) is a lasting setting too: with 10 written while the relay was on, two Off commands in a row each opened the relay for 10 s, with no write between them, and the plug closed it by itself. 0 written back read 0 *(probed 2.5.3.161, C-8 Pro, plug firmware 1.00.63, `/zigbeeLogsocket`)*.
 
 LED brightness (Basic `0xFF01`, UINT8, manufacturer code `0x1407`) is writable on plug firmware 1.00.63: 50 returned Success and read back 50, and 2 written back read 2 *(probed 2.5.3.158, C-8 Pro, plug firmware 1.00.63, `/zigbeeLogsocket`)*. On 1.00.47 the same write was refused with Unsupported Attribute (`0x86`) *(probed firmware not recorded, plug firmware 1.00.47)*.
 
