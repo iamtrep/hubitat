@@ -155,7 +155,7 @@ Set on the bridge device's page:
 |---|---|---|
 | Hub username | _(blank)_ | Only for a hub with hub security. Clearing it also removes the stored password |
 | Hub password | _(blank)_ | Stored encrypted and never shown again; enter it only to change it |
-| Store the hub password encrypted | on | An encrypted password can be read only on this hub. Before moving to another hub, turn it off and save, back up, restore on the new hub, then turn it back on. Off, the password stays in its field |
+| Store the hub password encrypted | on | An encrypted password can be read only on this hub. When moving to another hub, leave this on and enter it again there: a backup made with it off holds the password in plain text. To carry it over instead, turn it off and save, back up, restore on the new hub, then turn it back on. Off, the password stays in its field |
 | Auto-reconnect on disconnect | on | Reconnect after a drop, with the waits above |
 | Reconnect after minutes without a log line | 30 | 0 turns it off. A quiet hub may reconnect once per period, which is harmless |
 | WebSocket ping interval | 30 s | Keepalive ping, 10–300 s |
@@ -204,7 +204,7 @@ The bridge device has **Connect**, **Disconnect** and **Reconnect** commands. It
 
 | Setting | Default | Description |
 |---|---|---|
-| Store the POST URLs encrypted | on | Encrypted URLs can be read only on this hub. Before moving to another hub, turn it off and save, back up, restore on the new hub, then turn it back on. Off, the URLs are kept in plain text in the app's state |
+| Store the POST URLs encrypted | on | Encrypted URLs can be read only on this hub. When moving to another hub, leave this on and enter them again there: a backup made with it off holds the URLs in plain text. To carry them over instead, turn it off and save, back up, restore on the new hub, then turn it back on. Off, the URLs are kept in plain text in the app's state |
 | Enable info logging | on | One line per line sent |
 | Enable debug logging | off | Rate-limit and output errors; turns itself off after 30 minutes |
 | Enable trace logging | off | Shown when debug logging is on; turns itself off after 30 minutes |

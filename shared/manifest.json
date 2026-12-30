@@ -901,7 +901,7 @@
             ]
         },
         "secret-store-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "secretsEncrypted",
                 "encryptSecretsHelp",
@@ -945,7 +945,7 @@
             ]
         },
         "secret-store-driver": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "secretsEncrypted",
                 "encryptSecretsHelp",
@@ -1013,7 +1013,7 @@
             ]
         },
         "secret-store-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "secretsEncrypted",
                 "encryptSecretsHelp",
@@ -1750,7 +1750,7 @@
             ]
         },
         "secret-store-driver": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "secretsEncrypted",
                 "encryptSecretsHelp",
@@ -1848,7 +1848,7 @@
             ]
         },
         "secret-store-driver": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "secretsEncrypted",
                 "encryptSecretsHelp",
@@ -1965,7 +1965,7 @@
             ]
         },
         "secret-store-driver": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "secretsEncrypted",
                 "encryptSecretsHelp",
@@ -2676,7 +2676,7 @@
             ]
         },
         "secret-store-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "secretsEncrypted",
                 "encryptSecretsHelp",
@@ -2746,7 +2746,7 @@
             ]
         },
         "secret-store-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "secretsEncrypted",
                 "encryptSecretsHelp",
@@ -2854,7 +2854,7 @@
             ]
         },
         "secret-store-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "secretsEncrypted",
                 "encryptSecretsHelp",
@@ -2917,7 +2917,7 @@
             ]
         },
         "secret-store-app": {
-            "version": 1,
+            "version": 2,
             "items": [
                 "secretsEncrypted",
                 "encryptSecretsHelp",

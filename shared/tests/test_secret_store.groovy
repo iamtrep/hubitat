@@ -74,10 +74,25 @@ Script load(String block, Map settings, Map state) {
     state.refreshTokenEnc = 'F(other)'
     s.binding.SECRET_CACHE.clear(); s.binding.calls.clear()
     check("${p}: foreign ciphertext reads null", s.readSecret('refreshToken'), null)
-    check("${p}: and is cleared", state.containsKey('refreshTokenEnc'), false)
+    check("${p}: and is kept", state.containsKey('refreshTokenEnc'), true)
+    check("${p}: but counts as not stored", s.hasSecret('refreshToken'), false)
     check("${p}: with a warning naming it", s.binding.calls.any { it.startsWith('warn: the stored refreshToken') }, true)
+    s.binding.calls.clear()
+    check("${p}: a second read neither decrypts nor warns", [s.readSecret('refreshToken'), s.binding.calls], [null, []])
+    s.binding.SECRET_CACHE.clear()   // a reboot or code save
+    check("${p}: after a reboot it counts as stored again", s.hasSecret('refreshToken'), true)
+    s.readSecret('refreshToken')
+    s.binding.calls.clear()
+    s.storeSecrets([refreshToken: null])
+    check("${p}: a Save with encryption on keeps it", state.containsKey('refreshTokenEnc'), true)
+    settings.encryptSecrets = false
+    s.storeSecrets([refreshToken: null])
+    check("${p}: turning encryption off keeps it too", [state.containsKey('refreshTokenEnc'), state.refreshToken], [true, null])
+    settings.remove('encryptSecrets')
     state.refreshTokenEnc = 'X(other)'
+    s.binding.SECRET_CACHE.clear()
     check("${p}: a decrypt that throws reads null too", s.readSecret('refreshToken'), null)
+    check("${p}: and is tried again at the next read", [s.hasSecret('refreshToken'), s.binding.SECRET_CACHE['7:refreshToken']], [true, null])
     state.refreshTokenEnc = 'garbage'
     check("${p}: a non-ciphertext reads null", s.readSecret('refreshToken'), null)
 
@@ -125,7 +140,9 @@ Script load(String block, Map settings, Map state) {
     s.binding.SECRET_CACHE.put('7:a', ['x', 'y']); s.binding.SECRET_CACHE.put('8:a', ['x', 'y'])
     s.forgetSecrets()
     check("${p}: forget drops only this owner's entries", s.binding.SECRET_CACHE.keySet() as List, ['8:a'])
-    check("${p}: help text names the move", s.encryptSecretsHelp().contains('Before moving to another hub'), true)
+    check("${p}: help text recommends entering them again", s.encryptSecretsHelp().contains('leave this on and enter them again'), true)
+    check("${p}: and still gives the turn-off steps", s.encryptSecretsHelp().contains('turn this off and save, back up'), true)
+    check("${p}: a driver's names the driver switch", s.encryptSecretsHelp().contains('another driver erases'), block.contains('driver'))
 }
 
 println "\n${passed} passed, ${failed} failed"
