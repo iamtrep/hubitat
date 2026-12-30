@@ -26,7 +26,7 @@ import groovy.json.JsonOutput
 import groovy.transform.Field
 import java.util.concurrent.ConcurrentHashMap
 
-@Field static final String CODE_VERSION = '0.1.0'
+@Field static final String CODE_VERSION = '0.1.1'
 
 // Cluster IDs
 @Field static final int CL_POWER = 0x002F
@@ -89,6 +89,7 @@ metadata {
         attribute 'runMode', 'string'
         attribute 'cleanMode', 'string'
         attribute 'supportedAreas', 'string'
+        attribute 'roomsByMap', 'string'
         attribute 'selectedAreas', 'string'
         attribute 'currentArea', 'string'
         attribute 'progress', 'string'
@@ -186,7 +187,7 @@ void cleanAreas(String areas) {
         else unknown << token
     }
     if (unknown) {
-        raiseError("unknown room(s): ${unknown.join(', ')}; known: ${supported*.name.join(', ')}")
+        raiseError("unknown room(s): ${unknown.join(', ')}; known: ${supported*.name.join(', ')}${emptyMapsNote(state.maps, supported)}")
         return
     }
     String names = ids.collect { areaName(it) }.join(', ')
@@ -496,6 +497,25 @@ private void emitAreas() {
         e
     }
     emit('supportedAreas', JsonOutput.toJson(out), null)
+    emit('roomsByMap', roomsByMapText(state.maps, state.areas), null)
+}
+
+// A robot may list several maps but publish the rooms of one only, and not say which map is loaded.
+static List<Map> mapsWithoutRooms(List maps, List areas) {
+    return (maps ?: []).findAll { m -> !(areas ?: []).any { it.mapId?.toString() == m.id?.toString() } }
+}
+
+static String roomsByMapText(List maps, List areas) {
+    if (!maps) return (areas ?: [])*.name.join(', ') ?: 'no rooms published'
+    return maps.collect { m ->
+        String rooms = (areas ?: []).findAll { it.mapId?.toString() == m.id?.toString() }*.name.join(', ')
+        "${m.name}: ${rooms ?: 'no rooms published'}"
+    }.join('; ')
+}
+
+static String emptyMapsNote(List maps, List areas) {
+    List<Map> empty = mapsWithoutRooms(maps, areas)
+    return empty ? "; the robot publishes no rooms for ${empty*.name.join(', ')}" : ''
 }
 
 private void emitSelected() {

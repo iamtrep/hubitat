@@ -29,13 +29,14 @@ A driver for Matter robot vacuums. It does what the built-in "Generic Matter RVC
 
 ## Attributes
 
-`operationalState` (docked, charging, running, paused, seeking charger, …), `operationalError`, `runMode`, `cleanMode`, `battery`, `switch` (on while cleaning or mapping), `supportedAreas` (JSON `[{id, name, mapId, mapName}]`), `selectedAreas` (names, or `all`), `currentArea`, `progress`, `lastError`.
+`operationalState` (docked, charging, running, paused, seeking charger, …), `operationalError`, `runMode`, `cleanMode`, `battery`, `switch` (on while cleaning or mapping), `supportedAreas` (JSON `[{id, name, mapId, mapName}]`), `roomsByMap` (the same rooms as text, per map, with `no rooms published` for a map that has none), `selectedAreas` (names, or `all`), `currentArea`, `progress`, `lastError`.
 
 ## Known limitations
 
 - `currentArea` and `progress` stay empty on robots that don't report them. The Qrevo 2 Pro doesn't.
 - Room names containing a comma can't be given by name; use the area ID from `supportedAreas`.
-- On a robot with several maps, `cleanAreas` looks up names and IDs only among the rooms in `supportedAreas`. If a name is there for two maps, it matches the first; use the ID.
-- The Qrevo 2 Pro publishes the rooms of one map at a time over Matter, so `supportedAreas` lists one floor and `cleanAreas` can't clean the other floor's rooms, by name or by ID. Other Matter controllers see the same list. The list can change when you switch floors or edit rooms in the Roborock app.
+- On a robot with several maps, `cleanAreas` looks only among the rooms the robot currently publishes. If a name is there for two maps, it matches the first; use the ID.
+- Otherwise prefer names to IDs: some robots renumber their areas.
+- The Qrevo 2 Pro publishes the rooms of one map at a time over Matter, and that map isn't always the loaded one: after a floor switch it can keep giving the previous floor's rooms, even to **Refresh**. The robot doesn't report which map is loaded, so the driver can't detect this. Check `roomsByMap` before cleaning by room.
 - Selecting rooms while a job is running depends on the robot (Service Area's SelectWhileRunning feature); the Qrevo 2 Pro doesn't support it, so pause or dock first.
 - Room names, modes and map come from the robot's own app. Rename rooms there, then click **Refresh**.
