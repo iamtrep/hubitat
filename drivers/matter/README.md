@@ -35,6 +35,7 @@ A driver for Matter robot vacuums. It does what the built-in "Generic Matter RVC
 
 - `currentArea` and `progress` stay empty on robots that don't report them. The Qrevo 2 Pro doesn't.
 - Room names containing a comma can't be given by name; use the area ID from `supportedAreas`.
-- On a robot with several maps, a room name used on two maps matches the first; use the ID.
+- On a robot with several maps, `cleanAreas` looks up names and IDs only among the rooms in `supportedAreas`. If a name is there for two maps, it matches the first; use the ID.
+- The Qrevo 2 Pro publishes the rooms of one map at a time over Matter, so `supportedAreas` lists one floor and `cleanAreas` can't clean the other floor's rooms, by name or by ID. Other Matter controllers see the same list. The list can change when you switch floors or edit rooms in the Roborock app.
 - Selecting rooms while a job is running depends on the robot (Service Area's SelectWhileRunning feature); the Qrevo 2 Pro doesn't support it, so pause or dock first.
 - Room names, modes and map come from the robot's own app. Rename rooms there, then click **Refresh**.
