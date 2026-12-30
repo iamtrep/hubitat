@@ -189,7 +189,7 @@ Map loginPage() {
         }
         section("Credentials") {
             input "fglairEmail",    "text",     title: "Email",    required: true, submitOnChange: true
-            input "fglairPassword", "password", title: state.passwordEnc ? "Password (stored, enter only to change it)" : "Password",
+            input "fglairPassword", "password", title: hasSecret("password") ? "Password (stored, enter only to change it)" : "Password",
                   required: !hasSecret("password", "fglairPassword"), submitOnChange: true
             input "btnLogin",       "button",   title: "Login"
         }
@@ -503,7 +503,13 @@ private List<ChildDeviceWrapper> unitChildren() {
 
 @Field static final Map<String, String> SECRET_NAMES = [accessToken: null, refreshToken: null, password: "fglairPassword"]
 
-private boolean isAuthenticated() { return hasSecret("accessToken") }
+// A session is stored and something readable can carry it on: a refresh token, the password for a new
+// sign-in, or an access token not yet expired. False while none can be decrypted; the session stays stored.
+private boolean isAuthenticated() {
+    if (!state.accessToken && !state.accessTokenEnc) return false
+    if (hasSecret("refreshToken") || hasSecret("password", "fglairPassword")) return true
+    return hasSecret("accessToken") && now() < ((state.tokenExpiry ?: 0L) as long)
+}
 
 private String accessToken()   { return readSecret("accessToken") }
 private String refreshTokenValue() { return readSecret("refreshToken") }
@@ -533,6 +539,7 @@ private void postSignIn(boolean manual) {
     if (!email || !password) {
         atomicState.remove("authStartedAt")
         if (manual) state.authError = "Email and password required."
+        else if (email && state.refreshTokenEnc && !refreshTokenValue()) sessionUnreadable()
         else haltAuth("Stored FGLair credentials are missing.")
         return
     }
@@ -686,8 +693,9 @@ private void afterAuth() {
     runIn(2, "fetchDevices")
 }
 
+// Also true when the access token can't be read: a refresh replaces it, and no request goes out without one.
 private boolean tokenNearExpiry() {
-    if (!state.tokenExpiry) return true
+    if (!state.tokenExpiry || !accessToken()) return true
     return now() > ((long) state.tokenExpiry) - 60_000L
 }
 
@@ -718,6 +726,22 @@ private void haltAuth(String reason) {
     markUnitsOffline("signed out of FGLair")
 }
 
+// Neither the refresh token nor the password can be decrypted. FGLair refused nothing, so the session stays
+// stored: systemStart resumes it if a reboot makes it readable. A decrypt that failed with an exception
+// still counts as stored (hasSecret), and the next poll tries it again.
+private void sessionUnreadable() {
+    discardPendingWrites()
+    if (isAuthenticated()) {
+        noteTransientFailure "the stored FGLair login can't be read now"
+        return
+    }
+    String reason = "The stored FGLair login can't be read, as after a hub restore."
+    logError "${reason} Polling stopped; log in again from the manager page."
+    state.authError = reason
+    markUnitsOffline("FGLair login not readable")
+    stopSessionJobs()
+}
+
 private void clearSession() {
     writeSecret("accessToken", null)
     writeSecret("refreshToken", null)
@@ -732,7 +756,11 @@ private void clearSession() {
     state.remove("cloudPausedUntil")
     state.remove("sessionRegion")
     POLL.clear()
-    // Only the session's own handlers; a pending logsOff must still run.
+    stopSessionJobs()
+}
+
+// Only the session's own handlers; a pending logsOff must still run.
+private void stopSessionJobs() {
     ["pollTick", "refreshToken", "fetchDevices", "fetchPropertiesDeferred"].each { unschedule(it) }
 }
 

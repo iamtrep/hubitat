@@ -22,6 +22,14 @@ abstract class StubApp extends Script {
     List<List> logs = []             // [level, message]
     Map<String, Expando> children = [:]
 
+    Set unreadable = []              // ciphertexts decrypt() gives null for, as another hub's
+    Set throwing = []                // ciphertexts decrypt() throws on
+
+    String encrypt(String v) { "E:" + v }
+    String decrypt(String v) {
+        if (v in throwing) throw new IllegalStateException("busy")
+        v in unreadable ? null : v.substring(2)
+    }
     def definition(Map m) {}
     def preferences(Closure c) {}
     long now() { clock }
@@ -33,6 +41,7 @@ abstract class StubApp extends Script {
     }
     void runIn(Number s, String h, Map o = null) { scheduled << [s, h] }
     void unschedule(Object... a) {}
+    void schedule(String cron, String h) { scheduled << [cron, h] }
     void asynchttpGet(String cb, Map params, Map data) { requests << [method: 'GET', callback: cb, params: params, data: data] }
     void asynchttpPost(String cb, Map params, Map data) { requests << [method: 'POST', callback: cb, params: params, data: data] }
     def getChildDevice(String dni) { children[dni] }
@@ -299,6 +308,60 @@ a.handlePropertiesResponse(okResp, "D1")
 String trace = a.logs.find { it[0] == 'trace' && (it[1] as String).contains('fetchProperties(D1) ->') }?.getAt(1)
 check "values keep their keys", trace?.contains('displayTemp:7000') && trace?.contains('opMode:6')
 check "updatedAt keyed like the values", trace?.contains('updatedAt:[opMode:2026-11-24T12:00:04Z, displayTemp:2026-11-24T12:00:00Z]')
+
+println "Stored login that can't be decrypted"
+// Signed in with everything encrypted; bad names the values decrypt() can't read
+def sealed = { List bad, String how = 'unreadable' ->
+    def x = fresh()
+    ["accessToken", "refreshToken"].each { x.state.remove(it) }
+    x.settings.fglairEmail = "a@b.c"
+    x.state.accessTokenEnc = "E:tok"; x.state.refreshTokenEnc = "E:ref"; x.state.passwordEnc = "E:pw"
+    x."${how}".addAll(bad)
+    x
+}
+def reboot = { x -> x.class.getDeclaredField('SECRET_CACHE').with { setAccessible(true); get(null) }.clear(); x.unreadable.clear() }
+
+a = sealed(["E:tok"])
+a.fetchDevices()
+check "access token only: refreshed first, no request without a token", a.requests*.callback == ["refreshTokenCallback"]
+a.refreshTokenCallback(resp(503), [:])
+a.clock += 31_000L
+a.fetchDevices()
+check "a refresh that fails for now is tried again at the next poll", posts(a, "refreshTokenCallback").size() == 2
+a = sealed(["E:tok"])
+a.sendCommand("fglair-unit-D1", "fan_speed", 2)
+check "a command waits for the refresh", a.atomicState.pendingWrites?.size() == 1 && a.requests*.callback == ["refreshTokenCallback"]
+
+a = sealed(["E:tok", "E:ref"])
+a.fetchDevices()
+check "refresh token too: signs in with the password", a.requests.size() == 1 && (a.requests[0].params.uri as String).endsWith("/users/sign_in.json")
+
+a = sealed(["E:tok", "E:ref", "E:pw"])
+a.sendCommand("fglair-unit-D1", "fan_speed", 2)
+check "nothing readable: no request", a.requests.isEmpty()
+check "every stored value is kept", [a.state.accessTokenEnc, a.state.refreshTokenEnc, a.state.passwordEnc] == ["E:tok", "E:ref", "E:pw"] && a.state.tokenExpiry != null
+check "shown as signed out, with the reason", !a.isAuthenticated() && a.state.authError != null
+check "units offline, the queued command reported failed", a.children.values().every { it.health == ["offline"] } && a.children["fglair-unit-D1"].results == [["fan_speed", false]]
+reboot(a)
+a.scheduled.clear()
+a.systemStartHandler(null)
+check "readable after a reboot: polling resumes by itself", a.isAuthenticated() && a.scheduled.any { it[1] == "fetchDevices" }
+
+a = sealed(["E:ref", "E:pw"])
+a.fetchDevices()
+check "a readable access token is used until it expires", a.requests*.callback == ["fetchDevicesCallback"]
+a.clock += 3_600_001L
+a.refreshToken()
+check "then signed out, values kept", !a.isAuthenticated() && a.state.refreshTokenEnc == "E:ref" && a.state.authError != null
+
+a = sealed(["E:tok", "E:ref", "E:pw"], 'throwing')
+a.fetchDevices()
+check "a decrypt that throws: not signed out, tried at the next poll", a.isAuthenticated() && a.requests.isEmpty() && a.state.authError == null
+
+a = sealed(["E:pw"])
+a.refreshToken()
+a.refreshTokenCallback(resp(401), [:])
+check "a refresh token FGLair refused is still cleared", a.state.refreshTokenEnc == null && a.state.authError != null
 
 println ""
 println "${pass} passed, ${fail} failed"
