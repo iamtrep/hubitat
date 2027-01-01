@@ -16,6 +16,7 @@ Installing and configuring app instances, export, import and clone, app status, 
   - [Climate scheduler JSON API](#climate-scheduler-json-api)
 - [Export, Import and Clone of app instances](#export-import-and-clone-of-app-instances)
 - [App instance status](#app-instance-status)
+- [Visual Rule Builder 2.0 rules](#visual-rule-builder-20-rules)
 - [App access tokens](#app-access-tokens)
 - [App OAuth endpoint authentication (`Bearer` header)](#app-oauth-endpoint-authentication-bearer-header)
   - [Cloud relay response size limit](#cloud-relay-response-size-limit)
@@ -122,6 +123,13 @@ The App Status page's Export/Import/Clone button opens a hidden built-in app, "E
 - **Result:** a new instance with the same settings, `state` (plus `clonedName`) and subscriptions; a child app attaches under its original parent. A remapped `dev{id}` rewrites the setting and its subscription. The lifecycle runs twice, before and after `state` is restored, and the app acts at once on the restored runtime state: an HFC import whose state said it owned the fan turned the fan off within 2 s *(probed 2.5.2.129)*.
 - **Restore** (`_action_href_name|restoreApps|55`, button `restoreNow`, runs on the next render) works only when the exported app id no longer exists. It keeps the label and offers no device remap. The app returns under a **new id**, so references to the old id stay broken *(probed 2.5.2.129)*.
 - **Clone:** press `cloneRuleButton`, then open `importRule` and continue as for an import. One press in the `settings[cloneRuleButton]=clicked` form did nothing; a repeat with `cloneRuleButton=clicked` worked. The cause was not isolated *(probed 2.5.2.129)*.
+- **From app code, without that page:** an installed child app's handle has `exportAppData(List<Long> ids)` and `importAppData(String json)` *(probed 2.5.3.161, C-8 Pro, throwaway apps)*.
+  - Get the handle with `getChildAppsByParentId(parentId)`. Only built-in child apps answer: Rule Machine rules and Notifiers did, for any app id on the hub, a custom parent app included; three children of custom apps returned null. `app` itself returned null, and `getAppByAppId()`'s object has no such method *(probed 2.5.3.161, C-8 Pro, throwaway apps)*. A disabled child also returns null *(community: [kingpanther13](https://github.com/kingpanther13/Hubitat-local-MCP-server/blob/main/resources/hub2-source/README.md))*.
+  - The export is the JSON of the page's file, holding exactly the ids given: name the child apps too *(probed 2.5.3.161, C-8 Pro, throwaway apps)*.
+  - The import returns `{newDeviceList, newAppList, newAppMap}` and creates the apps at once. The label comes from the row's `appLabel` *(probed 2.5.3.161, C-8 Pro, throwaway apps)*.
+  - **Set `useThisDeviceId` in each `deviceReplacements` entry.** The device that had it was kept; the one without it was replaced by a new virtual device *(probed 2.5.3.161, C-8 Pro, throwaway apps)*.
+  - Importing a child alone created a new parent instance beside the existing one, for a parent type that allows several *(probed 2.5.3.161, C-8 Pro, throwaway apps)*.
+  - A copy of a stopped rule runs, and a copy of a disabled app is enabled; a pause is kept *(community: [kingpanther13](https://github.com/kingpanther13/Hubitat-local-MCP-server/blob/main/resources/hub2-source/README.md))*.
 - Not tested: import onto another hub, an import whose app type is missing, and single-instance apps *(inferred: what the 2.5.2.129 tests left out)*.
 
 ## App instance status
@@ -140,6 +148,18 @@ The App Status page's Export/Import/Clone button opens a hidden built-in app, "E
   - so a client that tests for a deleted app must accept both *(probed 2.5.3.140, C-8 Pro)*.
     - For an id that never existed, `GET /installedapp/configure/json/{id}` answers 404 with an HTML page, `GET /installedapp/configure/{id}` 200 with an HTML page, `GET /installedapp/delete/{id}` 200 with `{"success":false,"message":"App not found"}`, and `POST /installedapp/btn` 404 with `{"status":"error"}`.
 - Every `scheduledJobs` row, in `statusJson` and in a device's `/device/fullJson`, also carries `id`. In `statusJson` it is null, for cron and one-shot jobs alike. In `fullJson` it is the job's key as group.name: the `runIn` whose handle is `{handler}|dev{deviceId}Once` lists as `dev{deviceId}Once.{handler}` *(probed 2.5.3.133, C-8 Pro, throwaway app and driver)*. The rows had no `id` key on 2.5.2.135 *(false 2.5.2.135)*.
+
+## Visual Rule Builder 2.0 rules
+
+
+- `GET /app/createVisualRuleBuilder20Rule` creates a rule and redirects to its editor *(probed 2.5.3.161, C-8 Pro, throwaway rule)*.
+- `GET /app/ruleBuilder20Json/{id}` answers `name`, `revision`, `rulePaused`, `ruleJson`, `graphDocument`, `runtimeGraph`, `validationErrors`, `validationIssues` and `ruleApps` *(probed 2.5.3.161, C-8 Pro, throwaway rule)*.
+- `POST /app/ruleBuilder20Json/{id}` takes `{name, ruleJson}`, where `ruleJson` is the graph as a JSON string. Any other body is stored as an empty rule *(probed 2.5.3.161, C-8 Pro, throwaway rule)*.
+  - **`success: true` does not mean the rule runs.** An invalid graph is stored with `activatedSuccessfully: false` and its `validationErrors` *(probed 2.5.3.161, C-8 Pro, throwaway rule)*.
+  - **Saving an invalid graph over a running rule stops it:** its subscriptions were gone and its trigger did nothing *(probed 2.5.3.161, C-8 Pro, throwaway rule)*.
+- `GET /app/ruleBuilderPause/{id}/{true|false}` pauses and resumes. `GET /app/ruleBuilderRun/{id}` is the page's "Run actions now"; on a paused rule it answered `success: true` and ran nothing *(probed 2.5.3.161, C-8 Pro, throwaway rule)*.
+- `GET /app/ruleBuilderJson/{id}` is not limited to visual rules: for an unrelated app it returned that app's raw `state` *(probed 2.5.3.161, C-8 Pro, throwaway app)*.
+- The hub publishes the graph format as the MCP resource `hubitat://vrb2/schema` *(community: [kingpanther13](https://github.com/kingpanther13/Hubitat-local-MCP-server/blob/main/resources/hub2-source/README.md))*.
 
 ## App access tokens
 
