@@ -10,7 +10,7 @@
 
 import groovy.transform.Field
 
-@Field static final String CODE_VERSION = "0.2.2"
+@Field static final String CODE_VERSION = "0.2.3"
 
 metadata {
     definition(
@@ -25,6 +25,8 @@ metadata {
 
         attribute "online", "string"
         attribute "healthStatus", "enum", ["online", "offline"]
+        attribute "usbStorageUsed", "number"
+        attribute "usbState", "string"
     }
 }
 
@@ -120,6 +122,10 @@ void handleNetworkUpdate(Map data) {
     if (data.containsKey("online")) {
         sendChanged(name: "online", value: data.online?.toString() ?: "unknown")
     }
+    if (data.usbStorageUsed != null) {
+        sendChanged(name: "usbStorageUsed", value: data.usbStorageUsed, unit: "%", descriptionText: "USB storage is ${data.usbStorageUsed}% full")
+    }
+    if (data.usbState) sendChanged(name: "usbState", value: data.usbState as String)
     setData("firmwareVersion", data.firmwareVersion)
     setData("syncModuleSerial", data.syncModuleSerial)
     if (data.containsKey("cameraCount")) setData("cameraCount", data.cameraCount as int)

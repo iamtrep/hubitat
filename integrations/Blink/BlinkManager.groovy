@@ -42,7 +42,7 @@ definition(
 
 // --- Constants ---
 
-@Field static final String CODE_VERSION = "1.2.0"
+@Field static final String CODE_VERSION = "1.2.1"
 
 @Field static final String OAUTH_BASE_URL = "https://api.oauth.blink.com"
 // The REST API host of a region ("tier"); {tier} is replaced. One constant, so a test build can point it elsewhere.
@@ -91,18 +91,20 @@ private Map loginSession() {
     return LOGIN_SESSION.computeIfAbsent(app.id.toString()) { [:] }
 }
 
-// /media/changed initial-window lookback on first fetch — picks up clips that
-// happened in the hour before the integration started, so a new install with
-// recent activity isn't entirely silent. Subsequent fetches use the persisted
-// cursor (atomicState.lastClipFetchTime).
+// Clip-list lookback on first fetch — picks up clips that happened in the hour
+// before the integration started, so a new install with recent activity isn't
+// entirely silent. Subsequent fetches use the persisted cursor
+// (atomicState.lastClipFetchTime), never further back than this.
 @Field static final long CLIP_INITIAL_WINDOW_SEC = 3600L
-// Each /media/changed window starts this long before the cursor. A clip is listed only once its
-// recording ends but is stamped with its start, so one that was recording when the last request
+// Each clip-list window starts this long before the cursor. A clip is listed only once it is
+// uploaded but is stamped with its start, so one that was recording or uploading when the last request
 // went out can fall before the cursor. Clips not newer than the camera's lastClipTime are skipped.
-@Field static final long CLIP_OVERLAP_SEC = 60L
+@Field static final long CLIP_OVERLAP_SEC = 300L
 // Battery voltage is read from each battery camera's /config this often; a failed read is retried sooner.
 @Field static final long BATTERY_CONFIG_INTERVAL_MS = 86_400_000L
 @Field static final long BATTERY_CONFIG_RETRY_MS = 3_600_000L
+// The USB storage status of a sync module is read this often, whether or not the last read worked.
+@Field static final long USB_STATUS_INTERVAL_MS = 3_600_000L
 // Camera status values already reported as unknown, so each is logged once per code load.
 @Field static final Set<String> UNKNOWN_CAMERA_STATUS = ConcurrentHashMap.newKeySet()
 
@@ -1028,6 +1030,7 @@ private void processHomescreen(Map json, String recovery = null) {
     updateHomescreenSummary(networks, cameras, syncModules)
     rotateSignalsFetch(cameras)
     fetchDueBatteryConfig(cameras)
+    fetchDueUsbStatus(syncModules)
     fetchRecentClips()
 }
 
@@ -1092,6 +1095,48 @@ void cameraConfigResponse(resp, data) {
         child.handleCameraUpdate(update)
     } catch (Exception e) {
         logError "cameraConfigResponse: ${e.message}"
+    }
+}
+
+// How full the USB stick of a sync module is, and its state, are only in the module's
+// local_storage/status. One module per poll is read, only when its last read is older than
+// USB_STATUS_INTERVAL_MS. Modules without local storage turned on are never asked.
+private void fetchDueUsbStatus(List<Map> syncModules) {
+    Map<String, Object> readAt = (atomicState.usbStatusAt ?: [:]) as Map<String, Object>
+    long cutoff = now() - USB_STATUS_INTERVAL_MS
+    Map due = syncModules.find { Map sm ->
+        sm.local_storage_enabled == true && sm.id != null && (sm.network_id ?: sm.networkId) != null &&
+            ((readAt[(sm.network_id ?: sm.networkId).toString()] ?: 0L) as Number).longValue() < cutoff
+    }
+    if (!due) return
+    String netId = (due.network_id ?: due.networkId).toString()
+    readAt[netId] = now()
+    atomicState.usbStatusAt = readAt
+    asynchttpGet("usbStatusResponse", [
+        uri        : "${restBase(state.tier as String)}/api/v1/accounts/${state.accountId}/networks/${netId}/sync_modules/${due.id}/local_storage/status",
+        headers    : bearerHeaders(),
+        contentType: "application/json",
+        timeout    : HTTP_TIMEOUT
+    ], [networkId: netId])
+}
+
+void usbStatusResponse(resp, data) {
+    checkVersion()
+    String netId = data?.networkId as String
+    try {
+        if (resp.hasError() || resp.getStatus() != 200) {
+            String err = resp.hasError() ? resp.getErrorMessage() : "HTTP ${resp.getStatus()}"
+            logWarn "USB storage status ${netId}: ${err}${describeHttpBody(resp)}"
+            return
+        }
+        Map json = resp.json as Map
+        logNet "USB storage status ${netId}: ${json}"
+        Map update = [:]
+        if (json?.usb_storage_used instanceof Number) update.usbStorageUsed = (Number) json.usb_storage_used
+        if (json?.usb_state) update.usbState = json.usb_state.toString()
+        if (update) getChildDevice("${DNI_PREFIX_NETWORK}${netId}")?.handleNetworkUpdate(update)
+    } catch (Exception e) {
+        logError "usbStatusResponse: ${e.message}"
     }
 }
 
@@ -1218,9 +1263,9 @@ private void syncChildren(List<Map> networks, List<Map> cameras, List<Map> syncM
         child.updateDataValue("cameraId", camId)
         child.updateDataValue("networkId", (c.network_id ?: c.networkId)?.toString() ?: "")
         child.updateDataValue("cameraType", c.__type as String ?: "camera")
-        // Blink reports clips in /media/changed by `device_name` (not id); store
+        // Blink's clip list names the camera in `device_name`; store
         // the Blink-side name so we can match clip entries back to this child.
-        if (c.name != null) child.updateDataValue("blinkName", c.name.toString())
+        if (c.name != null) child.updateDataValue("blinkName", c.name.toString().trim())
     }
 
     // Orphan tracking (no auto-delete).
@@ -1301,7 +1346,7 @@ private static Map cameraSnapshot(Map c, String tier, String accountId) {
     Map<String, Object> out = [:]
     // Note: `motion` is NOT derived from `c.motion_detected` — Blink doesn't
     // reliably populate that flag in the homescreen response. Motion events are
-    // fired from the /media/changed clip-arrival path in recentClipsResponse,
+    // fired from the clip-list arrival path in recentClipsResponse,
     // matching blinkpy's sync_module.py behaviour (motion = a new clip arrived).
     out["motionEnabled"] = (c.get("enabled") == true)
     Object battery = c.get("battery_voltage")
@@ -1337,7 +1382,7 @@ private static Map cameraSnapshot(Map c, String tier, String accountId) {
     if (acPower != null) out["acPower"] = acPower.toString()
     // Thumbnail: c.thumbnail is a token (often a Unix timestamp integer) or a relative
     // path; assemble into a full URL per blinkpy's update_images logic. This is a
-    // STILL IMAGE, not a recorded clip — true clip URLs come from /media/changed (M2).
+    // STILL IMAGE, not a recorded clip — true clip URLs come from the clip list (M2).
     Object thumb = c.get("thumbnail")
     if (thumb != null) {
         String url = buildThumbnailUrl(c, thumb, tier, accountId)
@@ -1605,6 +1650,8 @@ void pollCommandStatusDeferred(Map data) {
 void refreshNetwork(String networkId) {
     checkVersion()
     logDebug "refresh requested by network ${networkId}, triggering poll"
+    Map<String, Object> readAt = (atomicState.usbStatusAt ?: [:]) as Map<String, Object>
+    if (readAt.remove(networkId) != null) atomicState.usbStatusAt = readAt   // the poll reads the USB status again
     pollHomescreen()
 }
 
@@ -1659,32 +1706,51 @@ void cameraSignalsResponse(resp, data) {
 
 // --- Recent clips (M2) ---
 //
-// Fetches /api/v1/accounts/{aid}/media/changed?since=<unix-seconds>&page=1 once
-// per poll cycle. Response is `{media: [{device_name, media: "/clip.mp4",
-// created_at, deleted}, ...]}` per blinkpy sync_module.py:335. Each new clip
-// for a camera updates that child's lastClipUrl + lastClipTime attributes —
+// Posts to /api/v4/accounts/{aid}/media?start_time=<ISO 8601> once per poll cycle, the clip
+// list of the current Blink app. (GET /api/v1/.../media/changed still answers 200, but has listed
+// no clip recorded after 2026-11-24.) The answer is `{media: [{device_name, media, created_at,
+// deleted}, ...], pagination_key}`, newest first, 200 entries a page; the first page covers a
+// window. Each new clip for a camera updates that child's lastClipUrl + lastClipTime attributes —
 // the actual recorded video, distinct from the still-image lastThumbnailUrl.
 private void fetchRecentClips() {
     if (!isAuthenticated() || !state.accountId || !state.tier) return
-    long cursor = ((atomicState.lastClipFetchTime ?: (now().intdiv(1000L) - CLIP_INITIAL_WINDOW_SEC)) as Number).longValue()
+    long sentAt = now().intdiv(1000L)
+    long oldest = sentAt - CLIP_INITIAL_WINDOW_SEC
+    long cursor = Math.max(((atomicState.lastClipFetchTime ?: oldest) as Number).longValue(), oldest)
     long sinceUnix = cursor - CLIP_OVERLAP_SEC
-    // since = ISO 8601 with a UTC offset ("YYYY-MM-DDTHH:MM:SS+0000"); a raw Unix
-    // epoch is rejected. Pass the query via the `query:` map, NOT inline in the URI:
-    // the 2.5.1.x asynchttpGet path drops an inline query string, so Blink sees no
-    // `since` and returns "Bad Time Format" (809); the query map is sent intact.
+    // ISO 8601 with a UTC offset ("YYYY-MM-DDTHH:MM:SS+0000"), in the `query:` map and NOT inline
+    // in the URI: asynchttpGet was seen to drop an inline query string on 2.5.1.x.
     String sinceIso = new Date(sinceUnix * 1000L).format("yyyy-MM-dd'T'HH:mm:ssZ", TimeZone.getTimeZone("UTC"))
-    String url = "${restBase(state.tier as String)}/api/v1/accounts/${state.accountId}/media/changed"
+    String url = "${restBase(state.tier as String)}/api/v4/accounts/${state.accountId}/media"
     logTrace "fetchRecentClips: since=${sinceIso}"
-    asynchttpGet("recentClipsResponse", [
-        uri        : url,
-        query      : [since: sinceIso, page: 1],
-        headers    : bearerHeaders(),
-        contentType: "application/json",
-        timeout    : HTTP_TIMEOUT
-    ], [sentAt: now().intdiv(1000L), since: sinceIso])
+    asynchttpPost("recentClipsResponse", [
+        uri               : url,
+        query             : [start_time: sinceIso],
+        headers           : bearerHeaders(),
+        body              : "{}",
+        requestContentType: "application/json",
+        contentType       : "application/json",
+        timeout           : HTTP_TIMEOUT
+    ], [sentAt: sentAt, since: sinceIso])
 }
 
-// Where the next /media/changed window starts. A transient failure keeps the old cursor so the
+// Whether a clip's created_at is before the window. Both are UTC, so their first 19 characters
+// (YYYY-MM-DDTHH:MM:SS) compare as text. A camera with no lastClipTime would otherwise report an old
+// clip as motion if the list ever reaches further back than it was asked.
+@CompileStatic
+private static boolean clipBefore(String createdAt, String sinceIso) {
+    if (!createdAt || !sinceIso) return false
+    return createdAt.take(19).toString() < sinceIso.take(19).toString()
+}
+
+// The path of a clip's address. The list gives a full URL; the region's own host is used in its place.
+@CompileStatic
+private static String clipPath(Object media) {
+    String path = media?.toString()?.replaceFirst("^https?://[^/]+", "")
+    return path?.startsWith("/") ? path : null
+}
+
+// Where the next clip-list window starts. A transient failure keeps the old cursor so the
 // clips of that window are asked for again, bounded to maxLookbackSec so a long outage does not
 // grow the window without limit.
 private static long nextClipCursor(long oldCursor, long sentAt, boolean transientError, long maxLookbackSec) {
@@ -1712,13 +1778,15 @@ void recentClipsResponse(resp, data) {
                 transientError = isTransientStatus(status)
             } else {
                 Map json = resp.json as Map
-                media = (json?.media ?: []) as List<Map>
-                // Pick the latest non-deleted clip per Blink camera name.
+                if (!(json?.media instanceof List)) throw new IllegalStateException("no media list in the reply")
+                media = json.media as List<Map>
+                // Pick the latest non-deleted clip per Blink camera name. Entries without a video are not clips.
                 media.each { Map entry ->
-                    if (entry.deleted == true) return
-                    String name = entry.device_name?.toString()
+                    if (entry.deleted == true || !entry.media) return
+                    String name = entry.device_name?.toString()?.trim()
                     if (!name) return
                     String t = entry.created_at?.toString()
+                    if (clipBefore(t, data?.since as String)) return
                     Map prev = latestByName[name]
                     String prevT = prev?.get("_t") as String
                     if (prev == null || (t != null && (prevT == null || t > prevT))) {
@@ -1745,7 +1813,7 @@ void recentClipsResponse(resp, data) {
         if (errorMsg) return
         if (!child.deviceNetworkId?.startsWith(DNI_PREFIX_CAMERA)) return
         if (!networkManaged(child.getDataValue("networkId"))) return   // orphan of a deselected network
-        String blinkName = child.getDataValue("blinkName")
+        String blinkName = child.getDataValue("blinkName")?.trim()
         if (!blinkName) { missingName++; return }
         Map entry = latestByName[blinkName]
         // The window overlaps the previous one, so a clip already reported comes back: skip it.
@@ -1757,11 +1825,8 @@ void recentClipsResponse(resp, data) {
         if (entry != null) {
             activeNames << blinkName
             active++
-            String clipPath = entry.media?.toString()
-            if (clipPath) {
-                String fullUrl = clipPath.startsWith("http") ? clipPath : "${base}${clipPath}"
-                update.lastClipUrl = fullUrl
-            }
+            String path = clipPath(entry.media)
+            if (path) update.lastClipUrl = "${base}${path}".toString()
             if (entry._t) update.lastClipTime = entry._t as String
         } else {
             inactive++

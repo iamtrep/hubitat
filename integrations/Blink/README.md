@@ -46,6 +46,7 @@ The access token is refreshed automatically 5 minutes before expiry. Refresh tok
 - `Switch` — `on` = armed network, `off` = disarmed
 - `online` — sync module connectivity (`online` / `offline`)
 - `healthStatus` — `online` / `offline`. Offline when the sync module reports offline, or after 5 consecutive failed polls of the Blink cloud. The event description gives the reason.
+- `usbStorageUsed` (percent full) / `usbState` (Blink's own word, such as `active`, `memory_full` or `unavailable`) — the USB stick of a sync module with local storage turned on, read once an hour and on `refresh()`
 - Data values: `firmwareVersion` (sync module firmware), `syncModuleSerial` (hardware serial), `cameraCount` (cameras attached)
 
 ### Blink Camera
@@ -55,7 +56,7 @@ The access token is refreshed automatically 5 minutes before expiry. Refresh tok
 - `Battery` — percent, estimated from the cell voltage (battery cameras only). Linear from 1.30 V (0 %) to 1.75 V (100 %) per cell. It only goes down, except when new cells raise the voltage by 0.15 V or more, and it stays at 10 % or below while Blink reports the battery low.
 - `batteryVoltage` — cell voltage in volts, read once a day per camera (Blink leaves it out of the regular poll)
 - `TemperatureMeasurement` — built-in temperature sensor (refreshed against the calibrated `/signals` endpoint on rotation)
-- `lastClipUrl` / `lastClipTime` — most recent recorded clip (the actual `.mp4`)
+- `lastClipUrl` / `lastClipTime` — most recent recorded clip (the `.mp4` address, which Blink serves only with the account's token)
 - `lastThumbnailUrl` / `lastUpdated` — most recent still-image snapshot and camera-config update time
 - `wifiSignal` (dBm) / `lfrSignal` (1–5 bars, sync-module link quality)
 - `online` (`online` / `offline`) / `batteryState` (`"ok"` / `"low"`) / `batteryBars` (1–3) / `acPower` (wired cameras only)
@@ -71,7 +72,7 @@ A handful of automations this integration enables, shown in trigger → action f
 
 **Arm/disarm with Hubitat mode.** When location mode changes to *Away*, turn on the Blink Network device's `switch`. Reverse on *Home*. Equivalent to arming the system in the Blink mobile app, but triggered by Hubitat's authoritative mode.
 
-**Clip-recorded notification.** Trigger on `lastClipTime` changing for a camera; send a push notification with the camera label and `lastClipUrl`. The URL plays in any browser or video app — a one-tap recording link directly from the camera. (Blink-issued clip URLs are short-lived signed URLs; deliver promptly.)
+**Clip-recorded notification.** Trigger on `lastClipTime` changing for a camera; send a push notification with the camera label and the time, then watch the clip in the Blink app. (`lastClipUrl` does not open in a browser: Blink serves the video only with the account's token.)
 
 **Motion-triggered outdoor lighting.** Trigger on `motion` becoming `active` for a camera, with a condition of "between sunset and sunrise," and turn on the matching outdoor light for 5 minutes. Blink does not push events — `motion` reflects what the most recent poll reported, so reaction latency is bounded by the poll interval (up to 60 s at the default). Lowering the interval helps but Blink throttles short intervals; see *Polling* below.
 

@@ -17,7 +17,7 @@ import groovy.transform.Field
 @Field String src = new File(srcPath).text
 
 String extract(String name) {
-    java.util.regex.Matcher m = src =~ /(?m)^(?:private\s+)?(?:static\s+)?(?:void|boolean|long|List<Map>|Set<String>)\s+${name}\(/
+    java.util.regex.Matcher m = src =~ /(?m)^(?:private\s+)?(?:static\s+)?(?:void|boolean|long|String|List<Map>|Set<String>)\s+${name}\(/
     assert m.find() : "function not found: ${name}"
     int start = m.start(); int open = src.indexOf('{', start); int depth = 0; int i = open
     for (; i < src.length(); i++) { char c = src.charAt(i); if (c == '{') depth++; else if (c == '}') { depth--; if (depth == 0) { i++; break } } }
@@ -28,7 +28,7 @@ String constant(String name) {
     return m.find() ? m.group(1) : ''   // a missing constant (older source) is left out
 }
 List<String> consts = ['HOMESCREEN_MIN_GAP_MS', 'HOMESCREEN_401_REFRESH_LIMIT', 'CLIP_INITIAL_WINDOW_SEC', 'CLIP_OVERLAP_SEC', 'DNI_PREFIX_CAMERA', 'HTTP_TIMEOUT'].collect { constant(it) }
-List<String> funcs = ['pollHomescreen', 'handleHomescreenResponse', 'recentClipsResponse', 'isTransientStatus', 'fetchRecentClips'].collect { extract(it) }
+List<String> funcs = ['pollHomescreen', 'handleHomescreenResponse', 'recentClipsResponse', 'isTransientStatus', 'fetchRecentClips', 'clipBefore', 'clipPath'].collect { extract(it) }
 // An older source has no pollHomescreenNow: its pollHomescreen is the immediate poll.
 funcs << (src.contains('void pollHomescreenNow(') ? extract('pollHomescreenNow') : 'void pollHomescreenNow() { pollHomescreen() }')
 if (src =~ /(?m)^(?:private\s+)?static\s+long\s+nextClipCursor\(/) funcs << extract('nextClipCursor')
@@ -50,6 +50,8 @@ class H {
     void ensureValidToken() {}
     Map bearerHeaders() { [:] }
     void asynchttpGet(String cb, Map p, Map d = null) { calls << "get:" + cb }
+    void asynchttpPost(String cb, Map p, Map d = null) { calls << "post:" + cb; sent = p }
+    Map sent
     void runIn(int s, String m) { calls << "runIn:" + m }
     void runInMillis(long ms, String m, Map o = null) { calls << "runInMillis:" + m }
     boolean refreshAccessToken() { calls << 'refresh'; refreshOk }
@@ -167,9 +169,8 @@ t('success moves the cursor to the send time, not the callback time', {
 t('the window starts CLIP_OVERLAP_SEC before the cursor', {
     def h = Hc.newInstance(); h.state.accountId = 'a'; h.state.tier = 'prod'
     h.atomicState.lastClipFetchTime = 1_000_000L
-    String sent = null
-    h.metaClass.asynchttpGet = { String cb, Map p, Map d -> sent = p.query.since }
     h.fetchRecentClips()
+    String sent = h.sent.query.start_time
     String want = new Date((1_000_000L - h.CLIP_OVERLAP_SEC) * 1000L).format("yyyy-MM-dd'T'HH:mm:ssZ", TimeZone.getTimeZone("UTC"))
     assert sent == want : "since ${sent}, want ${want}"
 })
@@ -184,6 +185,38 @@ t('a newer clip in the overlap is motion', {
     def c = camera('Porch'); c.lastClip = '2026-11-21T23:22:42+00:00'; h.kids = [c]
     h.recentClipsResponse(new Resp(status: 200, json: [media: [[device_name: 'Porch', media: '/d.mp4', created_at: '2026-11-21T23:24:10+00:00']]]), [sentAt: 1_000_030L])
     assert c.updates[0].motion == 'active' && c.updates[0].lastClipTime == '2026-11-21T23:24:10+00:00'
+})
+
+t('the window never starts more than the initial lookback before now', {
+    def h = Hc.newInstance(); h.state.accountId = 'a'; h.state.tier = 'prod'
+    h.atomicState.lastClipFetchTime = 1_000L
+    h.fetchRecentClips()
+    String want = new Date((1_000_000L - 3600L - h.CLIP_OVERLAP_SEC) * 1000L).format("yyyy-MM-dd'T'HH:mm:ssZ", TimeZone.getTimeZone("UTC"))
+    assert h.sent.query.start_time == want : "${h.sent.query.start_time}, want ${want}"
+})
+t('a clip from before the window is not motion on a camera that never had one', {
+    def h = Hc.newInstance(); h.state.tier = 'prod'; h.kids = [camera('Porch')]
+    List m = [[device_name: 'Porch', media: '/c.mp4', created_at: '2026-11-21T23:22:42+00:00']]
+    h.recentClipsResponse(new Resp(status: 200, json: [media: m]), [sentAt: 1_000_030L, since: '2026-11-21T23:22:43+0000'])
+    assert h.kids[0].updates == [[motion: 'inactive']] : "dispatched ${h.kids[0].updates}"
+    h.recentClipsResponse(new Resp(status: 200, json: [media: m]), [sentAt: 1_000_030L, since: '2026-11-21T23:22:42+0000'])
+    assert h.kids[0].updates[1].motion == 'active'
+})
+t('a full clip URL moves to the region host, and names are trimmed', {
+    def h = Hc.newInstance(); h.state.tier = 'u1'; h.kids = [camera('Porch ')]
+    h.recentClipsResponse(new Resp(status: 200, json: [media: [[device_name: 'Porch', media: 'https://other.example/api/v4/x/contents?a=1', created_at: '2026-11-21T23:22:42+00:00']]]), [sentAt: 1_000_030L])
+    assert h.kids[0].updates[0].lastClipUrl == 'https://rest-u1.example/api/v4/x/contents?a=1' : "${h.kids[0].updates}"
+})
+t('an entry without a video is not motion', {
+    def h = Hc.newInstance(); h.state.tier = 'prod'; h.kids = [camera('Porch')]
+    h.recentClipsResponse(new Resp(status: 200, json: [media: [[device_name: 'Porch', media: null, created_at: '2026-11-21T23:22:42+00:00']]]), [sentAt: 1_000_030L])
+    assert h.kids[0].updates == [[motion: 'inactive']]
+})
+t('a 200 without a media list is an error: cursor kept, no motion state', {
+    def h = Hc.newInstance(); h.state.tier = 'prod'; h.kids = [camera('Porch')]
+    h.atomicState.lastClipFetchTime = 1_000_000L
+    h.recentClipsResponse(new Resp(status: 200, json: [message: 'x']), [sentAt: 1_000_030L])
+    assert h.atomicState.lastClipFetchTime == 1_000_000L && h.kids[0].updates.isEmpty() && h.calls.contains('warn')
 })
 
 // Managed networks
