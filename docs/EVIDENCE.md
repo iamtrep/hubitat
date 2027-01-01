@@ -43,7 +43,7 @@ Ordered from strongest to weakest. When two sources disagree, the higher rung wi
 | `probed` | We ran it on a hub: a request, a throwaway app or driver, a capture | firmware, or `firmware not recorded` for an old test whose build is lost; hub model when it matters |
 | `source` | Read from code the hub serves (admin UI bundles, app-page templates) without running it | firmware, file |
 | `staff` | Hubitat staff, usually on the community forum | handle, link |
-| `docs` | Hubitat's documentation: [docs2](https://docs2.hubitat.com/en/developer/overview) or the on-hub API reference | link, or `on-hub <page-id>` |
+| `docs` | Hubitat's documentation: [docs2](https://developer.docs2.hubitat.com/overview) or the on-hub API reference | link, or `on-hub <page-id>` |
 | `spec` | A protocol standard or a manufacturer's documentation (ZCL, Z-Wave, a datasheet) | link or document and section |
 | `reported` | Another user's observation backed by data: an export, a log, a HAR, a screenshot | where it came from; firmware if known |
 | `community` | A community statement or code we have not tested: forum posts, community drivers, Zigbee2MQTT or ZHA converters | link |

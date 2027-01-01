@@ -7,7 +7,7 @@ SPDX-License-Identifier: MIT
 
 What Groovy code running on the hub can do and see (the sandbox, `state`, events, scheduling, outbound HTTP, app pages and the platform objects) where Hubitat's documentation leaves it out, contradicts it or gets it wrong. The hub's HTTP surface, as a client off the hub sees it, is in [internal APIs](hubitat-internal-apis.md). Coding conventions are in `ARCHITECTURE.md`.
 
-The official sources are the on-hub API reference (hub UI at `/hub/developerDocumentation`, one JSON page per id at `/developer-docs/{pageId}.json`, cited below as *on-hub `page-id`*) and the [developer documentation](https://docs2.hubitat.com/en/developer/overview). Don't restate them here: link to the documented part and record only what they omit or what differs. When a note contradicts the official docs, it says so and names the test that settled it.
+The official sources are the on-hub API reference (hub UI at `/hub/developerDocumentation`, one JSON page per id at `/developer-docs/{pageId}.json`, cited below as *on-hub `page-id`*) and the [developer documentation](https://developer.docs2.hubitat.com/overview). Don't restate them here: link to the documented part and record only what they omit or what differs. When a note contradicts the official docs, it says so and names the test that settled it.
 
 Every fact carries an evidence mark ([EVIDENCE.md](EVIDENCE.md)). A `regression` mark names `apps/tests/test-architecture-claims.sh` or another test that re-checks the note: re-run them after each major firmware update and widen the marks' build ranges to the new build ([EVIDENCE.md](EVIDENCE.md#firmware-builds)).
 

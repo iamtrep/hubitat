@@ -36,7 +36,7 @@ The marker goes on the line or the line above, or once at `definition()` for a w
 
 The guide is organized in three parts: **Common** principles that apply to anything built for Hubitat, then **Apps**-specific guidance, then **Drivers**-specific guidance. A companion file [`ARCHITECTURE_CANDIDATES.md`](ARCHITECTURE_CANDIDATES.md) holds lower-priority observations from the codebase review, kept aside for later reconsideration.
 
-**Hubitat platform reference.** Platform mechanics — lifecycle methods, capabilities, app and driver metadata, OAuth, Zigbee helpers, etc. — are covered authoritatively at <https://docs2.hubitat.com/en/developer>. This guide does not duplicate that material. It focuses on project-specific conventions, workarounds for platform quirks, and failure modes that are easy to miss.
+**Hubitat platform reference.** Platform mechanics — lifecycle methods, capabilities, app and driver metadata, OAuth, Zigbee helpers, etc. — are covered authoritatively at <https://developer.docs2.hubitat.com>. This guide does not duplicate that material. It focuses on project-specific conventions, workarounds for platform quirks, and failure modes that are easy to miss.
 
 ## Common
 
@@ -215,7 +215,7 @@ Two exceptions: Hubitat callback parameters (`evt`, `resp`, `data`) stay untyped
 *Rule:* `constants-field-static-final` · MUST · apps, drivers · review — Constants are `@Field static final`\
 *Rule:* `compile-static-pure` · SHOULD · apps, drivers · review — `@CompileStatic` on pure computation methods
 
-**Capabilities.** Use current capabilities, not ones the [capability list](https://docs2.hubitat.com/en/developer/driver/capability-list) marks deprecated. Use `capability "Refresh"` for pollable devices, not `capability "Polling"`.\
+**Capabilities.** Use current capabilities, not ones the [capability list](https://developer.docs2.hubitat.com/driver/capability-list) marks deprecated. Use `capability "Refresh"` for pollable devices, not `capability "Polling"`.\
 *Rule:* `current-capabilities` · SHOULD · drivers · review — Use current capabilities, not deprecated ones
 
 **Integer division.** `Long / Long` and `int / int` yield a `BigDecimal`, which breaks overload resolution at runtime (`Math.max(0L, ms / 1000L)` throws `Ambiguous method overloading`). Use `.intdiv()`.\

@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT
 
 # Hubitat `zigbee` helper — reference
 
-Reverse-engineered reference for the `zigbee` object Hubitat injects into drivers. Hubitat's [own page](https://docs2.hubitat.com/en/developer/zigbee-object) gives signatures and one-line descriptions, and the hub's built-in API reference documents `ZigbeeCluster`, `ZoneStatus`, `SmartShield` and `DataType`. This doc adds what reflection and probes on a running hub show, with the original SmartThings docs for context (Hubitat's helper is descended from SmartThings').
+Reverse-engineered reference for the `zigbee` object Hubitat injects into drivers. Hubitat's [own page](https://developer.docs2.hubitat.com/zigbee-object) gives signatures and one-line descriptions, and the hub's built-in API reference documents `ZigbeeCluster`, `ZoneStatus`, `SmartShield` and `DataType`. This doc adds what reflection and probes on a running hub show, with the original SmartThings docs for context (Hubitat's helper is descended from SmartThings').
 
 Every fact carries an evidence mark ([EVIDENCE.md](EVIDENCE.md)); the sources below are the ones most marks point to.
 
@@ -56,7 +56,7 @@ Signatures below are from the live reflection. Semantics in italics are quoted f
 | `parseZoneStatus(String description)` | `ZoneStatus` | *"The description should be of the form `'zone status {number}'` where `{number}` is a hex number."* *(community: [SmartThings zigbee-ref](https://web.archive.org/web/20200510195834/https://docs.smartthings.com/en/latest/ref-docs/zigbee-ref.html))* Returns `hubitat.zigbee.clusters.iaszone.ZoneStatus` — see below *(probed 2.5.0.148, reflection dump)*. `zone status 0x0021 -- extended status 0x00` parses *(probed 2.5.2.135, C-8 Pro, throwaway driver)*. |
 | `parseZoneStatusChange(String)` | `Map` | Hubitat-only (not in ST) *(probed 2.5.0.148, reflection dump; spec: [SmartThings zigbee-ref](https://web.archive.org/web/20200510195834/https://docs.smartthings.com/en/latest/ref-docs/zigbee-ref.html) lists no such method)*. Parses the description of a Zone Status Change Notification (cluster `0x0500` command `0x00`) *(spec: ZCL (07-5123 rev 8), 8.2.2.3.1)*. More below the table. |
 | `parse(String)` | `SmartShield` | Low-level catch-all. Returns `hubitat.zigbee.SmartShield`, the raw ZCL frame wrapper (clusterId, command, profileId, source/dest endpoints, data list, manufacturer flags). Most drivers should use `parseDescriptionAsMap` instead *(probed 2.5.0.148, reflection dump; docs: on-hub api-hubitat-zigbee-smartshield, 2.5.2.134)*. |
-| `getKnownDescription(String)` | `Map` | Recognizes On/Off reports only: a `read attr` for cluster `0006` attribute `0000`, or an `0006` `catchall`, returns `[name:switch, value:on, type:switch]` (or `value:off`); anything else, including `on/off: 1`, returns `[:]` *(probed 2.5.2.135, C-8 Pro, throwaway driver; docs: [Zigbee Object](https://docs2.hubitat.com/en/developer/zigbee-object))*. |
+| `getKnownDescription(String)` | `Map` | Recognizes On/Off reports only: a `read attr` for cluster `0006` attribute `0000`, or an `0006` `catchall`, returns `[name:switch, value:on, type:switch]` (or `value:off`); anything else, including `on/off: 1`, returns `[:]` *(probed 2.5.2.135, C-8 Pro, throwaway driver; docs: [Zigbee Object](https://developer.docs2.hubitat.com/zigbee-object))*. |
 
 - `getEvent`, continued: With synthetic `read attr` descriptions it recognizes `0x0006` (switch), `0x0008` (level, scaled to %), `0x0402` (temperature), and `0x0001` attrs `0x0021` (battery %, value/2) and `0x0020` (`batteryVoltage`, value/10) *(probed 2.5.2.124, synthetic descriptions)*.
   - Returns an empty map (not null) for `0x0405` humidity, `0x0400` illuminance, `0x0406` occupancy, `0x0403` pressure, `zone status` strings, and ST-style `temperature: 21.6` strings.
@@ -64,25 +64,25 @@ Signatures below are from the live reflection. Semantics in italics are quoted f
 - `parseDescriptionAsMap`, continued: The on-hub reference documents the schema: `catchall:` and `read attr -` input only, `additionalAttrs` entries with `value`, `encoding`, `attrId`, `consumedBytes` and `attrInt`, or error entries with `status` `86`; it lists neither `commandInt` nor `isValidForDataType` *(docs: on-hub api-com-hubitat-zigbee-zigbee, 2.5.2.134)*.
   - A char-string value in `additionalAttrs` already has its length prefix stripped *(probed firmware not recorded, Aqara FF01 frames on a C-7)*.
   - It is text, one Latin-1 character per byte, not hex *(probed 2.5.2.135–2.5.3.124, C-8 Pro, throwaway driver)*.
-- `parseZoneStatusChange`, continued: It needs the full form `zone status 0x0021 -- extended status 0x00 - sourceEndpoint:01, zoneId:FF, delay:0000`; without the trailing fields it throws NullPointerException *(probed 2.5.2.135, C-8 Pro, throwaway driver; docs: [Zigbee Object](https://docs2.hubitat.com/en/developer/zigbee-object))*.
+- `parseZoneStatusChange`, continued: It needs the full form `zone status 0x0021 -- extended status 0x00 - sourceEndpoint:01, zoneId:FF, delay:0000`; without the trailing fields it throws NullPointerException *(probed 2.5.2.135, C-8 Pro, throwaway driver; docs: [Zigbee Object](https://developer.docs2.hubitat.com/zigbee-object))*.
   - It returns a LinkedHashMap of `sourceEndpoint`, `extendedStatus`, `zoneId` and `delay` (Strings) and ten Booleans `alarm1Set` … `batteryDefectSet`.
 
 ### Low-level cluster I/O
 
-These all take an optional trailing `Map additionalParams = [:]` with keys `mfgCode` (Integer) and `destEndpoint` (Integer) — *"intended to support future params without affecting backward compatibility"*, which explains the map rather than positional args *(community: [SmartThings zigbee-ref](https://web.archive.org/web/20200510195834/https://docs.smartthings.com/en/latest/ref-docs/zigbee-ref.html); docs: [Zigbee Object](https://docs2.hubitat.com/en/developer/zigbee-object))*.
+These all take an optional trailing `Map additionalParams = [:]` with keys `mfgCode` (Integer) and `destEndpoint` (Integer) — *"intended to support future params without affecting backward compatibility"*, which explains the map rather than positional args *(community: [SmartThings zigbee-ref](https://web.archive.org/web/20200510195834/https://docs.smartthings.com/en/latest/ref-docs/zigbee-ref.html); docs: [Zigbee Object](https://developer.docs2.hubitat.com/zigbee-object))*.
 
-The trailing `int` overloads carry a delay (ms) for batching *(probed 2.5.0.148, reflection dump; docs: [Zigbee Object](https://docs2.hubitat.com/en/developer/zigbee-object))*.
+The trailing `int` overloads carry a delay (ms) for batching *(probed 2.5.0.148, reflection dump; docs: [Zigbee Object](https://developer.docs2.hubitat.com/zigbee-object))*.
 
 | Method | Notes |
 |---|---|
-| `command(Integer cluster, Integer command, String... payload)` | *"Each argument should be passed as an ASCII hex string in little-endian format of the appropriate width for the data type. For example, to pass the value 5 for a UINT24 you would pass `050000`."* *(community: [SmartThings zigbee-ref](https://web.archive.org/web/20200510195834/https://docs.smartthings.com/en/latest/ref-docs/zigbee-ref.html); docs: [Zigbee Object](https://docs2.hubitat.com/en/developer/zigbee-object))* |
-| `command(Integer cluster, Integer command, Map params, String... payload)` | Same with mfg/endpoint override *(probed 2.5.0.148, reflection dump; docs: [Zigbee Object](https://docs2.hubitat.com/en/developer/zigbee-object))*. |
+| `command(Integer cluster, Integer command, String... payload)` | *"Each argument should be passed as an ASCII hex string in little-endian format of the appropriate width for the data type. For example, to pass the value 5 for a UINT24 you would pass `050000`."* *(community: [SmartThings zigbee-ref](https://web.archive.org/web/20200510195834/https://docs.smartthings.com/en/latest/ref-docs/zigbee-ref.html); docs: [Zigbee Object](https://developer.docs2.hubitat.com/zigbee-object))* |
+| `command(Integer cluster, Integer command, Map params, String... payload)` | Same with mfg/endpoint override *(probed 2.5.0.148, reflection dump; docs: [Zigbee Object](https://developer.docs2.hubitat.com/zigbee-object))*. |
 | `readAttribute(Integer cluster, Integer attributeId)` | Returns `List<String>` of `he raw` commands *(probed 2.5.0.148, reflection dump)*: `readAttribute(0x0006, 0x0000)` gives `he raw 0x<dni> 1 0x<ep> 0x0006 {10 00 00 00 00}` (a ZCL Read Attributes frame) and `delay 2000` *(regression 2.5.2.135–2.5.3.102, apps/tests/test-architecture-claims.sh)*. |
-| `readAttribute(Integer cluster, List attributeIds)` | Multi-attribute read in one frame *(probed 2.5.0.148, reflection dump; docs: [Zigbee Object](https://docs2.hubitat.com/en/developer/zigbee-object))*. |
+| `readAttribute(Integer cluster, List attributeIds)` | Multi-attribute read in one frame *(probed 2.5.0.148, reflection dump; docs: [Zigbee Object](https://developer.docs2.hubitat.com/zigbee-object))*. |
 | `writeAttribute(Integer cluster, Integer attrId, Integer dataType, value)` | ST docs caveat: *"The Integer value to write for data types of boolean, unsigned int, signed int, general data, and enumerations. Other data types are not currently supported but will be added in the future."* *(spec: [SmartThings zigbee-ref](https://web.archive.org/web/20200510195834/https://docs.smartthings.com/en/latest/ref-docs/zigbee-ref.html))* Hubitat now overloads with `String` for the value too, so string-class types are reachable *(probed 2.5.0.148, reflection dump)*. |
-| `configureReporting(Integer cluster, Integer attrId, Integer dataType, Integer minSec, Integer maxSec[, Integer reportableChange])` | *"reportableChange required for analog data types. Discrete data types should always provide null for this value."* `minSec` = minimum reporting interval, `maxSec` = max if nothing changes (a heartbeat), `reportableChange` = min delta to trigger a report *(community: [SmartThings zigbee-ref](https://web.archive.org/web/20200510195834/https://docs.smartthings.com/en/latest/ref-docs/zigbee-ref.html); docs: [Zigbee Object](https://docs2.hubitat.com/en/developer/zigbee-object))*. |
-| `reportingConfiguration(Integer cluster, Integer attrId[, Map])` | Hubitat-only *(probed 2.5.0.148, reflection dump; spec: [SmartThings zigbee-ref](https://web.archive.org/web/20200510195834/https://docs.smartthings.com/en/latest/ref-docs/zigbee-ref.html) lists no such method)*. Reads the device's CURRENT reporting config (Read Reporting Configuration command, ZCL command `0x08`) — useful for diagnosing why a sensor isn't reporting *(docs: [Zigbee Object](https://docs2.hubitat.com/en/developer/zigbee-object); spec: ZCL (07-5123 rev 8), Table 2-3)*. |
-| `refreshData(String, String)` | Builds a read-attribute command: `refreshData("0x0006", "0x0000")` returns `he rattr 0x<dni> 0x<ep> 0x0006 0x0000 {}` and `delay 2000`, so the arguments act as cluster and attribute *(probed 2.5.2.135, C-8 Pro, throwaway driver)*. docs2 calls them two attribute IDs *(docs: [Zigbee Object](https://docs2.hubitat.com/en/developer/zigbee-object))*. |
+| `configureReporting(Integer cluster, Integer attrId, Integer dataType, Integer minSec, Integer maxSec[, Integer reportableChange])` | *"reportableChange required for analog data types. Discrete data types should always provide null for this value."* `minSec` = minimum reporting interval, `maxSec` = max if nothing changes (a heartbeat), `reportableChange` = min delta to trigger a report *(community: [SmartThings zigbee-ref](https://web.archive.org/web/20200510195834/https://docs.smartthings.com/en/latest/ref-docs/zigbee-ref.html); docs: [Zigbee Object](https://developer.docs2.hubitat.com/zigbee-object))*. |
+| `reportingConfiguration(Integer cluster, Integer attrId[, Map])` | Hubitat-only *(probed 2.5.0.148, reflection dump; spec: [SmartThings zigbee-ref](https://web.archive.org/web/20200510195834/https://docs.smartthings.com/en/latest/ref-docs/zigbee-ref.html) lists no such method)*. Reads the device's CURRENT reporting config (Read Reporting Configuration command, ZCL command `0x08`) — useful for diagnosing why a sensor isn't reporting *(docs: [Zigbee Object](https://developer.docs2.hubitat.com/zigbee-object); spec: ZCL (07-5123 rev 8), Table 2-3)*. |
+| `refreshData(String, String)` | Builds a read-attribute command: `refreshData("0x0006", "0x0000")` returns `he rattr 0x<dni> 0x<ep> 0x0006 0x0000 {}` and `delay 2000`, so the arguments act as cluster and attribute *(probed 2.5.2.135, C-8 Pro, throwaway driver)*. docs2 calls them two attribute IDs *(docs: [Zigbee Object](https://developer.docs2.hubitat.com/zigbee-object))*. |
 | `updateFirmware([Map])` | Hubitat-only *(probed 2.5.0.148, reflection dump; spec: [SmartThings zigbee-ref](https://web.archive.org/web/20200510195834/https://docs.smartthings.com/en/latest/ref-docs/zigbee-ref.html) lists no such method)*. More below the table. |
 
 - `updateFirmware`, continued: Builds an OTA Image Notify: `updateFirmware()` returns one command and no delay line, `he raw 0x<dni> 0x01 0x<ep> 0x0019 {09 01 00 03 64 FFFF FFFF FFFF FFFF}`; a Map argument changes nothing *(probed 2.5.2.135, C-8 Pro, throwaway driver)*.
@@ -91,7 +91,7 @@ The trailing `int` overloads carry a delay (ms) for batching *(probed 2.5.0.148,
 
 **Prefer these helpers over `he raw`.** The helpers are typed and endian-correct; `he raw` is hand-assembled frame strings (FCF bits, sequence byte, endianness) that are easy to get wrong and noisy to read. Reach for `he raw` only when no helper covers the operation *(inferred: helpers build the frame from typed arguments, `he raw` is a hand-written frame)*.
 
-**ZDO has no helper — `he raw` is the only path.** `zigbee.command(cluster, …)` assembles a *ZCL* frame: FCF byte + transaction-sequence byte + command-ID byte + payload *(docs: [Zigbee Object](https://docs2.hubitat.com/en/developer/zigbee-object); spec: ZCL (07-5123 rev 8), 2.4.1)*.
+**ZDO has no helper — `he raw` is the only path.** `zigbee.command(cluster, …)` assembles a *ZCL* frame: FCF byte + transaction-sequence byte + command-ID byte + payload *(docs: [Zigbee Object](https://developer.docs2.hubitat.com/zigbee-object); spec: ZCL (07-5123 rev 8), 2.4.1)*.
 
 Even for a ZDO cluster it builds a ZCL `he cmd`: `zigbee.command(0x0031, 0x00)` returns `he cmd 0x<dni> 0x<ep> 0x0031 0x00 {}` and `delay 2000` *(probed 2.5.2.135, C-8 Pro, throwaway driver)*.
 
@@ -111,7 +111,7 @@ One guess fits NOT_ACTIVE: the hub writes its number into a later byte, the endp
 
 **`configureReporting` intervals.** `max=0` means *report on change-of-value only* — NOT disabled. There's just no periodic heartbeat; the device still pushes every change. `0xFFFF` is what disables reporting per the ZCL spec *(spec: ZCL (07-5123 rev 8), 2.5.7.1.6)*.
 
-For discrete types (bool `0x10`, enum8 `0x30`, bitmap8 `0x18`) omit `reportableChange` — they report on any change *(spec: ZCL (07-5123 rev 8), 2.5.7.1.7; docs: [Zigbee Object](https://docs2.hubitat.com/en/developer/zigbee-object))*.
+For discrete types (bool `0x10`, enum8 `0x30`, bitmap8 `0x18`) omit `reportableChange` — they report on any change *(spec: ZCL (07-5123 rev 8), 2.5.7.1.7; docs: [Zigbee Object](https://developer.docs2.hubitat.com/zigbee-object))*.
 
 Reporting and refresh/polling are **not** redundant: reporting is the device pushing changes autonomously (including buffering across brief hub outages); refresh is the hub pulling current values on demand (boot rehydration, user-clicked Refresh). A Zigbee device acts independently of the hub, so the two cover different scenarios and normally coexist *(inferred: ZCL attribute reporting model)*.
 
@@ -121,7 +121,7 @@ A wrong reporting data type fails **silently** — the frame falls through to th
 
 ### Capability convenience builders
 
-Each returns `List<String>` of pre-formatted `he raw`/ZCL commands ready to return from a driver `command`/`refresh` method *(probed 2.5.0.148, reflection dump; docs: [Zigbee Object](https://docs2.hubitat.com/en/developer/zigbee-object))*.
+Each returns `List<String>` of pre-formatted `he raw`/ZCL commands ready to return from a driver `command`/`refresh` method *(probed 2.5.0.148, reflection dump; docs: [Zigbee Object](https://developer.docs2.hubitat.com/zigbee-object))*.
 
 - **Switch:** `on()`, `off()`, `onOffConfig()`, `onOffConfig(min, max)`, `onOffConfig(String attr, min, max)`, `onOffRefresh()` *(probed 2.5.0.148, reflection dump)*
   - `on()`/`off()` emit **only** the `0x0006` On/Off command — they do NOT chain a `readAttribute`: `zigbee.on()` returns `he cmd 0x<dni> 0x<ep> 6 1 {}` and `delay 2000`, and `off()` the same with command `0` *(regression 2.5.2.135–2.5.3.102, apps/tests/test-architecture-claims.sh; probed 2.5.2.135, C-8 Pro, throwaway driver)*.
@@ -132,22 +132,22 @@ Each returns `List<String>` of pre-formatted `he raw`/ZCL commands ready to retu
 - **Full color** (Hubitat-only, beyond what ST documented): `setColor(Map)`, `setColorXY(Map)`, `setHue(Integer)`, `setSaturation(Integer)` *(probed 2.5.0.148, reflection dump; spec: [SmartThings zigbee-ref](https://web.archive.org/web/20200510195834/https://docs.smartthings.com/en/latest/ref-docs/zigbee-ref.html) lists none of them)*
 - **Battery / Power:** `batteryConfig()`, `electricMeasurementPowerRefresh()` *(probed 2.5.0.148, reflection dump)*
 - **Temperature:** `temperatureConfig()`, `temperatureConfig(min, max)` *(probed 2.5.0.148, reflection dump)*
-- **IAS Zone:** `enrollResponse()` (cluster `0x0500` enrollment ack) *(probed 2.5.0.148, reflection dump; docs: [Zigbee Object](https://docs2.hubitat.com/en/developer/zigbee-object))*
+- **IAS Zone:** `enrollResponse()` (cluster `0x0500` enrollment ack) *(probed 2.5.0.148, reflection dump; docs: [Zigbee Object](https://developer.docs2.hubitat.com/zigbee-object))*
 
 ### Group commands (Hubitat-only)
 
 Issue a multicast to a Zigbee group:
 
-- `groupOn(Integer groupId)`, `groupOff(Integer groupId)` *(probed 2.5.0.148, reflection dump; docs: [Zigbee Object](https://docs2.hubitat.com/en/developer/zigbee-object))*
-- `setGroupLevel(Integer groupId, level[, rate])` *(probed 2.5.0.148, reflection dump; docs: [Zigbee Object](https://docs2.hubitat.com/en/developer/zigbee-object))*
-- `setGroupColorTemperature(Integer groupId, value[, rate, duration])` *(probed 2.5.0.148, reflection dump; docs: [Zigbee Object](https://docs2.hubitat.com/en/developer/zigbee-object))*
+- `groupOn(Integer groupId)`, `groupOff(Integer groupId)` *(probed 2.5.0.148, reflection dump; docs: [Zigbee Object](https://developer.docs2.hubitat.com/zigbee-object))*
+- `setGroupLevel(Integer groupId, level[, rate])` *(probed 2.5.0.148, reflection dump; docs: [Zigbee Object](https://developer.docs2.hubitat.com/zigbee-object))*
+- `setGroupColorTemperature(Integer groupId, value[, rate, duration])` *(probed 2.5.0.148, reflection dump; docs: [Zigbee Object](https://developer.docs2.hubitat.com/zigbee-object))*
 
 ### Utility
 
-- `convertHexToInt(String)`, `convertToHexString(Integer value, Integer width)` (width is the minimum number of hex digits; `convertToHexString(10, 4) → "000A"`) *(probed 2.5.0.148, reflection dump; community: [SmartThings zigbee-ref](https://web.archive.org/web/20200510195834/https://docs.smartthings.com/en/latest/ref-docs/zigbee-ref.html); docs: [Zigbee Object](https://docs2.hubitat.com/en/developer/zigbee-object))*
-- `swapOctets(String)` swaps the first two bytes and drops the rest: `swapOctets("1234")` and `swapOctets("12345678")` both return `"3412"` *(regression 2.5.2.135–2.5.3.102, apps/tests/test-architecture-claims.sh; docs: [Zigbee Object](https://docs2.hubitat.com/en/developer/zigbee-object))*. It is not a general endian swap, so it is not a full replacement for ST's `swapEndianHex`, which SmartThings DTHs used on four-digit values *(community: [SmartThingsPublic DTHs](https://github.com/SmartThingsCommunity/SmartThingsPublic/tree/master/devicetypes/smartthings))*
-- `hex2String(String)` *(probed 2.5.0.148, reflection dump; docs: [Zigbee Object](https://docs2.hubitat.com/en/developer/zigbee-object))*
-- `clusterLookup(Object)` → `ZigbeeCluster` enum value. It takes an int or a hex string (`6`, `"0x0006"`); a name such as `"ON_OFF"` throws NumberFormatException *(regression 2.5.2.135–2.5.3.102, apps/tests/test-architecture-claims.sh; docs: [Zigbee Object](https://docs2.hubitat.com/en/developer/zigbee-object))*
+- `convertHexToInt(String)`, `convertToHexString(Integer value, Integer width)` (width is the minimum number of hex digits; `convertToHexString(10, 4) → "000A"`) *(probed 2.5.0.148, reflection dump; community: [SmartThings zigbee-ref](https://web.archive.org/web/20200510195834/https://docs.smartthings.com/en/latest/ref-docs/zigbee-ref.html); docs: [Zigbee Object](https://developer.docs2.hubitat.com/zigbee-object))*
+- `swapOctets(String)` swaps the first two bytes and drops the rest: `swapOctets("1234")` and `swapOctets("12345678")` both return `"3412"` *(regression 2.5.2.135–2.5.3.102, apps/tests/test-architecture-claims.sh; docs: [Zigbee Object](https://developer.docs2.hubitat.com/zigbee-object))*. It is not a general endian swap, so it is not a full replacement for ST's `swapEndianHex`, which SmartThings DTHs used on four-digit values *(community: [SmartThingsPublic DTHs](https://github.com/SmartThingsCommunity/SmartThingsPublic/tree/master/devicetypes/smartthings))*
+- `hex2String(String)` *(probed 2.5.0.148, reflection dump; docs: [Zigbee Object](https://developer.docs2.hubitat.com/zigbee-object))*
+- `clusterLookup(Object)` → `ZigbeeCluster` enum value. It takes an int or a hex string (`6`, `"0x0006"`); a name such as `"ON_OFF"` throws NumberFormatException *(regression 2.5.2.135–2.5.3.102, apps/tests/test-architecture-claims.sh; docs: [Zigbee Object](https://developer.docs2.hubitat.com/zigbee-object))*
 
 ## Strings the helpers build
 
@@ -304,7 +304,7 @@ Full list from reflection — note the inconsistent naming on `SOIL_MOISTURE_MEA
 
 ## `ZigbeeCluster` (the class the docs reference)
 
-The Hubitat docs mention a `ZigbeeCluster` class *(docs: [Zigbee Object](https://docs2.hubitat.com/en/developer/zigbee-object))*.
+The Hubitat docs mention a `ZigbeeCluster` class *(docs: [Zigbee Object](https://developer.docs2.hubitat.com/zigbee-object))*.
 
 It's actually a **nested enum**: `com.hubitat.zigbee.Zigbee$ZigbeeCluster`. Returned by `zigbee.clusterLookup(int|String)` and the static `getCluster(Integer|String)` methods. Each enum value carries `clusterInt` (Integer), `clusterLabel` (String), and `clusterEnum` (String) accessors. The enum values mirror the integer constants above 1:1 *(probed 2.5.0.148, reflection dump; docs: on-hub api-com-hubitat-zigbee-zigbee-zigbeecluster, 2.5.2.134)*.
 
