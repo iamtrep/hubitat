@@ -33,7 +33,7 @@ Manager / driver v0.3.0 (2026-10-05) changed outage handling, not yet run live:
 
 Manager v0.2.4 (2026-10-01) routes 4xx responses to the auth handling; before it, `hasError()` (true for any non-2xx status) sent every 401 down the transient-failure path. The 401 → refresh → re-sign-in → halt chain is now reachable but still not run live.
 
-Manager v0.6.0 / driver v0.5.0 (2027-01-01), covered by offline tests only:
+Manager v0.6.1 / driver v0.5.0 (2027-01-01), covered by offline tests only:
 
 - **Refused sign-in.** Kept and retried after 2, 4, 8, 16, then every 30 min.
 - **Silent unit.** Offline after three wake intervals without an answer. Whether the cloud's own `connection_status` catches a unit that lost its Wi-Fi sooner is not known.

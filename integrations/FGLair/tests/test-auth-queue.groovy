@@ -327,6 +327,7 @@ def wakeOk = { x -> x.writeDatapointCallback(resp(200), [dsn: "D1", name: "refre
 def props = { String display, String refresh ->
     new Expando(hasError: { false }, getStatus: { 200 }, getHeaders: { [:] }, getData: {
         '[{"property":{"name":"display_temperature","direction":"output","value":7000,"data_updated_at":"' + display + '"}},' +
+        '{"property":{"name":"error_code","direction":"output","value":0,"data_updated_at":"null"}},' +
         '{"property":{"name":"refresh","direction":"input","value":1,"data_updated_at":"' + refresh + '"}}]' })
 }
 // A unit that has reported, been woken and answered.
@@ -366,6 +367,11 @@ wakeOk(a)
 a.clock += 120 * MIN
 a.handlePropertiesResponse(props("2027-01-01T12:00:00Z", "2027-01-01T12:00:00Z"), "D1")
 check "a unit that never answered a wake is not judged", !a.unitSilent("D1")
+a = fresh()
+a.children.clear()
+a.state.unitReports = [D1: [last: "null", answers: false, wakeAt: a.clock]]
+a.handlePropertiesResponse(props("2027-01-01T12:00:00Z", "2027-01-01T12:00:00Z"), "D1")
+check "a stored \"null\" time gives way to a real one", a.state.unitReports.D1.last == "2027-01-01T12:00:00Z"
 a = answering()
 a.settings.sensedMinutes = "60"
 wakeOk(a)

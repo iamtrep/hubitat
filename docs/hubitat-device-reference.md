@@ -453,6 +453,7 @@ Write quirks of the cloud path, seen on an ASUG15LZTD with an AP-WF1E module *(p
 
 - **`op_status` is 0 normally and 16777216 during a defrost** *(community: [pyfujitsugeneral `splitAC.py`](https://github.com/bigmoby/pyfujitsugeneral/blob/master/pyfujitsugeneral/splitAC.py))*.
   - One ASUG15LZTD in heat mode reported 16777216 twice in a December morning, for about 3 and 5 minutes, and 0 otherwise; the unit was not watched during them *(reported: device event history, one ASUG15LZTD, 2026-12-13)*.
+- **`data_updated_at` is the text `null`, not a JSON null, on some properties the unit writes**, so check it is a date before comparing times as text *(probed 2.5.3.161, one ASUG15LZTD, vendor cloud API, 2027-01-01)*.
 - **65535 stands for a value the unit doesn't have** *(community: [pyfujitsugeneral `const.py`](https://github.com/bigmoby/pyfujitsugeneral/blob/master/pyfujitsugeneral/const.py))*.
 - **The cloud refuses valid logins with `401` for some minutes after many in a row** *(community: [fglair_for_homeassistant PR 362](https://github.com/bigmoby/fglair_for_homeassistant/pull/362))*.
 - **A property's `direction` says who writes it**: `output` is the unit, `input` is a client, so a client's own `refresh` write moves that property's `data_updated_at` even when the unit no longer answers *(community: [fglair_for_homeassistant PR 369](https://github.com/bigmoby/fglair_for_homeassistant/pull/369))*.

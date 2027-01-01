@@ -33,7 +33,7 @@ definition(
     iconX2Url: ""
 )
 
-@Field static final String CODE_VERSION = "0.6.0"
+@Field static final String CODE_VERSION = "0.6.1"
 
 // Region-specific Ayla endpoints + app credentials, lifted from
 // ayla-iot-unofficial/src/ayla_iot_unofficial/const.py and fujitsu_consts.py.
@@ -1050,7 +1050,7 @@ private void handlePropertiesResponse(resp, String dsn) {
         if (p instanceof Map && p.name) {
             String pName = p.name.toString().toLowerCase()
             props[pName] = p.value
-            if (p.data_updated_at) {
+            if (isTimestamp(p.data_updated_at)) {
                 String t = p.data_updated_at.toString()
                 times[pName] = t
                 // Our own writes stamp "input" properties too, so those don't show that the unit is alive.
@@ -1109,9 +1109,15 @@ private void noteWakeAccepted(String dsn) {
     state.unitReports = all
 }
 
+// The cloud gives the text "null" for a property never reported, which sorts after any date.
+private static boolean isTimestamp(Object v) {
+    return v != null && v.toString() ==~ /\d{4}-\d\d-\d\dT.*/
+}
+
 private void noteUnitReport(String dsn, String newest) {
     Map all = new LinkedHashMap((state.unitReports ?: [:]) as Map)
     Map r = (all[dsn] ?: [:]) as Map
+    if (r.last != null && !isTimestamp(r.last)) r = [:]  // 0.6.0 could store "null"
     Map updated = r
     if (newest && (r.last == null || newest > (r.last as String))) {
         updated = [last: newest, answers: (r.answers || (r.last != null && r.wakeAt != null)) as boolean]
