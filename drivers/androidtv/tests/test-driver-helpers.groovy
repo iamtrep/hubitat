@@ -34,6 +34,8 @@ List<String> SIGNATURES = [
     'boolean offByDrop(Long powerOffAt, long nowMs, long windowMs) {',
     'boolean sessionUp(String mode, long lastRx, long nowMs, long limitMs) {',
     'String commandRoute(String mode, boolean ready, int held) {',
+    'long volumeBase(long reported, Map aim, long nowMs, long windowMs) {',
+    'boolean awaitsVolume(List held, boolean volumeSeen) {',
     'boolean differentTv(Map entry, String tvId, String current) {',
     'Integer keyCode(String keyArg, Map<String, Integer> codes) {',
 ]
@@ -93,6 +95,17 @@ println 'searchDue'
 check 'never searched', h.searchDue(null, 1000L, 300000L)
 check 'too soon', !h.searchDue(1000L, 2000L, 300000L)
 check 'due', h.searchDue(1000L, 301000L, 300000L)
+
+println 'volumeBase'
+check 'no key outstanding: the reported level', h.volumeBase(20L, null, 5000L, 3000L) == 20L
+check 'keys just sent: where they lead', h.volumeBase(20L, [level: 30L, at: 4900L], 5000L, 3000L) == 30L
+check 'answers overdue: the reported level', h.volumeBase(20L, [level: 30L, at: 1000L], 5000L, 3000L) == 20L
+
+println 'awaitsVolume'
+check 'held volume command, no report yet', h.awaitsVolume([[hex: "08", key: 3], [command: "setVolume", args: [30]]], false)
+check 'report already in', !h.awaitsVolume([[command: "mute", args: []]], true)
+check 'only keys and power held', !h.awaitsVolume([[hex: "08", key: 24], [command: "off", args: []]], false)
+check 'nothing held', !h.awaitsVolume([], false) && !h.awaitsVolume(null, false)
 
 println 'offByDrop'
 check 'no power key', !h.offByDrop(null, 5000L, 10000L)

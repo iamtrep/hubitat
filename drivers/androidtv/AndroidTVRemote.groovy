@@ -65,7 +65,7 @@ import java.security.Signature
 import java.security.cert.CertificateFactory
 import java.util.concurrent.ConcurrentHashMap
 
-@Field static final String CODE_VERSION = "0.7.0"
+@Field static final String CODE_VERSION = "0.7.1"
 @Field static final int DEBUG_LOG_TIMEOUT = 1800
 @Field static final int PAIRING_PORT = 6467
 @Field static final String MDNS_SERVICE = "_androidtvremote2._tcp"
@@ -78,6 +78,7 @@ import java.util.concurrent.ConcurrentHashMap
 @Field static final int MAX_BACKOFF_SECONDS = 300
 @Field static final int CODE_TIMEOUT_SECONDS = 300
 @Field static final long VOLUME_ANSWER_MS = 3000      // a volume message this soon after a volume key answers it
+@Field static final int VOLUME_WAIT_MS = 1000        // held volume commands wait this long for the TV's first volume report
 @Field static final long POWER_DROP_MS = 10000        // a session lost this soon after turning the TV off means it went to sleep
 
 // Feature bits exchanged in remote_configure / remote_set_active
@@ -534,8 +535,9 @@ void forgetPairing() {
 }
 
 private void handlePairingMessage(String hex) {
-    logTrace "pair rx ${pDump(hex)}"
     Map<Integer, List> m = pDecode(hex)
+    // Message 41 echoes the pairing secret.
+    logTrace "pair rx ${m.containsKey(41) ? '41 (pairing secret, not shown)' : pDump(hex)}"
     Long status = pFirst(m, 2) as Long
     if (status != 200L) {
         logError "Pairing failed with status ${status}"
@@ -589,6 +591,10 @@ void connect() {
     r.lastRx = now()
     r.lastPingAt = 0L
     r.pingCount = 0
+    r.power = null
+    r.muted = null
+    r.volumeAim = null
+    r.volumeSeen = false
     logNet "Connecting to ${tvIP}:${REMOTE_PORT}"
     long t0 = now()
     try {
@@ -758,48 +764,85 @@ private void handleRemoteMessage(String hex) {
     } else if (m.containsKey(23)) {                             // cursor moved; carries no field counter
     } else if (m.containsKey(40)) {                             // remote_start
         boolean on = ((pFirst(pDecode(pFirst(m, 40) as String), 1) ?: 0L) as Long) != 0L
-        sendEvent(name: "switch", value: on ? "on" : "off")
-        // The session is ready at the first remote_start, as androidtvremote2 has it: send what was held.
+        r.power = on ? "on" : "off"
+        sendEvent(name: "switch", value: r.power)
+        // The session is ready at the first remote_start, as androidtvremote2 has it. Some TVs report their volume
+        // just after it, so a held volume command waits for that report.
         if (!r.ready) {
-            r.ready = true
-            List held = (r.pending ?: []) as List
-            r.pending = []
-            held.each { Map c -> sendRemote(c.hex as String, c.volume == true) }
+            if (awaitsVolume(r.pending as List, r.volumeSeen == true)) runInMillis(VOLUME_WAIT_MS, "sessionReady", [misfire: "ignore"])
+            else sessionReady()
         }
     } else if (m.containsKey(50)) {                             // remote_set_volume_level
-        Map<Integer, List> v = pDecode(pFirst(m, 50) as String)
-        long max = (pFirst(v, 6) ?: 0L) as Long
-        if (max <= 0) return                                    // no level: a box that sends volume to the TV over CEC
-        long level = (pFirst(v, 7) ?: 0L) as Long
-        boolean muted = ((pFirst(v, 8) ?: 0L) as Long) != 0L
-        // Trust volume only from a TV that answers volume keys. A box that passes volume to the TV
-        // over HDMI-CEC reports its own volume around power changes, which says nothing about the TV's.
-        if (!state.volumeTrusted) {
-            if (now() - ((r.lastVolumeKeyAt ?: 0L) as long) > VOLUME_ANSWER_MS) {
-                logTrace "volume ${level}/${max} not in answer to a volume key; ignored"
-                return
-            }
-            state.volumeTrusted = true
-            logCfg "The TV reports its volume; setVolume enabled"
-        }
-        state.volumeMax = max
-        state.volumeLevel = level
-        sendEvent(name: "volume", value: Math.round(level * 100.0 / max) as int, unit: "%")
-        sendEvent(name: "mute", value: muted ? "muted" : "unmuted")
+        noteVolume(r, pDecode(pFirst(m, 50) as String))
+        r.volumeSeen = true
+        if (r.power != null && !r.ready) sessionReady()
     } else {
         logDebug "Unhandled message ${hex}"
     }
+}
+
+private void noteVolume(Map r, Map<Integer, List> v) {
+    long max = (pFirst(v, 6) ?: 0L) as Long
+    if (max <= 0) return                                    // no level: a box that sends volume to the TV over CEC
+    long level = (pFirst(v, 7) ?: 0L) as Long
+    boolean muted = ((pFirst(v, 8) ?: 0L) as Long) != 0L
+    // Trust volume only from a TV that answers volume keys. A box that passes volume to the TV
+    // over HDMI-CEC reports its own volume around power changes, which says nothing about the TV's.
+    if (!state.volumeTrusted) {
+        if (now() - ((r.lastVolumeKeyAt ?: 0L) as long) > VOLUME_ANSWER_MS) {
+            logTrace "volume ${level}/${max} not in answer to a volume key; ignored"
+            return
+        }
+        state.volumeTrusted = true
+        logCfg "The TV reports its volume; setVolume enabled"
+    }
+    state.volumeMax = max
+    state.volumeLevel = level
+    if ((r.volumeAim as Map)?.level == level) r.volumeAim = null
+    sendEvent(name: "volume", value: Math.round(level * 100.0 / max) as int, unit: "%")
+    r.muted = muted ? "muted" : "unmuted"
+    sendEvent(name: "mute", value: r.muted)
+}
+
+// Sends what was held while the session started.
+void sessionReady() {
+    Map r = rt()
+    if (r.mode != "remote" || r.ready || r.power == null) return     // a timer left from an earlier session
+    r.ready = true
+    List held = (r.pending ?: []) as List
+    r.pending = []
+    held.each { Map c ->
+        if (c.command) "${c.command}"(*(c.args as List))
+        else sendRemote(c.hex as String, c.key as Integer)
+    }
+}
+
+boolean awaitsVolume(List held, boolean volumeSeen) {
+    return !volumeSeen && held?.any { Map c -> c.command in ["setVolume", "mute", "unmute"] }
 }
 
 
 // ── Commands ──────────────────────────────────────────────────────────
 
 void on() {
-    if (device.currentValue("switch") != "on") sendKeyCode(KEYCODES.POWER)
+    if (holdCommand("on")) return
+    if (powerState() != "on") sendKeyCode(KEYCODES.POWER)
 }
 
 void off() {
-    if (device.currentValue("switch") != "off") sendKeyCode(KEYCODES.POWER)
+    if (holdCommand("off")) return
+    if (powerState() != "off") sendKeyCode(KEYCODES.POWER)
+}
+
+// What the TV last said in this session: a command held until the session is ready may run in the same execution
+// as the switch or mute event, before currentValue returns the new value.
+private String powerState() {
+    Map r = rt()
+    return r.mode == "remote" && r.ready ? r.power : device.currentValue("switch")
+}
+
+private String muteState() {
+    return rt().muted ?: device.currentValue("mute")
 }
 
 void volumeUp() { sendKeyCode(KEYCODES.VOLUME_UP) }
@@ -807,11 +850,13 @@ void volumeUp() { sendKeyCode(KEYCODES.VOLUME_UP) }
 void volumeDown() { sendKeyCode(KEYCODES.VOLUME_DOWN) }
 
 void mute() {
-    if (device.currentValue("mute") != "muted") sendKeyCode(KEYCODES.VOLUME_MUTE)
+    if (holdCommand("mute")) return
+    if (muteState() != "muted") sendKeyCode(KEYCODES.VOLUME_MUTE)
 }
 
 void unmute() {
-    if (device.currentValue("mute") != "unmuted") sendKeyCode(KEYCODES.VOLUME_MUTE)
+    if (holdCommand("unmute")) return
+    if (muteState() != "unmuted") sendKeyCode(KEYCODES.VOLUME_MUTE)
 }
 
 // The TV doesn't report playback state, so transportStatus is never set.
@@ -827,12 +872,19 @@ void setVolume(volumelevel) {
         logWarn "This TV doesn't report its volume, so setVolume can't set it; use volume up or down"
         return
     }
+    if (holdCommand("setVolume", [volumelevel])) return
     long max = (state.volumeMax ?: 0L) as long
     if (max <= 0) { logWarn "Volume range not known yet"; return }
     long target = Math.round((volumelevel as BigDecimal) * max / 100.0)
-    long steps = target - ((state.volumeLevel ?: 0L) as long)
+    long steps = target - volumeBase((state.volumeLevel ?: 0L) as long, rt().volumeAim as Map, now(), VOLUME_ANSWER_MS)
     int key = steps > 0 ? KEYCODES.VOLUME_UP : KEYCODES.VOLUME_DOWN
     Math.min(Math.abs(steps), 50L).times { sendKeyCode(key) }
+}
+
+// The level to step from: the reported one, or where the volume keys just sent lead while the TV's answers
+// to them are still due.
+long volumeBase(long reported, Map aim, long nowMs, long windowMs) {
+    return aim && nowMs - (aim.at as long) <= windowMs ? aim.level as long : reported
 }
 
 // Untyped: a rule or a script may pass the key code as a number.
@@ -893,28 +945,49 @@ private void noteTextField(Map r, Map<Integer, List> status) {
 
 private void sendKeyCode(int code) {
     logCmd "Key ${code}"
-    if (code == KEYCODES.POWER && device.currentValue("switch") == "on") rt().powerOffAt = now()
-    sendRemote(pMsg(10, pInt(1, code) + pInt(2, DIRECTION_SHORT)), code in [KEYCODES.VOLUME_UP, KEYCODES.VOLUME_DOWN, KEYCODES.VOLUME_MUTE])
+    sendRemote(pMsg(10, pInt(1, code) + pInt(2, DIRECTION_SHORT)), code)
+}
+
+// What the driver must remember about a key at the moment it goes out.
+private void noteKeySent(Map r, Integer code) {
+    if (code == KEYCODES.POWER && powerState() == "on") r.powerOffAt = now()
+    if (code in [KEYCODES.VOLUME_UP, KEYCODES.VOLUME_DOWN, KEYCODES.VOLUME_MUTE]) r.lastVolumeKeyAt = now()
+    if (code in [KEYCODES.VOLUME_UP, KEYCODES.VOLUME_DOWN] && state.volumeTrusted) {
+        long base = volumeBase((state.volumeLevel ?: 0L) as long, r.volumeAim as Map, now(), VOLUME_ANSWER_MS)
+        long level = base + (code == KEYCODES.VOLUME_UP ? 1L : -1L)
+        r.volumeAim = [level: Math.max(0L, Math.min((state.volumeMax ?: 0L) as long, level)), at: now()]
+    }
 }
 
 // A command sent before the session is ready waits for it: the box closes the session, or refuses the
 // command with remote_error 2, when one arrives before its setup messages are answered.
-private void sendRemote(String msgHex, boolean volumeKey = false) {
+private void sendRemote(String msgHex, Integer key = null) {
     Map r = rt()
-    switch (commandRoute(r.mode as String, r.ready == true, ((r.pending ?: []) as List).size())) {
-        case "send":
-            if (volumeKey) r.lastVolumeKeyAt = now()
-            sendFrame(msgHex)
-            break
+    if (holdUntilReady(r, [hex: msgHex, key: key])) return
+    if (r.mode != "remote") { logWarn "Not connected"; return }
+    if (key != null) noteKeySent(r, key)
+    sendFrame(msgHex)
+}
+
+// Holds a command whose keys depend on the TV's state: it runs again when the session is ready and the TV
+// has reported its power.
+private boolean holdCommand(String command, List args = []) {
+    return holdUntilReady(rt(), [command: command, args: args])
+}
+
+// True when the session is still starting: the item is held, or dropped when too many already wait.
+private boolean holdUntilReady(Map r, Map item) {
+    List held = (r.pending ?: []) as List
+    switch (commandRoute(r.mode as String, r.ready == true, held.size())) {
         case "hold":
-            r.pending = ((r.pending ?: []) as List) + [[hex: msgHex, volume: volumeKey]]
+            r.pending = held + [item]
             logDebug "The session isn't ready yet; the command waits for it"
-            break
+            return true
         case "full":
             logWarn "Too many commands while the session starts; dropped one"
-            break
+            return true
         default:
-            logWarn "Not connected"
+            return false
     }
 }
 
