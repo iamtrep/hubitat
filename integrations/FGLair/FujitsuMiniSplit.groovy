@@ -81,7 +81,7 @@ metadata {
     }
 }
 
-@Field static final String CODE_VERSION = "0.5.0"
+@Field static final String CODE_VERSION = "0.5.1"
 // Under room control, temperature shows the room reading the parent sent if it is this recent.
 @Field static final long ROOM_TEMP_MAX_AGE_MS = 900_000L
 // A held low setpoint is dropped if the unit hasn't reported heat by then.
@@ -561,9 +561,8 @@ void updateState(Map data) {
         String speed = FAN_MODE[(int) fanSpeed]
         if (speed != null) emitFanSpeed(speed, fanRpt)
     }
-    // A unit without an outdoor sensor reports 0, which is also a real -17.8 °C (0 °F) on one that has it.
-    boolean noOutdoor = data.outdoorTemp != null && (data.outdoorTemp as BigDecimal) == 0 && device.currentValue("outdoorTemperature") == null
-    if (data.outdoorTemp != null && !noOutdoor) {
+    // 0 (-50 °C) means the unit doesn't measure it.
+    if (data.outdoorTemp != null && (data.outdoorTemp as BigDecimal) != 0) {
         BigDecimal ot = aylaSensorToScale(data.outdoorTemp)
         sendPolled(newReport(updatedAt, "outdoorTemp"), [name: "outdoorTemperature", value: ot, unit: getTemperatureScale(),
                   descriptionText: "${device} outdoor temperature is ${ot}${getTemperatureScale()}"])
@@ -658,26 +657,12 @@ private String deriveOperatingState(String mode, BigDecimal temp, BigDecimal sp,
     return "idle"
 }
 
-// Sensor readings (display_temperature, outdoor_temperature) are in hundredths
-// of °F on this unit. Empirically verified 2026-05-18 against ambient
-// readings: raw 7000 = 70.0°F = 21.1°C (indoor display), raw 5500 = 55.0°F =
-// 12.8°C (outdoor, matched ambient). Independent of the hub's temperature
-// scale; we always convert to it.
-//
-// Note: ayla-iot-unofficial (the HA dependency) uses a linear range-map
-// formula instead — raw [4000, 9500] -> [-10, +45]°C. Applying that to this
-// unit produces values ~8°C off on outdoor. The Python lib's constants are
-// presumably for a different model/firmware variant. If a future unit
-// reports values outside the [3200, 11200] hundredths-of-°F range (-18°C to
-// +49°C, well past mini-split sensor limits), the lib formula may need to
-// be re-considered with a per-unit override.
+// Sensor readings (display_temperature, outdoor_temperature) are (°C + 50) x 100: raw 5000 = 0 °C.
+// Checked on the outdoor sensor against hourly weather from -12 to 19 °C. Up to 0.5.0 they were read
+// as hundredths of °F, which agrees only near 22 °C.
 private BigDecimal aylaSensorToScale(def raw) {
-    BigDecimal fahrenheit = (raw as BigDecimal) / 100
-    if (getTemperatureScale() == 'C') {
-        BigDecimal celsius = (fahrenheit - 32) * 5 / 9
-        return celsius.setScale(1, java.math.RoundingMode.HALF_UP)
-    }
-    return fahrenheit.setScale(1, java.math.RoundingMode.HALF_UP)
+    BigDecimal celsius = (raw as BigDecimal) / 100 - 50
+    return convertFromC(celsius)
 }
 
 // Setpoint (adjust_temperature): tenths of °C, regardless of the unit's

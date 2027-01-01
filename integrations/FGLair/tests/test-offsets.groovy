@@ -79,7 +79,7 @@ def fresh = { Map prefs = [:] ->
     d.installed()
     d
 }
-// A poll as the manager hands it over: Ayla raw values (sensor hundredths °F, setpoint tenths °C).
+// A poll as the manager hands it over: Ayla raw values (sensor (°C + 50) x 100, setpoint tenths °C).
 def poll = { d, int mode, int setpoint, int display ->
     d.updateState([opMode: mode, adjustTemp: setpoint, displayTemp: display, fanSpeed: 3])
 }
@@ -100,7 +100,7 @@ check "a RECENT_WRITES entry written by one case is not seen by the next", !iso1
 
 println "No offset"
 def d = fresh()
-poll(d, 6, 220, 7200)   // heat, 22.0 °C, 72 °F = 22.2 °C
+poll(d, 6, 220, 7220)   // heat, 22.0 °C, unit reads 22.2
 check "temperature is the unit's reading", d.current.temperature == 22.2
 check "setpoint is the unit's setpoint", d.current.thermostatSetpoint == 22.0
 check "heat bounds 16-30", d.current.minHeatingSetpoint == 16.0 && d.current.maxHeatingSetpoint == 30.0
@@ -109,7 +109,7 @@ check "21 °C written as 210", d.writes.last() == ['adjust_temperature', 210]
 
 println "Heat offset +2.0 °C"
 d = fresh([heatOffset: "2.0", coolOffset: "1.0"])
-poll(d, 6, 240, 7200)
+poll(d, 6, 240, 7220)
 check "temperature corrected to 20.2", d.current.temperature == 20.2
 check "description names the unit's reading", (last(d, 'temperature').descriptionText as String).contains('unit sensor 22.2')
 check "setpoint 24.0 on the unit reads 22.0", d.current.thermostatSetpoint == 22.0 && d.current.heatingSetpoint == 22.0
@@ -121,24 +121,24 @@ d.setHeatingSetpoint(29)
 check "room 29 clamped to 28, unit 30.0", d.writes.last() == ['adjust_temperature', 300]
 d.setHeatingSetpoint(14)
 check "room 14 allowed in heat, unit 16.0", d.writes.last() == ['adjust_temperature', 160]
-poll(d, 6, 230, 7000)   // 23.0 on the unit, 70 °F = 21.1
+poll(d, 6, 230, 7110)   // 23.0 on the unit, unit reads 21.1
 check "operating state from corrected values (19.1 vs 21.0: heating)", d.current.thermostatOperatingState == "heating"
 
 println "Cool and dry use the cool offset"
 settle(d)
-poll(d, 3, 250, 7700)   // cool, 25.0, 77 °F = 25.0
+poll(d, 3, 250, 7500)   // cool, 25.0, unit reads 25.0
 check "cool temperature 24.0", d.current.temperature == 24.0
 check "cool setpoint 24.0", d.current.thermostatSetpoint == 24.0 && d.current.coolingSetpoint == 24.0
 d.setCoolingSetpoint(23)
 check "room 23 cool written as 24.0 (240)", d.writes.last() == ['adjust_temperature', 240]
-poll(d, 4, 250, 7700)   // dry
+poll(d, 4, 250, 7500)   // dry
 check "dry temperature 24.0", d.current.temperature == 24.0
 
 println "Off keeps the last role"
-poll(d, 0, 250, 7700)
+poll(d, 0, 250, 7500)
 check "off after cool uses the cool offset", d.current.temperature == 24.0
-poll(d, 6, 240, 7200)
-poll(d, 0, 240, 7200)
+poll(d, 6, 240, 7220)
+poll(d, 0, 240, 7220)
 check "off after heat uses the heat offset", d.current.temperature == 20.2
 
 println "Mode change pushes the stored setpoint with that mode's offset"
@@ -151,7 +151,7 @@ check "heat preset 21 written as 23.0 (230)", d.writes.contains(['adjust_tempera
 
 println "Changing the offset resends the room setpoint"
 d = fresh([heatOffset: "0.0"])
-poll(d, 6, 220, 7200)
+poll(d, 6, 220, 7220)
 d.writes.clear()
 d.settings.heatOffset = "2.0"
 d.updated()
@@ -173,12 +173,12 @@ d.writes.clear()
 d.setHeatingSetpoint(15)  // unit 17.0 < 18: held until heat
 check "heating setpoint 15 (unit 17.0) is held while off", d.writes.isEmpty() && d.state.heldSetpoint?.value == 15
 settle(d)
-poll(d, 6, 180, 7200)
+poll(d, 6, 180, 7220)
 check "held 15 sent once the unit reports heat (unit 17.0)", d.writes.contains(['adjust_temperature', 170])
 
 println "Room control bias from the parent"
 d = fresh([heatOffset: "2.0"])
-poll(d, 6, 210, 7200)   // heat, unit 21.0 = room 19.0, unit reads 22.2
+poll(d, 6, 210, 7220)   // heat, unit 21.0 = room 19.0, unit reads 22.2
 d.writes.clear()
 d.setControlBias(4.0)
 check "bias replaces the heat offset: 19 written as 23.0 (230)", d.writes == [['adjust_temperature', 230]]
@@ -187,7 +187,7 @@ check "heat bounds follow the bias (12-26)", d.current.minHeatingSetpoint == 12.
 d.setRoomTemperature(18.6)
 check "temperature shows the room", d.current.temperature == 18.6
 settle(d)
-poll(d, 6, 230, 7200)
+poll(d, 6, 230, 7220)
 check "poll keeps the room temperature", d.current.temperature == 18.6
 check "unitTemperature and unitSetpoint are the unit's", d.current.unitTemperature == 22.2 && d.current.unitSetpoint == 23.0
 check "setpoint in room terms", d.current.thermostatSetpoint == 19.0 && d.current.heatingSetpoint == 19.0
@@ -199,18 +199,18 @@ d.writes.clear()
 d.clearControlBias()
 check "cleared: back to the heat offset (22.5)", d.writes == [['adjust_temperature', 225]]
 settle(d)
-poll(d, 6, 225, 7200)
+poll(d, 6, 225, 7220)
 check "cleared: temperature is the unit's corrected reading again", d.current.temperature == 20.2
 
 println "Driver swap while room control is on"
 d = fresh([heatOffset: "2.0"])
-poll(d, 6, 210, 7200)
+poll(d, 6, 210, 7220)
 d.parentBias = 4.0
 d.writes.clear()
 d.deviceTypeUpdated()
 check "bias asked back from the parent after a swap (19 written as 23.0)", d.state.controlBias == 4.0 && d.writes.contains(['adjust_temperature', 230])
 d = fresh([heatOffset: "2.0"])
-poll(d, 6, 210, 7200)
+poll(d, 6, 210, 7220)
 d.deviceTypeUpdated()
 check "no bias from the parent: heat offset stays", d.state.controlBias == null
 
@@ -218,7 +218,7 @@ println "Fahrenheit hub"
 d = fresh([heatOffset: "2.0"])
 d.scale = 'F'
 d.initialize()
-poll(d, 6, 240, 7200)
+poll(d, 6, 240, 7220)
 check "72.0 °F reads 68.4 °F", d.current.temperature == 68.4
 check "24.0 °C unit setpoint (75.2 °F) reads 71.6 °F", d.current.thermostatSetpoint == 71.6
 d.setHeatingSetpoint(70)

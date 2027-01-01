@@ -426,20 +426,15 @@ Zigbee2MQTT puts the TREDANSEN cut-over from 0–100 to 0–200 at 24.4.13
 
 ## Fujitsu / Ayla (FGLair)
 
-Fujitsu HVAC units on the Ayla cloud use two different temperature representations, and the
-empirical scaling below beats the vendor library's:
+Fujitsu HVAC units on the Ayla cloud use two different temperature representations:
 
-- **Sensor readings** (`display_temperature`, `outdoor_temperature`) — **hundredths of °F**:
-  `fahrenheit = raw / 100`, `celsius = (fahrenheit - 32) * 5 / 9`. E.g. `7000` → 70.0 °F /
-  21.1 °C; `5500` → 55.0 °F / 12.8 °C *(reported: raw cloud values against the actual temperature, one unit, 2026-05-18)*.
+- **Sensor readings** (`display_temperature`, `outdoor_temperature`) are **(°C + 50) × 100**: `celsius = raw / 100 - 50`. E.g. `5000` → 0 °C, `7000` → 20 °C *(community: [pyfujitsugeneral `splitAC.py`](https://github.com/bigmoby/pyfujitsugeneral/blob/master/pyfujitsugeneral/splitAC.py), [ayla-iot-unofficial `fujitsu_consts.py`](https://github.com/rewardone/ayla-iot-unofficial/blob/main/src/ayla_iot_unofficial/fujitsu_consts.py))*.
+  - Outdoors, 1,185 hourly means against weather-model temperatures from -12 to 19 °C gave 94 raw units per °C and about 5,165 at 0 °C; the sensor reads 0 to 6 °C above the weather, most in the coldest hours *(reported: InfluxDB history of one ASUG15LZTD, 2026-10-22 to 2027-01-01)*.
+  - Indoors the scale was not checked against a reference on its own. The readings move in steps of 25, a quarter of a degree *(reported: InfluxDB history of one ASUG15LZTD, October 2026)*.
+  - Hundredths of °F, which this page gave before, is wrong: it agrees near 22 °C and reads 10 °C at freezing *(inferred: the two formulas and the outdoor comparison above)*.
+- **Outdoor raw `0` means not measured** *(community: [pyfujitsugeneral `splitAC.py`](https://github.com/bigmoby/pyfujitsugeneral/blob/master/pyfujitsugeneral/splitAC.py))*.
 - **Setpoint** (`adjust_temperature`) — **tenths of °C**, regardless of the unit's display
   setting: `celsius = raw / 10` (0.5 °C step). E.g. `180` → 18.0 °C *(reported: raw cloud values against the unit's setpoint, one unit, 2026-05-18)*.
-
-Home Assistant's `fujitsu_fglair` integration (via `ayla-iot-unofficial`) instead maps sensor raw `[4000, 9500]` linearly to `[-10, +45] °C` *(community: [ayla-iot-unofficial `fujitsu_consts.py`](https://github.com/rewardone/ayla-iot-unofficial/blob/main/src/ayla_iot_unofficial/fujitsu_consts.py))*.
-
-On the observed unit that gives values ~8 °C off (raw `5500` → 5 °C by the map, but the actual temperature was ~13 °C, matching the hundredths-of-°F reading); the library's constants are evidently for a different model or firmware *(reported: raw cloud values against the actual temperature, one unit, 2026-05-18)*.
-
-A sensor raw value outside roughly 3200–11200 (-18 °C to +49 °C) would suggest a different unit or firmware *(inferred: plausible indoor and outdoor temperatures in hundredths of °F)*.
 
 Write quirks of the cloud path, seen on an ASUG15LZTD with an AP-WF1E module *(probed firmware not recorded, one unit, vendor cloud API)*:
 

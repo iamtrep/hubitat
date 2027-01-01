@@ -41,7 +41,7 @@ Region (US / EU) is configurable on the manager page; the region setting drives 
 **Custom Fujitsu surface (full unit enum):**
 - `fujitsuMode` — `off`, `heat`, `cool`, `auto`, `dry`, `fan_only`
 - `fanSpeed` — `auto`, `quiet`, `low`, `medium`, `high`
-- `outdoorTemperature` — temperature reported by the outdoor unit (number)
+- `outdoorTemperature` — temperature reported by the outdoor unit (number). It reads a few degrees above the weather in the cold.
 - `errorCode` — raw Fujitsu error code (number; `0` = no fault). Transitions `0 → non-0` log a warning; `non-0 → 0` logs an info-level clear.
 - `opStatus` — raw operational status (number). Logged at info level on change.
 - `operationStatus` — `opStatus` in words: `normal`, `defrost`, or `unknown <number>`
@@ -134,7 +134,7 @@ The cloud stamps each property with the time the unit last posted it. A poll tha
 
 The device's **Refresh** command wakes the sensors and reads 15 s later. Wakes are limited to one per minute per unit; a refresh inside that window only reads.
 
-The cloud reports 65535 for a value the unit doesn't have; the attribute then keeps its last value. An outdoor reading of 0 is ignored on a unit that has never reported another one.
+The cloud reports 65535 for a value the unit doesn't have; the attribute then keeps its last value. An outdoor reading of 0 means the unit doesn't measure it, and is ignored.
 
 ## Orphans
 

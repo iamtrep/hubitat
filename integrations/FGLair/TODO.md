@@ -37,6 +37,7 @@ Manager v0.6.1 / driver v0.5.0 (2027-01-01), covered by offline tests only:
 
 - **Refused sign-in.** Kept and retried after 2, 4, 8, 16, then every 30 min.
 - **Silent unit.** Offline after three wake intervals without an answer. Whether the cloud's own `connection_status` catches a unit that lost its Wi-Fi sooner is not known.
+- **Sensor scale (driver v0.5.1).** Checked outdoors over 10 weeks; indoors only by analogy. Readings near 20 °C are about 1 °C lower than before, so heating and cooling offsets set earlier need another look.
 - **Defrost.** `operationStatus` and the idle operating state during one; needs the unit heating in cold weather.
 
 ## Tier 3 — swing, mode toggles
@@ -118,7 +119,7 @@ The FGLair app sends control commands to the unit over Ayla Local LAN Mode, neve
 The `atomicState.knownProperties` accumulator is currently single-unit-blind (one map for all units combined). Future improvements if the discovery surface ever gets reused in a multi-unit account:
 
 - **Per-DSN segmentation** — `atomicState.knownProperties[dsn] = ...` keyed by DSN so different units' property sets don't collide.
-- **Value-range tracking** — capture min/max observed values per property. Useful for inferring scaling factors (the lesson from the sensor formula episode where we'd have caught the wrong formula faster if we'd seen a wider raw range).
+- **Value-range tracking** — capture min/max observed values per property. Useful for inferring scaling factors (the sensor scale was wrong until driver v0.5.1 because it was checked near 22 °C, where two formulas agree).
 - **Property metadata** — store `direction` / `read_only` alongside values so writability is visible without a direct GET.
 
 None is needed for the current single-unit case.
@@ -135,6 +136,6 @@ Until then, a manual smoke test on the dev hub is the test suite.
 
 ## References
 
-- [`docs/hubitat-device-reference.md`](../../docs/hubitat-device-reference.md), "Fujitsu / Ayla (FGLair)": the sensor scale (hundredths of °F, empirical) and setpoint scale (tenths of °C), why the ayla-iot-unofficial range-map formula is wrong for this unit, the per-DSN write-queue jam, 0.5 °C setpoint snapping, and why sensor wakes must stay sparse.
+- [`docs/hubitat-device-reference.md`](../../docs/hubitat-device-reference.md), "Fujitsu / Ayla (FGLair)": the sensor scale ((°C + 50) x 100) and setpoint scale (tenths of °C), the per-DSN write-queue jam, 0.5 °C setpoint snapping, and why sensor wakes must stay sparse.
 - [`docs/hubitat-platform-devices.md`](../../docs/hubitat-platform-devices.md#thermostat-driver-modes), "Thermostat driver modes": the `setSupported*()` workaround used here (`sendEvent` the attribute with pre-quoted string values).
 - When an API payload is in doubt, capture it (a HAR or proxy capture) before coding against it.

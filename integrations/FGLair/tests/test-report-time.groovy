@@ -78,7 +78,7 @@ def fresh = {
     d
 }
 final List<String> KEYS = ['opMode', 'fanSpeed', 'adjustTemp', 'displayTemp', 'outdoorTemp', 'errorCode', 'opStatus']
-Map base = [opMode: 6, adjustTemp: 220, displayTemp: 7000, fanSpeed: 4, outdoorTemp: 5500, errorCode: 0, opStatus: 0]
+Map base = [opMode: 6, adjustTemp: 220, displayTemp: 7110, fanSpeed: 4, outdoorTemp: 5500, errorCode: 0, opStatus: 0]
 // Every property stamped with the same time unless overridden.
 def poll = { d, Map vals = [:], String t = '2026-11-24T12:00:00Z', Map times = [:] ->
     Map at = KEYS.collectEntries { [(it): t] } + times
@@ -126,7 +126,7 @@ check "coolingSetpoint stays a preset outside cool", !('coolingSetpoint' in name
 
 println "Changed value, unchanged time"
 n = d.events.size()
-poll(d, [displayTemp: 7200, fanSpeed: 3], '2026-11-24T12:10:00Z', [displayTemp: '2026-11-24T12:05:00Z'])
+poll(d, [displayTemp: 7220, fanSpeed: 3], '2026-11-24T12:10:00Z', [displayTemp: '2026-11-24T12:05:00Z'])
 names = sent(d, n)
 check "changed temperature still sent", 'temperature' in names && d.current.temperature == 22.2
 check "changed fan speed still sent", 'fanSpeed' in names && d.current.fanSpeed == 'high'
@@ -134,7 +134,7 @@ check "unchanged values with old times not sent: ${names}", !('outdoorTemperatur
 
 println "An older time is a repeat"
 n = d.events.size()
-poll(d, [displayTemp: 7200, fanSpeed: 3], '2026-11-24T11:00:00Z')
+poll(d, [displayTemp: 7220, fanSpeed: 3], '2026-11-24T11:00:00Z')
 check "nothing sent: ${sent(d, n)}", sent(d, n).isEmpty()
 
 println "No time at all: on change only"
@@ -175,27 +175,28 @@ check "then a repeat sends nothing: ${sent(d, n)}", sent(d, n).isEmpty()
 println "Defrost"
 final int DEFROST = 16777216
 d = fresh()
-d.updateState(base + [adjustTemp: 220, displayTemp: 7000])           // room 21.1, setpoint 22: heating
+d.updateState(base + [adjustTemp: 220, displayTemp: 7110])           // room 21.1, setpoint 22: heating
 check "heating before", d.current.thermostatOperatingState == 'heating' && d.current.operationStatus == 'normal'
-d.updateState(base + [displayTemp: 7100, opStatus: DEFROST])         // 21.7: inside the band
+d.updateState(base + [displayTemp: 7170, opStatus: DEFROST])         // 21.7: inside the band
 check "defrost: idle, mode still heat", d.current.thermostatOperatingState == 'idle' && d.current.operationStatus == 'defrost' &&
       d.current.opStatus == DEFROST && d.current.thermostatMode == 'heat'
-d.updateState(base + [displayTemp: 7100, opStatus: DEFROST])
-d.updateState(base + [displayTemp: 7100])
+d.updateState(base + [displayTemp: 7170, opStatus: DEFROST])
+d.updateState(base + [displayTemp: 7170])
 check "after it, heating resumes inside the band", d.current.thermostatOperatingState == 'heating' && d.current.operationStatus == 'normal'
-d.updateState(base + [displayTemp: 7200, opStatus: DEFROST])         // 22.2: past the setpoint
-d.updateState(base + [displayTemp: 7100])
+d.updateState(base + [displayTemp: 7220, opStatus: DEFROST])         // 22.2: past the setpoint
+d.updateState(base + [displayTemp: 7170])
 check "a setpoint reached during the defrost ends heating", d.current.thermostatOperatingState == 'idle'
 d.updateState(base + [opStatus: 3])
 check "another value is shown as unknown", d.current.operationStatus == 'unknown 3'
 
-println "Outdoor 0"
+println "Sensor scale: (°C + 50) x 100"
 d = fresh()
 d.updateState(base + [outdoorTemp: 0])
-check "no outdoor sensor: nothing sent", d.current.outdoorTemperature == null
-d.updateState(base)
-d.updateState(base + [outdoorTemp: 0])
-check "a unit that has one can read 0 °F", d.current.outdoorTemperature == -17.8
+check "outdoor 0 is not measured: nothing sent", d.current.outdoorTemperature == null
+[[4400, -6.0], [5000, 0.0], [6449, 14.5], [7600, 26.0]].each { List c ->
+    d.updateState(base + [outdoorTemp: c[0], displayTemp: c[0]])
+    check "raw ${c[0]} is ${c[1]} °C, outdoors and indoors", d.current.outdoorTemperature == c[1] && d.current.unitTemperature == c[1]
+}
 
 println ""
 println "${pass} passed, ${fail} failed"
