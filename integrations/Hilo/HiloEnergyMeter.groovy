@@ -50,7 +50,7 @@ metadata {
     }
 }
 
-@Field static final String CODE_VERSION = "0.1.5"
+@Field static final String CODE_VERSION = "0.1.6"
 
 // Event descriptions and preference titles, in the language the parent app sets. Logs stay in
 // English and never come from here.
@@ -103,7 +103,8 @@ metadata {
 @Field static final long OFFLINE_AFTER_MS = 300_000L
 @Field static final int DEBUG_LOG_TIMEOUT = 1800
 // Per device, in memory (a driver's atomicState write after the first state access is lost):
-// the time of the last block of any kind from the stream, of the last connect(), of the last STOP,
+// the time of the last block from the stream that counts as heard (see parseBlock), of the last
+// connect(), of the last STOP,
 // and the last time heard before the current run of failures.
 @Field static final ConcurrentHashMap<String, Long> LAST_HEARD = new ConcurrentHashMap<>()
 @Field static final ConcurrentHashMap<String, Long> CONNECT_AT = new ConcurrentHashMap<>()
@@ -114,6 +115,9 @@ metadata {
 @Field static final ConcurrentHashMap<String, Boolean> STREAM_DOWN = new ConcurrentHashMap<>()
 @Field static final ConcurrentHashMap<String, Integer> FAILURES = new ConcurrentHashMap<>()
 @Field static final ConcurrentHashMap<String, Integer> RECONNECT_DELAY = new ConcurrentHashMap<>()
+// Per device: set when Hilo answers the subscription with an error, until data arrives or the next
+// connect(). During an outage Hilo accepts the connection and sends only errors.
+@Field static final ConcurrentHashMap<String, Boolean> STREAM_ERROR = new ConcurrentHashMap<>()
 // Per device: the access token the manager last pushed. Empty after a boot or code push until the
 // manager pushes the next one.
 @Field static final ConcurrentHashMap<String, String> TOKENS = new ConcurrentHashMap<>()
@@ -130,7 +134,7 @@ void updated() {
     if (settings.debugEnable || settings.traceEnable) runIn(DEBUG_LOG_TIMEOUT, "logsOff")
 }
 
-void uninstalled() { closeStream(); String id = device.id.toString(); [STREAM_DOWN, FAILURES, RECONNECT_DELAY].each { it.remove(id) } }
+void uninstalled() { closeStream(); String id = device.id.toString(); [STREAM_DOWN, FAILURES, RECONNECT_DELAY, STREAM_ERROR].each { it.remove(id) } }
 
 // Runs at hub start too (capability Initialize).
 void initialize() {
@@ -249,6 +253,7 @@ void connectStream() {
     closeStream()
     String url = GRAPHQL_URL + "?query=" + enc(SUBSCRIPTION) + "&variables=" + enc(JsonOutput.toJson([locationHiloId: hiloId]))
     logNet "connecting to Hilo"
+    STREAM_ERROR.remove(id)
     CONNECT_AT.put(id, now())
     interfaces.eventStream.connect(url, [
         headers    : ["Authorization": "Bearer ${token}", "Accept": "text/event-stream"],
@@ -351,31 +356,48 @@ private void streamFailed(String why) {
 // rawStream delivery: parse() gets each SSE block whole, keepalive comments included, and can get
 // several in one call. Kept cheap: it runs every 12 s.
 void parse(String s) {
-    String id = device.id.toString()
-    long t = now()
-    Long prev = LAST_HEARD.put(id, t)
-    if (DOWN_SINCE.containsKey(id)) streamUp()
     // A blank line ends each SSE block.
-    s.split(/\r?\n\r?\n/).each { String block -> parseBlock(block, t, prev) }
+    s.split(/\r?\n\r?\n/).each { String block -> parseBlock(block) }
 }
 
-private void parseBlock(String s, long t, Long prev) {
+// Marks the stream as delivering; returns the time of the block heard before this one.
+private Long heard(String id, long t) {
+    Long prev = LAST_HEARD.put(id, t)
+    if (DOWN_SINCE.containsKey(id)) streamUp()
+    return prev
+}
+
+// An error is not heard, nor is a keepalive after one: the checks then find the stream down and
+// reconnect with backoff.
+private void parseBlock(String s) {
+    String id = device.id.toString()
+    long t = now()
     List<String> lines = s.readLines()
     List<String> data = lines.findAll { it.startsWith("data:") }.collect { it.substring(5).trim() }
     if (data.isEmpty()) {
+        Long prev = STREAM_ERROR.containsKey(id) ? LAST_HEARD.get(id) : heard(id, t)
         if (lines.every { it.isEmpty() || it.startsWith(":") }) { logTrace "keepalive (+${prev == null ? '-' : (t - prev)} ms)"; return }
         // A stream opened by an older version, before its reconnect, delivers the bare payload.
         if (s.trim().startsWith("{")) data = [s.trim()]
         else { logDebug "stream block without data: ${s.take(120)}"; return }
     }
     logTrace "stream: ${data.join('\n')}"
-    handleData(data.join("\n"))
+    handleData(data.join("\n"), id, t)
 }
 
-private void handleData(String s) {
+private void handleData(String s, String id, long t) {
     Map msg
     try { msg = parseJson(s.trim()) as Map } catch (Exception e) { logDebug "unreadable stream data: ${s.take(120)}"; return }
-    if (msg?.errors) { logWarn "Hilo stream error: ${msg.errors}"; return }
+    if (msg?.errors) {
+        STREAM_ERROR.put(id, Boolean.TRUE)
+        // The first of an outage is a warning; the rest come with every reconnect.
+        String m = "Hilo stream error: ${msg.errors}"
+        if (DOWN_SINCE.containsKey(id)) logDebug m
+        else logWarn m
+        return
+    }
+    STREAM_ERROR.remove(id)
+    heard(id, t)
     Map upd = msg?.data?.onAnyDeviceUpdated as Map
     Map power = upd?.device?.power as Map
     if (!power || power.value == null) return
