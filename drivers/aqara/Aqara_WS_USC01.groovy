@@ -71,7 +71,7 @@ metadata {
     }
 }
 
-@Field static final String CODE_VERSION = "1.5.6"
+@Field static final String CODE_VERSION = "1.5.7"
 
 // The values commands asked for, for the event type (shared block digital-type).
 @Field static final ConcurrentHashMap<String, Map> DIGITAL_EXPECTED = new ConcurrentHashMap<>()
