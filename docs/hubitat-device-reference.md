@@ -451,6 +451,12 @@ Write quirks of the cloud path, seen on an ASUG15LZTD with an AP-WF1E module *(p
 - **Each property carries `data_updated_at`, and the unit moves it when it re-posts an unchanged value.** `display_temperature` stayed at the same value across two wakes and its `data_updated_at` advanced at each; every properties GET between wakes returned the same value with the same time *(probed 2.5.3.133, one ASUG15LZTD, vendor cloud API, 2026-11-24)*.
   - On a wake `operation_mode` and `outdoor_temperature` are stamped a few seconds after `display_temperature`, so each property has its own time. So a new `data_updated_at` on a sensed property marks a fresh report from the unit, and an unchanged one a repeat.
 
+- **`op_status` is 0 normally and 16777216 during a defrost** *(community: [pyfujitsugeneral `splitAC.py`](https://github.com/bigmoby/pyfujitsugeneral/blob/master/pyfujitsugeneral/splitAC.py))*.
+  - One ASUG15LZTD in heat mode reported 16777216 twice in a December morning, for about 3 and 5 minutes, and 0 otherwise; the unit was not watched during them *(reported: device event history, one ASUG15LZTD, 2026-12-13)*.
+- **65535 stands for a value the unit doesn't have** *(community: [pyfujitsugeneral `const.py`](https://github.com/bigmoby/pyfujitsugeneral/blob/master/pyfujitsugeneral/const.py))*.
+- **The cloud refuses valid logins with `401` for some minutes after many in a row** *(community: [fglair_for_homeassistant PR 362](https://github.com/bigmoby/fglair_for_homeassistant/pull/362))*.
+- **A property's `direction` says who writes it**: `output` is the unit, `input` is a client, so a client's own `refresh` write moves that property's `data_updated_at` even when the unit no longer answers *(community: [fglair_for_homeassistant PR 369](https://github.com/bigmoby/fglair_for_homeassistant/pull/369))*.
+
 Local LAN mode registration, on the same ASUG15LZTD with an AP-WF1E module, module firmware `E072V01P01L20-1`:
 
 - **The registered `uri` is limited to 24 characters.** `POST /local_reg.json?dsn=<DSN>` with `{"local_reg":{"uri":…,"notify":0,"ip":…,"port":…}}` answers `202` up to 24 characters and `400` from 25 on. `?`, `=` and `&` in the `uri` are accepted within that limit. So a client can't put a 36-character OAuth token in the callback URL. *(probed 2.5.3.124, C-8 Pro, throwaway app and driver)*

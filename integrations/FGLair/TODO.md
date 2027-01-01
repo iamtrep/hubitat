@@ -9,7 +9,7 @@ Items deferred from MVP/Tier 2 work. Captured so future sessions can pick them u
 
 ## To verify after the 2026-09-30 changes
 
-Not re-checked since v0.3.0: the manager and driver are at 0.4.0 as of 2026-11-13, and this list has no entry for that version.
+Not re-checked since v0.3.0: this list has no entry for v0.4.0.
 
 Manager v0.2.0 / driver v0.2.0 shipped behavior that was only partly exercised live:
 
@@ -33,6 +33,12 @@ Manager / driver v0.3.0 (2026-10-05) changed outage handling, not yet run live:
 
 Manager v0.2.4 (2026-10-01) routes 4xx responses to the auth handling; before it, `hasError()` (true for any non-2xx status) sent every 401 down the transient-failure path. The 401 → refresh → re-sign-in → halt chain is now reachable but still not run live.
 
+Manager v0.6.0 / driver v0.5.0 (2027-01-01), covered by offline tests only:
+
+- **Refused sign-in.** Kept and retried after 2, 4, 8, 16, then every 30 min.
+- **Silent unit.** Offline after three wake intervals without an answer. Whether the cloud's own `connection_status` catches a unit that lost its Wi-Fi sooner is not known.
+- **Defrost.** `operationStatus` and the idle operating state during one; needs the unit heating in cold weather.
+
 ## Tier 3 — swing, mode toggles
 
 **Deferred 2026-05-18, re-deferred 2026-09-30** (no current need). All findings below are current as of 2026-09-30.
@@ -54,7 +60,7 @@ Every Tier 3 property is `direction: input`, `read_only: false`, so the existing
 | `economy_mode` | 0 / 1 | Eco mode |
 | `powerful_mode` | 0 / 1 | Powerful (boost) mode. Remotes end it after ~20 min; untested whether the cloud flag clears itself |
 | `min_heat` | 0 / 1 | 10°C minimum-heat mode |
-| `coil_dry_mode` | 0 / 1 | anti-mold dry-after-cool cycle |
+| `coil_dry_mode` | 0 / 1 | anti-mold dry-after-cool cycle. Not in the test unit's `device_capabilities` (229375), read with the bit table in `pyfujitsugeneral`; eco, powerful, min heat, outdoor quiet and both swings are |
 | `outdoor_low_noise` | 0 / 1 | outdoor unit quiet mode (not in the original scope) |
 | `human_det_auto_save` | 0 / 1 | human-sensor energy save (not in the original scope) |
 | `human_det_auto_off` | 0 / 1 | human-sensor auto-off (not in the original scope) |
@@ -87,13 +93,11 @@ All are custom attributes/commands (Hubitat has no standard capability for any o
 - **Sleep mode** — no `sleep_mode` property reported by this unit. Not designing speculatively.
 - **Model variant handling** (`HORIZ_SWING_PARAM_MAP` from `ayla-iot-unofficial`) — this unit uses the standard `af_horizontal_swing` / `af_vertical_swing` names. ModelType A/B/F branching only matters if a future unit reports those properties as 65535 sentinel. Revisit then.
 
-## errorCode / opStatus decoding
+## errorCode decoding
 
-`errorCode` and `opStatus` ship as raw integers (Tier 2). Decoding to named states (e.g. `running`, `defrost`, `error: refrigerant leak`) is empirical work.
+`opStatus` is decoded since driver v0.5.0: 0 is normal, 16777216 a defrost. It doesn't show whether the compressor runs, so `thermostatOperatingState` stays an estimate.
 
-Both have read 0 continuously from 2026-05-19 to 2026-09-30, so passive watching has produced nothing. A deliberate capture is needed: the most likely trigger is a defrost cycle in heat mode at outdoor temperatures near or below 0°C. The manager logs `opStatus changed: X -> Y` at info and `errorCode set to N` at warn. Note what the unit is physically doing when each value appears, then build value→name maps.
-
-Decoding `opStatus` (if it reflects compressor activity) would replace the setpoint-based `thermostatOperatingState` estimate with real state.
+`errorCode` ships as a raw integer and has only read 0. The driver logs `errorCode set to N` at warn; note what the unit's own display shows when that happens, then build the value→name map.
 
 ## human_det — disposition
 

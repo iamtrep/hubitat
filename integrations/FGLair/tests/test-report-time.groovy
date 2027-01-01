@@ -92,7 +92,7 @@ def check = { String name, boolean cond ->
 }
 final List<String> ALL = ['unitTemperature', 'unitSetpoint', 'temperature', 'thermostatSetpoint', 'heatingSetpoint',
                           'coolingSetpoint', 'fujitsuMode', 'thermostatMode', 'thermostatOperatingState',
-                          'fanSpeed', 'thermostatFanMode', 'outdoorTemperature', 'errorCode', 'opStatus']
+                          'fanSpeed', 'thermostatFanMode', 'outdoorTemperature', 'errorCode', 'opStatus', 'operationStatus']
 
 println "First poll with an empty memory"
 def d = fresh()
@@ -171,6 +171,31 @@ check "confirming value accepted", d.current.fujitsuMode == 'off'
 n = d.events.size()
 poll(d, [opMode: 0], '2026-11-24T12:01:00Z')
 check "then a repeat sends nothing: ${sent(d, n)}", sent(d, n).isEmpty()
+
+println "Defrost"
+final int DEFROST = 16777216
+d = fresh()
+d.updateState(base + [adjustTemp: 220, displayTemp: 7000])           // room 21.1, setpoint 22: heating
+check "heating before", d.current.thermostatOperatingState == 'heating' && d.current.operationStatus == 'normal'
+d.updateState(base + [displayTemp: 7100, opStatus: DEFROST])         // 21.7: inside the band
+check "defrost: idle, mode still heat", d.current.thermostatOperatingState == 'idle' && d.current.operationStatus == 'defrost' &&
+      d.current.opStatus == DEFROST && d.current.thermostatMode == 'heat'
+d.updateState(base + [displayTemp: 7100, opStatus: DEFROST])
+d.updateState(base + [displayTemp: 7100])
+check "after it, heating resumes inside the band", d.current.thermostatOperatingState == 'heating' && d.current.operationStatus == 'normal'
+d.updateState(base + [displayTemp: 7200, opStatus: DEFROST])         // 22.2: past the setpoint
+d.updateState(base + [displayTemp: 7100])
+check "a setpoint reached during the defrost ends heating", d.current.thermostatOperatingState == 'idle'
+d.updateState(base + [opStatus: 3])
+check "another value is shown as unknown", d.current.operationStatus == 'unknown 3'
+
+println "Outdoor 0"
+d = fresh()
+d.updateState(base + [outdoorTemp: 0])
+check "no outdoor sensor: nothing sent", d.current.outdoorTemperature == null
+d.updateState(base)
+d.updateState(base + [outdoorTemp: 0])
+check "a unit that has one can read 0 °F", d.current.outdoorTemperature == -17.8
 
 println ""
 println "${pass} passed, ${fail} failed"

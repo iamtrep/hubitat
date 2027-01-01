@@ -33,7 +33,7 @@ definition(
     iconX2Url: ""
 )
 
-@Field static final String CODE_VERSION = "0.5.0"
+@Field static final String CODE_VERSION = "0.6.0"
 
 // Region-specific Ayla endpoints + app credentials, lifted from
 // ayla-iot-unofficial/src/ayla_iot_unofficial/const.py and fujitsu_consts.py.
@@ -69,6 +69,9 @@ definition(
 @Field static final long AUTH_INFLIGHT_MS = 30_000L
 // Consecutive 401s, each followed by a successful refresh, before auth is halted.
 @Field static final int AUTH_REJECT_LIMIT = 3
+// Wait after a refused automatic sign-in; it doubles with each refusal up to the maximum.
+@Field static final long LOGIN_BACKOFF_MIN_MS = 120_000L
+@Field static final long LOGIN_BACKOFF_MAX_MS = 1_800_000L
 // display_temperature / outdoor_temperature are "sensed" properties: the Ayla cloud
 // only returns a fresh reading after the unit is told to wake its sensors (refresh=1).
 // Without that, a plain GET serves the last cached value — which the cloud refreshes
@@ -78,6 +81,12 @@ definition(
 @Field static final List<String> SENSED_MINUTES = ["10", "15", "30", "60"]
 // Floor between wakes of one unit when refresh() is called repeatedly.
 @Field static final long MANUAL_WAKE_MIN_MS = 60_000L
+// A unit that leaves wakes unanswered for this many wake intervals is offline.
+@Field static final int SILENT_WAKES = 3
+// Written only by the unit, whatever direction the cloud gives them.
+@Field static final List<String> UNIT_WRITTEN = ["display_temperature", "outdoor_temperature", "op_status"]
+// The cloud's value for a property the unit doesn't have.
+@Field static final String NOT_AVAILABLE = "65535"
 // Delay between a manual wake and the GET that reads the woken values.
 @Field static final int MANUAL_WAKE_READ_DELAY = 15
 // Property GETs in flight at once during a poll; the platform caps an app at 8
@@ -119,7 +128,12 @@ Map mainPage() {
     dynamicPage(name: "mainPage", install: true, uninstall: true) {
         if (isAuthenticated()) {
             section("Status") {
-                paragraph "<b>Connected</b> to FGLair (${settings.region ?: 'us'})"
+                if (state.loginBackoff) {
+                    paragraph "<span style='color:var(--hubitat-validation-color, #d32f2f);'><b>Error:</b> ${loginRefusedText()}</span>"
+                    href "loginPage", title: "Login to FGLair", description: "Only needed if the password changed"
+                } else {
+                    paragraph "<b>Connected</b> to FGLair (${settings.region ?: 'us'})"
+                }
                 if (state.tokenExpiry) {
                     String exp = new Date((long) state.tokenExpiry).format("yyyy-MM-dd HH:mm:ss", location.timeZone)
                     paragraph "Token expires: <b>${exp}</b>"
@@ -183,7 +197,7 @@ Map loginPage() {
             section { paragraph "<span style='color:var(--hubitat-validation-color, #d32f2f);'><b>Error:</b> ${state.authError}</span>" }
             state.remove("authError")
         }
-        if (isAuthenticated()) {
+        if (isAuthenticated() && !state.loginBackoff) {
             section { paragraph "<b>✓ Connected.</b> Click <b>Next</b> to return to the main page." }
             return
         }
@@ -454,7 +468,9 @@ void pollTick() {
         checkVersion()
         return
     }
-    if (now() < ((state.cloudPausedUntil ?: 0L) as long)) {
+    if (loginBlocked()) {
+        logSched "pollTick: waiting to sign in again — skipped"
+    } else if (now() < ((state.cloudPausedUntil ?: 0L) as long)) {
         logSched "pollTick: FGLair asked to retry later — skipped"
     } else if (pollInFlight()) {
         logSched "pollTick: previous poll still running — skipped"
@@ -598,15 +614,32 @@ void signInCallback(resp, data) {
     afterAuth()
 }
 
+// FGLair also answers 401 to a good login for some minutes after too many of them, so a refusal
+// isn't final: the password stays stored and automatic sign-ins are retried with a growing wait.
 private void signInRejected(resp, int status, boolean manual) {
-    String msg = "Sign-in failed (HTTP ${status}). Check email/password and region."
-    if (status in [400, 401, 403]) forgetPassword()
     if (manual) {
         logError "signIn ${httpError(resp)}"
-        state.authError = msg
-    } else {
-        haltAuth(msg)
+        state.authError = "Sign-in failed (HTTP ${status}). Check email/password and region."
+        return
     }
+    int n = ((state.loginBackoff?.count ?: 0) as int) + 1
+    long wait = Math.min(LOGIN_BACKOFF_MAX_MS, LOGIN_BACKOFF_MIN_MS * (1L << Math.min(n - 1, 10)))
+    state.loginBackoff = [count: n, until: now() + wait, status: status]
+    // Each round is one 401 and one refused sign-in; they must not add up to a halt.
+    clearAuthRejects()
+    discardPendingWrites()
+    if (n == FAILURE_ERROR_THRESHOLD) logError loginRefusedText()
+    else logWarn loginRefusedText()
+    markUnitsOffline("FGLair refuses the login")
+}
+
+private boolean loginBlocked() {
+    return now() < ((state.loginBackoff?.until ?: 0L) as long)
+}
+
+private String loginRefusedText() {
+    Map b = state.loginBackoff as Map
+    return "FGLair refused the login (HTTP ${b.status}, ${b.count} in a row). Next try after ${formatClock(b.until as long)}; if the password changed, log in from the manager page."
 }
 
 // Null when the body isn't JSON or has no access token.
@@ -628,6 +661,7 @@ private void storeTokens(Map parsed) {
     state.tokenExpiry = now() + expiresInMs
     state.sessionRegion = currentRegion()
     state.remove("authError")
+    state.remove("loginBackoff")
     scheduleTokenRefresh()
 }
 
@@ -636,6 +670,7 @@ private void storeTokens(Map parsed) {
 // failed refresh waits for the next poll tick.
 void refreshToken() {
     if (authInFlight()) { logNet "refreshToken: already in flight"; return }
+    if (loginBlocked()) { logNet "refreshToken: waiting to sign in again"; return }
     atomicState.authStartedAt = now()
     String rt = refreshTokenValue()
     if (!rt) {
@@ -704,6 +739,7 @@ private boolean tokenNearExpiry() {
 private void noteAuthReject(String what) {
     // Requests sent before the refresh started all fail with the same token.
     if (authInFlight()) { logNet "${what} HTTP 401 — refresh already in flight"; return }
+    if (loginBlocked()) { logNet "${what} HTTP 401 — waiting to sign in again"; return }
     int n = ((atomicState.authRejects ?: 0) as int) + 1
     atomicState.authRejects = n
     if (n >= AUTH_REJECT_LIMIT) {
@@ -755,6 +791,8 @@ private void clearSession() {
     state.remove("unitRecoveryNotes")
     state.remove("cloudPausedUntil")
     state.remove("sessionRegion")
+    state.remove("loginBackoff")
+    state.remove("unitReports")
     POLL.clear()
     stopSessionJobs()
 }
@@ -772,6 +810,7 @@ void fetchDevices() {
     logNet "fetchDevices"
     checkVersion()
     if (!isAuthenticated()) { logNet "fetchDevices: not signed in"; return }
+    if (loginBlocked()) { logNet "fetchDevices: waiting to sign in again"; return }
     // Wait for the running poll instead of stacking a second one on top of it.
     if (pollInFlight() || !hasRequestRoom(1)) {
         logSched "fetchDevices: poll or requests still in flight — retrying in 5 s"
@@ -903,6 +942,7 @@ private void handleDeviceList(List rawDevices) {
         if (conn) {
             if (!conn.equalsIgnoreCase("Online")) child.updateHealth("offline", "unit reports no cloud link (${conn})")
             else if (!reachable) child.updateHealth("offline", "property reads failing")
+            else if (unitSilent(dsn)) child.updateHealth("offline", "unit stopped reporting to the cloud")
             else child.updateHealth("online", (unitNotes.remove(dsn) ?: state.cloudRecoveryNote ?: "reporting") as String)
         }
     }
@@ -1004,18 +1044,25 @@ private void handlePropertiesResponse(resp, String dsn) {
     Map<String, Object> props = [:]
     // Each property's data_updated_at: the unit moves it when it re-posts, even an unchanged value.
     Map<String, String> times = [:]
+    String newestReport = null
     parsed.each { item ->
         def p = item instanceof Map ? ((Map) item).property : null
         if (p instanceof Map && p.name) {
             String pName = p.name.toString().toLowerCase()
             props[pName] = p.value
-            if (p.data_updated_at) times[pName] = p.data_updated_at.toString()
+            if (p.data_updated_at) {
+                String t = p.data_updated_at.toString()
+                times[pName] = t
+                // Our own writes stamp "input" properties too, so those don't show that the unit is alive.
+                if ((p.direction == "output" || pName in UNIT_WRITTEN) && (newestReport == null || t > newestReport)) newestReport = t
+            }
         }
     }
     if (parsed && !props) {
         noteUnitFailure(dsn, "fetchProperties(${dsn}): unrecognized response shape — keeping last state")
         return
     }
+    noteUnitReport(dsn, newestReport)
     Map<String, Object> known = (atomicState.knownProperties ?: [:]) as Map<String, Object>
     Map<String, Object> merged = known + props
     if (merged != known) atomicState.knownProperties = merged
@@ -1031,7 +1078,7 @@ private void handlePropertiesResponse(resp, String dsn) {
         firmwareVersion : props["mcu_fw_version"],
         deviceName      : props["device_name"],
         commVersion     : props["comm_version"]
-    ]
+    ].collectEntries { k, v -> [(k): v?.toString() == NOT_AVAILABLE ? null : v] }
     // The same keys as above, for the polled values the child sends on a new report.
     stateMap.updatedAt = [
         opMode      : times["operation_mode"],
@@ -1046,6 +1093,39 @@ private void handlePropertiesResponse(resp, String dsn) {
     ChildDeviceWrapper child = getChildDevice("${DNI_PREFIX_UNIT}${dsn}")
     // A child method that throws returns null here (the child logs it), so no try around the call.
     child?.updateState(stateMap)
+}
+
+// --- Silent units ---
+// A working unit answers each wake by posting its readings again, which moves their update time.
+// state.unitReports[dsn]: last (newest update time seen, ISO-8601 UTC, sorts as text), wakeAt (the
+// first wake sent since then), answers (it has answered a wake before), silent.
+
+// Only wakes the cloud accepted count, so a cloud outage doesn't make a unit look silent.
+private void noteWakeAccepted(String dsn) {
+    Map all = new LinkedHashMap((state.unitReports ?: [:]) as Map)
+    Map r = (all[dsn] ?: [:]) as Map
+    if (r.wakeAt) return
+    all[dsn] = r + [wakeAt: now()]
+    state.unitReports = all
+}
+
+private void noteUnitReport(String dsn, String newest) {
+    Map all = new LinkedHashMap((state.unitReports ?: [:]) as Map)
+    Map r = (all[dsn] ?: [:]) as Map
+    Map updated = r
+    if (newest && (r.last == null || newest > (r.last as String))) {
+        updated = [last: newest, answers: (r.answers || (r.last != null && r.wakeAt != null)) as boolean]
+    } else if (r.answers && r.wakeAt && !r.silent
+               && now() - (r.wakeAt as long) >= (sensedMinutes() as int) * 60_000L * SILENT_WAKES) {
+        updated = r + [silent: true]
+    }
+    if (updated == r) return
+    all[dsn] = updated
+    state.unitReports = all
+}
+
+private boolean unitSilent(String dsn) {
+    return (((state.unitReports ?: [:]) as Map)[dsn] as Map)?.silent ? true : false
 }
 
 // Child refresh(): mirrors the lib's refresh_sensed_temp() — wake the sensors,
@@ -1080,6 +1160,11 @@ private void sendWrite(String dni, String propertyName, def value, boolean repor
     Map w = [dsn: dsn, name: propertyName, value: value, retried: false, report: report]
     if (!isAuthenticated()) {
         logWarn "sendCommand(${propertyName}): not signed in — dropped"
+        reportWrite(w, false)
+        return
+    }
+    if (loginBlocked()) {
+        logWarn "sendCommand(${propertyName}): FGLair refuses the login — dropped"
         reportWrite(w, false)
         return
     }
@@ -1178,6 +1263,7 @@ void writeDatapointCallback(resp, data) {
     }
     clearAuthRejects()
     logNet "writeDatapoint(${name}) ok"
+    if (name == "refresh") noteWakeAccepted((String) w.dsn)
     reportWrite(w, true)
 }
 

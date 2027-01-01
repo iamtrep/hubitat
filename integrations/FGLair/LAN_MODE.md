@@ -310,6 +310,6 @@ host becomes acceptable.
 ## Related
 
 - `README.md` — current cloud-mode integration overview.
-- `TODO.md` — other deferred work (Tier 3 swing/mode-toggles, errorCode/opStatus
+- `TODO.md` — other deferred work (Tier 3 swing/mode-toggles, errorCode
   decoding, testing harness).
 - Captures: `tmp/fglair1.chlz` to `tmp/fglair4.chlz`.

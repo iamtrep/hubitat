@@ -23,7 +23,7 @@ Parent/child integration for Fujitsu mini-split heat pumps that authenticate aga
 
 ## Authentication
 
-Email + password against Ayla's `/users/sign_in.json`. The access token (~24 h) is refreshed automatically 5 minutes before expiry. If the refresh token is rejected, the manager re-signs in using stored credentials. Network errors and 5xx responses are retried on the next poll. If the stored credentials are rejected, or FGLair keeps returning 401 on fresh tokens, the manager stops polling and shows the error on its page until you log in again. Commands issued while a token refresh is in progress are queued and sent once it completes; a command still queued after 2 minutes is dropped and reported as failed.
+Email + password against Ayla's `/users/sign_in.json`. The access token (~24 h) is refreshed automatically 5 minutes before expiry. If the refresh token is rejected, the manager re-signs in using stored credentials. Network errors and 5xx responses are retried on the next poll. FGLair refuses valid logins for some minutes after too many of them, so a refused automatic sign-in is retried: after 2 minutes, then 4, 8, 16 and every 30. Meanwhile the units show offline, commands are reported as failed, and the manager page shows the error with a login link, needed only if the password changed. If FGLair keeps returning 401 on fresh tokens, the manager stops polling and shows the error on its page until you log in again. Commands issued while a token refresh is in progress are queued and sent once it completes; a command still queued after 2 minutes is dropped and reported as failed.
 
 Region (US / EU) is configurable on the manager page; the region setting drives the base URL and the `app_id` / `app_secret` pair used for sign-in. Changing the region signs you out, since tokens from one region are rejected by the other; log in again afterwards.
 
@@ -36,7 +36,7 @@ Region (US / EU) is configurable on the manager page; the region setting drives 
 - `thermostatFanMode` — `auto`, or `on` when the unit runs a fixed fan speed
 - `temperature` — room temperature from `display_temperature`, corrected by the sensor offset if one is set; under room control, the room sensors' reading
 - `heatingSetpoint` / `coolingSetpoint` / `thermostatSetpoint`
-- `thermostatOperatingState` — `idle` / `heating` / `cooling` / `fan only`. The cloud doesn't report whether the compressor is running, so this is estimated from room temperature and setpoint: heating starts once the room is 0.5°C below the setpoint and continues until it reaches it; cooling mirrors that above the setpoint. `dry` reports `idle`.
+- `thermostatOperatingState` — `idle` / `heating` / `cooling` / `fan only`. The cloud doesn't report whether the compressor is running, so this is estimated from room temperature and setpoint: heating starts once the room is 0.5°C below the setpoint and continues until it reaches it; cooling mirrors that above the setpoint. `dry` reports `idle`, and so does heating while the unit defrosts.
 
 **Custom Fujitsu surface (full unit enum):**
 - `fujitsuMode` — `off`, `heat`, `cool`, `auto`, `dry`, `fan_only`
@@ -44,7 +44,8 @@ Region (US / EU) is configurable on the manager page; the region setting drives 
 - `outdoorTemperature` — temperature reported by the outdoor unit (number)
 - `errorCode` — raw Fujitsu error code (number; `0` = no fault). Transitions `0 → non-0` log a warning; `non-0 → 0` logs an info-level clear.
 - `opStatus` — raw operational status (number). Logged at info level on change.
-- `healthStatus` — `online` / `offline`, from the unit's cloud connection status. Also set to `offline` after 5 consecutive failed cloud requests, after 5 consecutive failed property reads for that unit, or when the manager stops polling on an auth failure. The event description gives the reason.
+- `operationStatus` — `opStatus` in words: `normal`, `defrost`, or `unknown <number>`
+- `healthStatus` — `online` / `offline`, from the unit's cloud connection status. Also set to `offline` after 5 consecutive failed cloud requests, after 5 consecutive failed property reads for that unit, when the unit has left the sensor wakes of three wake intervals unanswered (45 minutes by default), while FGLair refuses the login, or when the manager stops polling on an auth failure. The event description gives the reason.
 - `unitTemperature` / `unitSetpoint` — the unit's own sensor reading and setpoint, before any offset or bias
 - `controlBias` — the heat bias room control currently applies (°C)
 - `commandStatus` — `ok` / `failed`, the outcome of the last write to the unit. Failed writes are not retried, since a retried write can jam the unit's cloud write queue; the next poll restores the real state.
@@ -133,6 +134,8 @@ The cloud stamps each property with the time the unit last posted it. A poll tha
 
 The device's **Refresh** command wakes the sensors and reads 15 s later. Wakes are limited to one per minute per unit; a refresh inside that window only reads.
 
+The cloud reports 65535 for a value the unit doesn't have; the attribute then keeps its last value. An outdoor reading of 0 is ignored on a unit that has never reported another one.
+
 ## Orphans
 
 If a unit is removed from your FGLair account, the Hubitat child is flagged as orphaned on the manager page but **not auto-deleted**. Click **Remove orphaned devices** on the manager and confirm to remove them.
@@ -148,7 +151,9 @@ Protocol facts (endpoints, body shapes, integer codes) lifted from:
 - **[ayla-iot-unofficial](https://github.com/rewardone/ayla-iot-unofficial)** (MIT) — Python reference for the Ayla IoT platform and Fujitsu FGLair.
 - **[Home Assistant `fujitsu_fglair` component](https://github.com/home-assistant/core/tree/dev/homeassistant/components/fujitsu_fglair)** (Apache 2.0) — for capability mapping inspiration.
 
-This integration is an independent reimplementation; no source from either project is incorporated.
+- **[fglair_for_homeassistant](https://github.com/bigmoby/fglair_for_homeassistant)** and **[pyfujitsugeneral](https://github.com/bigmoby/pyfujitsugeneral)** — the defrost status value, the login lockout and the unit's own report times.
+
+This integration is an independent reimplementation; no source from these projects is incorporated.
 
 ## License
 

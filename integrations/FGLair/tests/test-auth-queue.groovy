@@ -5,8 +5,9 @@
 // logic: runs FGLairManager.groovy under plain Groovy on a stub of the hub's app API (a
 // controllable clock, recorded asynchttp calls, recorded child calls) and drives the 401 chain
 // (noteAuthReject, refreshToken, the write 401 retry), the pending-write queue, the request
-// budget (fetchNextQueued, hasRequestRoom), the failure streaks, Retry-After and the map a
-// properties answer becomes (values plus updatedAt). No network.
+// budget (fetchNextQueued, hasRequestRoom), the failure streaks, Retry-After, the map a
+// properties answer becomes (values plus updatedAt), silent units and the wait after a refused
+// sign-in. No network.
 //
 // Run: groovy integrations/FGLair/tests/test-auth-queue.groovy   (a few seconds, no hub)
 
@@ -309,6 +310,69 @@ String trace = a.logs.find { it[0] == 'trace' && (it[1] as String).contains('fet
 check "values keep their keys", trace?.contains('displayTemp:7000') && trace?.contains('opMode:6')
 check "updatedAt keyed like the values", trace?.contains('updatedAt:[opMode:2026-11-24T12:00:04Z, displayTemp:2026-11-24T12:00:00Z]')
 
+println "Properties answer: values the unit doesn't have"
+a = fresh()
+a.children.clear()
+a.settings.traceEnable = true
+body = '[{"property":{"name":"display_temperature","value":65535}},{"property":{"name":"adjust_temperature","value":"65535"}},' +
+       '{"property":{"name":"operation_mode","value":0}}]'
+a.handlePropertiesResponse(okResp, "D1")
+trace = a.logs.find { it[0] == 'trace' && (it[1] as String).contains('fetchProperties(D1) ->') }?.getAt(1)
+check "65535 goes to the child as null, 0 stays 0", trace?.contains('displayTemp:null') && trace?.contains('adjustTemp:null') && trace?.contains('opMode:0')
+check "the debug page keeps the raw value", a.atomicState.knownProperties.display_temperature == 65535
+
+println "Silent unit"
+final long MIN = 60_000L
+def wakeOk = { x -> x.writeDatapointCallback(resp(200), [dsn: "D1", name: "refresh", value: 1, retried: false, report: false]) }
+def props = { String display, String refresh ->
+    new Expando(hasError: { false }, getStatus: { 200 }, getHeaders: { [:] }, getData: {
+        '[{"property":{"name":"display_temperature","direction":"output","value":7000,"data_updated_at":"' + display + '"}},' +
+        '{"property":{"name":"refresh","direction":"input","value":1,"data_updated_at":"' + refresh + '"}}]' })
+}
+// A unit that has reported, been woken and answered.
+def answering = {
+    def x = fresh()
+    x.children.clear()
+    x.handlePropertiesResponse(props("2027-01-01T12:00:00Z", "2027-01-01T12:00:00Z"), "D1")
+    wakeOk(x)
+    x.clock += MIN
+    x.handlePropertiesResponse(props("2027-01-01T12:01:00Z", "2027-01-01T12:01:00Z"), "D1")
+    x
+}
+a = answering()
+check "an answered wake is not silence", !a.unitSilent("D1") && a.state.unitReports.D1.wakeAt == null
+a.clock += 14 * MIN
+wakeOk(a)
+a.clock += 15 * MIN
+wakeOk(a)
+check "a later wake keeps the first one's time", a.state.unitReports.D1.wakeAt == a.clock - 15 * MIN
+a.clock += 29 * MIN
+a.handlePropertiesResponse(props("2027-01-01T12:01:00Z", "2027-01-01T12:30:00Z"), "D1")
+check "44 min unanswered: not yet", !a.unitSilent("D1")
+a.clock += MIN
+a.handlePropertiesResponse(props("2027-01-01T12:01:00Z", "2027-01-01T12:45:00Z"), "D1")
+check "45 min unanswered: silent, though our own refresh writes moved", a.unitSilent("D1")
+a.handlePropertiesResponse(props("2027-01-01T13:00:00Z", "2027-01-01T13:00:00Z"), "D1")
+check "a new report ends it", !a.unitSilent("D1")
+a = answering()
+a.writeDatapointCallback(resp(503), [dsn: "D1", name: "refresh", value: 1, retried: false, report: false])
+a.clock += 120 * MIN
+a.handlePropertiesResponse(props("2027-01-01T12:01:00Z", "2027-01-01T12:01:00Z"), "D1")
+check "wakes the cloud didn't accept don't count (outage)", !a.unitSilent("D1")
+a = fresh()
+a.children.clear()
+a.handlePropertiesResponse(props("2027-01-01T12:00:00Z", "2027-01-01T12:00:00Z"), "D1")
+wakeOk(a)
+a.clock += 120 * MIN
+a.handlePropertiesResponse(props("2027-01-01T12:00:00Z", "2027-01-01T12:00:00Z"), "D1")
+check "a unit that never answered a wake is not judged", !a.unitSilent("D1")
+a = answering()
+a.settings.sensedMinutes = "60"
+wakeOk(a)
+a.clock += 179 * MIN
+a.handlePropertiesResponse(props("2027-01-01T12:01:00Z", "2027-01-01T12:01:00Z"), "D1")
+check "the limit follows the wake interval", !a.unitSilent("D1")
+
 println "Stored login that can't be decrypted"
 // Signed in with everything encrypted; bad names the values decrypt() can't read
 def sealed = { List bad, String how = 'unreadable' ->
@@ -362,6 +426,39 @@ a = sealed(["E:pw"])
 a.refreshToken()
 a.refreshTokenCallback(resp(401), [:])
 check "a refresh token FGLair refused is still cleared", a.state.refreshTokenEnc == null && a.state.authError != null
+
+println "Refused sign-in: kept, retried with a growing wait"
+a = sealed([])
+a.state.version = a.CODE_VERSION
+a.refreshToken()
+a.refreshTokenCallback(resp(401), [:])
+check "a refused refresh token signs in", posts(a, "signInCallback").size() == 1
+a.atomicState.pendingWrites = [[dsn: "D1", name: "fan_speed", value: 2, report: true, at: a.clock]]
+a.signInCallback(resp(401), [manual: false])
+check "password and session kept", a.state.passwordEnc == "E:pw" && a.state.refreshTokenEnc == "E:ref" && a.isAuthenticated()
+check "waits 2 min, units offline, a warning", a.state.loginBackoff.until == a.clock + 120_000L &&
+    a.children.values().every { it.health == ["offline"] } && hasLog(a, 'warn', 'refused the login') && !a.logs.any { it[0] == 'error' }
+check "a queued command is reported failed", a.children["fglair-unit-D1"].results == [["fan_speed", false]]
+int before = a.requests.size()
+a.pollTick(); a.fetchDevices(); a.refreshToken(); a.noteAuthReject("x"); a.sendCommand("fglair-unit-D1", "fan_speed", 3)
+check "nothing is sent while waiting, a command fails at once", a.requests.size() == before && a.children["fglair-unit-D1"].results.size() == 2
+List waits = []
+5.times {
+    a.clock = (a.state.loginBackoff.until as long) + 1
+    a.noteAuthReject("fetchDevices")
+    a.refreshTokenCallback(resp(401), [:])
+    a.signInCallback(resp(401), [manual: false])
+    waits << ((a.state.loginBackoff.until as long) - a.clock).intdiv(60_000L)
+}
+check "then 4, 8, 16, 30, 30 min: ${waits}", waits == [4, 8, 16, 30, 30]
+check "six rounds of 401 don't halt", a.isAuthenticated() && a.state.authError == null
+check "one error, at the 5th refusal", a.logs.count { it[0] == 'error' } == 1
+def signedIn = new Expando(hasError: { false }, getStatus: { 200 }, getHeaders: { [:] }, getData: { '{"access_token":"t2","refresh_token":"r2","expires_in":86400}' })
+a.signInCallback(signedIn, [manual: true])
+check "a login from the page ends the wait at once", a.state.loginBackoff == null && !a.loginBlocked() && a.scheduled.any { it[1] == "fetchDevices" }
+a = sealed([])
+a.signInCallback(resp(401), [manual: true])
+check "a refused login from the page shows the error, keeps the stored password", a.state.authError != null && a.state.passwordEnc == "E:pw" && a.state.loginBackoff == null
 
 println ""
 println "${pass} passed, ${fail} failed"

@@ -43,6 +43,7 @@ metadata {
         attribute "fanSpeed",                    "string"
         attribute "errorCode",                   "number"
         attribute "opStatus",                    "number"
+        attribute "operationStatus",             "string"
         attribute "healthStatus",                "enum", ["online", "offline"]
         attribute "commandStatus",               "enum", ["ok", "failed"]
         attribute "minHeatingSetpoint",          "number"
@@ -80,7 +81,7 @@ metadata {
     }
 }
 
-@Field static final String CODE_VERSION = "0.4.0"
+@Field static final String CODE_VERSION = "0.5.0"
 // Under room control, temperature shows the room reading the parent sent if it is this recent.
 @Field static final long ROOM_TEMP_MAX_AGE_MS = 900_000L
 // A held low setpoint is dropped if the unit hasn't reported heat by then.
@@ -301,7 +302,15 @@ private void emitMode(String fujMode, BigDecimal temp, BigDecimal sp, boolean re
     sendPolled(report, [name: "thermostatMode", value: tMode,
               descriptionText: "${device} mode is ${tMode}"])
     String opState = deriveOperatingState(fujMode, temp, sp,
-                                          device.currentValue("thermostatOperatingState") as String)
+                                          (state.defrostEstimate ?: device.currentValue("thermostatOperatingState")) as String)
+    // No heat reaches the room during a defrost. The estimate is kept, so heating resumes after it
+    // even when the room is within the band.
+    if (state.defrosting && opState == "heating") {
+        state.defrostEstimate = opState
+        opState = "idle"
+    } else if (state.defrostEstimate) {
+        state.remove("defrostEstimate")
+    }
     sendPolled(opReport, [name: "thermostatOperatingState", value: opState,
               descriptionText: "${device} operating state is ${opState}"])
 }
@@ -460,6 +469,9 @@ void fanCirculate()   { logWarn "fanCirculate() not a standard Fujitsu fan setti
 @Field static final Map<Integer, String> FAN_MODE = [
     0: "quiet", 1: "low", 2: "medium", 3: "high", 4: "auto"
 ]
+// op_status values; anything else shows as "unknown <value>".
+@Field static final int OP_STATUS_DEFROST = 16777216
+@Field static final Map<Integer, String> OP_STATUS = [0: "normal", (16777216): "defrost"]
 @Field static final List<String> CANONICAL_MODES = ["off", "heat", "cool", "auto"]
 // thermostatMode only holds canonical values. Dry runs the compressor on its
 // cooling cycle; fan_only runs no compressor at all.
@@ -525,6 +537,19 @@ void updateState(Map data) {
                       descriptionText: "${device} coolingSetpoint is ${sp}${getTemperatureScale()}"])
         }
     }
+    // Before the mode, whose operating state depends on it.
+    if (data.opStatus != null) {
+        Integer prev = device.currentValue("opStatus") as Integer
+        Integer st = data.opStatus as Integer
+        String text = OP_STATUS[st] ?: "unknown ${st}".toString()
+        boolean opStatusRpt = newReport(updatedAt, "opStatus")
+        state.defrosting = st == OP_STATUS_DEFROST
+        sendPolled(opStatusRpt, [name: "opStatus", value: st,
+                  descriptionText: "${device} opStatus is ${st}"])
+        sendPolled(opStatusRpt, [name: "operationStatus", value: text,
+                  descriptionText: "${device} operation status is ${text}"])
+        if (prev != null && prev != st) logInfo "operation status: ${text} (opStatus ${prev} -> ${st})"
+    }
     if (fujMode != null) {
         state.unitMode = fujMode  // poll-confirmed, unlike the optimistic fujitsuMode attribute
         emitMode(fujMode, temp != null ? temp : device.currentValue("temperature") as BigDecimal,
@@ -536,7 +561,9 @@ void updateState(Map data) {
         String speed = FAN_MODE[(int) fanSpeed]
         if (speed != null) emitFanSpeed(speed, fanRpt)
     }
-    if (data.outdoorTemp != null) {
+    // A unit without an outdoor sensor reports 0, which is also a real -17.8 °C (0 °F) on one that has it.
+    boolean noOutdoor = data.outdoorTemp != null && (data.outdoorTemp as BigDecimal) == 0 && device.currentValue("outdoorTemperature") == null
+    if (data.outdoorTemp != null && !noOutdoor) {
         BigDecimal ot = aylaSensorToScale(data.outdoorTemp)
         sendPolled(newReport(updatedAt, "outdoorTemp"), [name: "outdoorTemperature", value: ot, unit: getTemperatureScale(),
                   descriptionText: "${device} outdoor temperature is ${ot}${getTemperatureScale()}"])
@@ -550,15 +577,6 @@ void updateState(Map data) {
             logWarn "errorCode set to ${code}"
         } else if (prev != null && prev != 0 && code == 0) {
             logInfo "errorCode cleared (was ${prev})"
-        }
-    }
-    if (data.opStatus != null) {
-        Integer prev = device.currentValue("opStatus") as Integer
-        Integer st = data.opStatus as Integer
-        sendPolled(newReport(updatedAt, "opStatus"), [name: "opStatus", value: st,
-                  descriptionText: "${device} opStatus is ${st}"])
-        if (prev != null && prev != st) {
-            logInfo "opStatus changed: ${prev} -> ${st}"
         }
     }
     // Device metadata — visible on the device edit page's Data section.
@@ -622,7 +640,7 @@ void commandResult(String property, boolean ok) {
     if (!ok) logWarn "${property} write failed"
 }
 
-// The cloud doesn't report whether the compressor is running (op_status stays 0),
+// The cloud doesn't report whether the compressor is running (op_status tells only defrost from normal),
 // so this is a thermostat-style estimate: start heating once the room is a band
 // below the setpoint, keep heating until it reaches the setpoint; cooling mirrors it.
 private String deriveOperatingState(String mode, BigDecimal temp, BigDecimal sp, String prev) {
