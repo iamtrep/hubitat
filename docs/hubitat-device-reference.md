@@ -598,6 +598,8 @@ Gen3 firmware history for the `3RSP02064Z` (US), as the vendor's firmware page l
 
 The over-current cut-off has no attribute in Zigbee2MQTT or ZHA *(community: [zigbee-herdsman-converters `third_reality.ts`](https://github.com/Koenkk/zigbee-herdsman-converters/blob/master/src/devices/third_reality.ts); community: [zha-device-handlers `thirdreality/plug.py`](https://github.com/zigpy/zha-device-handlers/blob/dev/zhaquirks/thirdreality/plug.py))*.
 
+On plug firmware 1.00.65, which that page did not list, the maker's diagnostics hold `0xFF03`/`0x0060`, UINT8, named `disable_overload_protection`: 1 on a 3RSP02064Z, 0 on a 3RSPU01080Z and a 3RSPE02065Z *(reported: review of [zha-device-handlers PR 5302](https://github.com/zigpy/zha-device-handlers/pull/5302))*. A user's 3RSP02064Z refused a write to it with Unsupported Attribute *(reported: review of [zha-device-handlers PR 5302](https://github.com/zigpy/zha-device-handlers/pull/5302), which cites [zigbee-herdsman-converters issue 14080](https://github.com/Koenkk/zigbee-herdsman-converters/issues/14080))*.
+
 Both send LED brightness as UINT8 0–100 on Basic `0xFF01`, so the vendor's 0.01 % range is not reachable over Zigbee there *(community: [zigbee-herdsman-converters `third_reality.ts`](https://github.com/Koenkk/zigbee-herdsman-converters/blob/master/src/devices/third_reality.ts); community: [zha-device-handlers `thirdreality/plug.py`](https://github.com/zigpy/zha-device-handlers/blob/dev/zhaquirks/thirdreality/plug.py))*.
 
 ## ThirdReality 3RDP01072Z dual plug
