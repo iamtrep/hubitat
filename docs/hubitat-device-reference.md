@@ -606,13 +606,19 @@ Two outlets on endpoints 01 and 02, mfg code `0x1407` on cluster 0xFF03 and on B
 
 LED brightness is Basic `0xFF01` (UINT8, %) on endpoint 01 with manufacturer code `0x1407`: read with the code it answered 2, read without it the plug answered Unsupported Attribute (`0x86`). A write of 10 with the code read back 10, and 2 written back read 2 *(probed 2.5.3.133, C-7, plug firmware 1.00.52)*.
 
-ZHA sends the code, and Zigbee2MQTT sends none *(community: [zha-device-handlers `thirdreality/plug.py`](https://github.com/zigpy/zha-device-handlers/blob/dev/zhaquirks/thirdreality/plug.py); community: [zigbee-herdsman-converters `third_reality.ts`](https://github.com/Koenkk/zigbee-herdsman-converters/blob/master/src/devices/third_reality.ts))*.
+ZHA and Zigbee2MQTT both send the code, Zigbee2MQTT since [2026-12-29](https://github.com/Koenkk/zigbee-herdsman-converters/commit/4784b53c337c064397ddb9912ce4c1017dd3b883) *(community: [zha-device-handlers `thirdreality/plug.py`](https://github.com/zigpy/zha-device-handlers/blob/dev/zhaquirks/thirdreality/plug.py); community: [zigbee-herdsman-converters `third_reality.ts`](https://github.com/Koenkk/zigbee-herdsman-converters/blob/master/src/devices/third_reality.ts))*.
 
 Cluster 0xFF03 on both endpoints holds `countdownToTurnOff` (`0x0001`), `countdownToTurnOn` (`0x0002`) and `meteringOnlyMode` (`0x0050`), all read 0, and `powerRiseThreshold` (`0x0040`) and `powerDropThreshold` (`0x0041`), both read 3200 W. The thresholds are per outlet: 50 W written to endpoint 01's `0x0040` read back 50 W while endpoint 02's stayed 3200 W. No Report Attributes followed the write *(probed 2.5.3.133, C-7, plug firmware 1.00.52)*.
 
 Neither Zigbee2MQTT nor ZHA lists the two thresholds for this model *(community: [zigbee-herdsman-converters `third_reality.ts`](https://github.com/Koenkk/zigbee-herdsman-converters/blob/master/src/devices/third_reality.ts); community: [zha-device-handlers `thirdreality/plug.py`](https://github.com/zigpy/zha-device-handlers/blob/dev/zhaquirks/thirdreality/plug.py))*.
 
 A `meteringOnlyMode` write, a threshold crossing and a countdown were not tested *(inferred: not written or exercised in that probe)*.
+
+The maker lists `meteringOnlyMode` as added in 1.00.60 *(reported: [3RDP01072Z changelog](https://github.com/hwzolin/com.thirdreality.app/blob/HEAD/drivers/dual_plug_ZP1/driver.firmware.compose.json))*. So 1.00.52, which answers a read of it, may not act on a write *(inferred: 1.00.47 on the 3RSP02064Z accepted such writes and discarded them)*.
+
+Zigbee2MQTT lists an `overloadProtection` switch for this plug, `0xFF03`/`0x0060`, UINT8 0 or 1, and [removed the same attribute from the 3RSP02064Z as unsupported](https://github.com/Koenkk/zigbee-herdsman-converters/commit/2283fe363e8d0b7258dac97ddace08ddebb26054) *(community: [zigbee-herdsman-converters `third_reality.ts`](https://github.com/Koenkk/zigbee-herdsman-converters/blob/master/src/devices/third_reality.ts))*. The probe above did not read it *(inferred: it is not among the attributes listed there)*.
+
+The wall outlet 3RWP2073Z (PZ21) shares its Zigbee2MQTT definition with the 3RDP01072Z and 3RWP01073Z *(community: [zigbee-herdsman-converters `third_reality.ts`](https://github.com/Koenkk/zigbee-herdsman-converters/blob/master/src/devices/third_reality.ts))*.
 
 Firmware history for the 3RDP01072Z (ZP1) and 3RWP01073Z (ZW1), as the vendor's firmware page lists it:
 
@@ -625,6 +631,11 @@ Firmware history for the 3RDP01072Z (ZP1) and 3RWP01073Z (ZW1), as the vendor's 
 | 1.00.36 | Energy metering at low power fixed |
 
 *(reported: [vendor firmware page](https://www.thirdreality.com/pages/firmware/smart-dual-plug-zp1))*
+
+Newer firmware, from the changelogs in the maker's Homey app:
+
+- **1.00.60:** metering-only mode, and an overload cut-off. When the current of both outlets together is over 16 A for 2 minutes, or 20 A for 10 seconds, the outlet with the higher current is turned off *(reported: [3RDP01072Z changelog](https://github.com/hwzolin/com.thirdreality.app/blob/HEAD/drivers/dual_plug_ZP1/driver.firmware.compose.json); reported: [wall outlet changelog](https://github.com/hwzolin/com.thirdreality.app/blob/HEAD/drivers/wall_plug_zw1/driver.firmware.compose.json))*.
+- **1.00.62:** the overload light effect runs in its own task instead of a timer. It is the only version listed for the 3RWP2073Z *(reported: [3RDP01072Z changelog](https://github.com/hwzolin/com.thirdreality.app/blob/HEAD/drivers/dual_plug_ZP1/driver.firmware.compose.json); reported: [wall outlet changelog](https://github.com/hwzolin/com.thirdreality.app/blob/HEAD/drivers/wall_plug_zw1/driver.firmware.compose.json))*.
 
 Before 1.00.52 a write to an attribute the plug lacks could restart it *(reported: [vendor firmware page](https://www.thirdreality.com/pages/firmware/smart-dual-plug-zp1))*. LED control first appears in 1.00.52, so on older firmware a Basic `0xFF01` write may be such a write *(inferred: from the two release notes)*.
 

@@ -23,10 +23,14 @@
  *            attr 0x0000 reset-energy, 0x0001 countdown-to-off, 0x0002 countdown-to-on.
  *            LED brightness lives on genBasic (0x0000) attr 0xFF01, mfg 0x1407.
  *            Firmware 1.00.52 also has, per endpoint, power rise/drop report thresholds
- *            (0x0040/0x0041) and metering-only mode (0x0050). Before 1.00.52 a write to an
- *            attribute the plug lacks could restart it, so these are written only when set.
+ *            (0x0040/0x0041) and metering-only mode (0x0050), though the maker lists that mode
+ *            from 1.00.60. Before 1.00.52 a write to an attribute the plug lacks could restart
+ *            it, so these are written only when set.
  *
- *  v0.0.7 A switch report is digital only when it is the value a command asked for
+ *  From firmware 1.00.60 the plug turns off the outlet with the higher current on an overload:
+ *  over 16 A for both together for 2 minutes, or 20 A for 10 seconds. It reads as a physical off.
+ *
+ *  v0.0.10 Wall outlet 3RWP2073Z added; metering-only mode is for plug firmware 1.00.60 or later
  */
 
 import groovy.transform.Field
@@ -36,7 +40,7 @@ import hubitat.zigbee.zcl.DataType
 import java.math.RoundingMode
 import java.util.concurrent.ConcurrentHashMap
 
-@Field static final String CODE_VERSION = "0.0.9"
+@Field static final String CODE_VERSION = "0.0.10"
 
 // The values commands asked for, for the event type (shared block digital-type).
 @Field static final ConcurrentHashMap<String, Map> DIGITAL_EXPECTED = new ConcurrentHashMap<>()
@@ -146,9 +150,11 @@ metadata {
         command "resetEnergy"
         command "updateFirmware"
 
-        // 3RDP01072Z Smart Dual Plug ZP1 and white-label sibling 3RWP01073Z Smart Wall Plug ZW1.
+        // 3RDP01072Z Smart Dual Plug ZP1 and its siblings, the wall outlets 3RWP01073Z (ZW1) and 3RWP2073Z (PZ21).
+        // PZ21: not tested; same definition as the other two in Zigbee2MQTT, clusters assumed the same.
         fingerprint profileId: "0104", endpointId: "01", inClusters: "0000,0003,0004,0005,0006,0702,0B04,FF03", outClusters: "0019", manufacturer: "Third Reality, Inc", model: "3RDP01072Z", deviceJoinName: "Third Reality Dual Smart Plug"
         fingerprint profileId: "0104", endpointId: "01", inClusters: "0000,0003,0004,0005,0006,0702,0B04,FF03", outClusters: "0019", manufacturer: "Third Reality, Inc", model: "3RWP01073Z", deviceJoinName: "Third Reality Dual Smart Plug"
+        fingerprint profileId: "0104", endpointId: "01", inClusters: "0000,0003,0004,0005,0006,0702,0B04,FF03", outClusters: "0019", manufacturer: "Third Reality, Inc", model: "3RWP2073Z", deviceJoinName: "Third Reality Dual Smart Plug"
 
         preferences {
             input(name: "prefPowerRestore", type: "enum", title: "<b>Power Restore Mode</b>",
@@ -170,7 +176,7 @@ metadata {
                       range: "1..3200",
                       description: "Outlet ${o[0]} (${o[1]}) sends an Off command to the hub or a bound device when power drops by this many watts; it does not report power sooner. Taken from the single plug, not tested on this one. 3200 = off. Plug firmware 1.00.52 or later; leave empty otherwise.")
                 input(name: "prefMeteringOnly${o[0]}".toString(), type: "bool", title: "<b>Outlet ${o[0]} Metering Only Mode</b>",
-                      description: "Keeps outlet ${o[0]}'s relay on: it only measures, and on/off has no effect. Plug firmware 1.00.52 or later.")
+                      description: "Keeps outlet ${o[0]}'s relay on: it only measures, and on/off has no effect. Not tested on this plug. Plug firmware 1.00.60 or later; leave unset otherwise.")
             }
 
             input(name: "prefDisableOnOff", type: "bool", title: "<b>Disable Power Commands</b>",

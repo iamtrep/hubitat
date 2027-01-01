@@ -23,7 +23,9 @@ Remaining before release:
       driver-side offset. Verify the offset math against the metering summation.
 - [x] LED brightness readback (genBasic 0xFF01) — round-trips with mfg 0x1407 on firmware 1.00.52.
 - [x] Per-outlet power rise/drop alerts (0x0040/0x0041) and metering-only mode (0x0050) as preferences.
-- [ ] Exercise a threshold crossing and a metering-only write on the plug.
+- [ ] Exercise a threshold crossing on the plug.
+- [ ] On plug firmware 1.00.60 or later, once Hubitat offers it: write metering-only mode, and read
+      overload protection (0x0060) before adding a setting for it.
 
 ## After validation
 - [x] Mirror-publish to the other hubs.
