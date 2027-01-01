@@ -116,6 +116,13 @@ The table follows `lumi.ts` *(community: [zigbee-herdsman-converters `lumi.ts`](
 The reuse of `0x64/0x65/0x66` is the crux: same tag ID, different sensor per model. Check the
 per-model mapping in `lumi.ts` before reusing a decoder on a sibling device *(community: [zigbee-herdsman-converters `lumi.ts`](https://github.com/Koenkk/zigbee-herdsman-converters/blob/master/src/lib/lumi.ts))*.
 
+**The daily rise of `0x05` can show a failing battery; the total does not** *(inferred: from the seven sensors below)*.
+
+- One WSDCGQ11LM rose about 1 a day, then about 165 a day over its last ten days of reports, while its battery still read 2.955 V. It then went silent; that its battery was the cause is not confirmed *(probed firmware not recorded, `/zigbeeLogsocket` captures, May 2026 to January 2027)*.
+- Another WSDCGQ11LM rose about 40 a day until its battery was replaced, then not at all in seven weeks *(probed firmware not recorded, `/zigbeeLogsocket` captures, May 2026 to January 2027)*.
+- Two more WSDCGQ11LM rose by 50 or less in six months, one of them at 2.905 V, and a third by 0 in two weeks on a new battery *(probed firmware not recorded, `/zigbeeLogsocket` captures, May 2026 to January 2027)*.
+- Two contact sensors with good batteries rose by 13 and 20, the first within a day while it was being re-paired: a single jump shows nothing *(probed firmware not recorded, `/zigbeeLogsocket` captures, May 2026 to January 2027)*.
+
 **Community mislabels to unlearn:** `0x05` is a power-outage counter, **not** RSSI; `0x06` is a
 proprietary counter, **not** LQI *(community: [zigbee-herdsman-converters `lumi.ts`](https://github.com/Koenkk/zigbee-herdsman-converters/blob/master/src/lib/lumi.ts))*. The original community port introduced both and every
 downstream driver copied them *(community: [veeceeoh/xiaomi-hubitat](https://github.com/veeceeoh/xiaomi-hubitat))*.

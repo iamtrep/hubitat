@@ -55,6 +55,7 @@ metadata {
         capability "PushableButton"
 
         attribute "absoluteHumidity", "number"
+        attribute "batteryHealth", "enum", ["ok", "failing"]
         attribute "batteryVoltage", "number"
         attribute "pressureDirection", "string"
 
@@ -86,7 +87,7 @@ import groovy.transform.CompileStatic
 import groovy.transform.Field
 import java.math.RoundingMode
 
-@Field static final String CODE_VERSION = "2.15.9"
+@Field static final String CODE_VERSION = "2.15.10"
 
 // A pending version reconfigure older than this is treated as lost and re-armed.
 @Field static final long RECONFIGURE_RETRY_MS = 60000L
@@ -105,6 +106,14 @@ import java.math.RoundingMode
 // battery replacement and snap the smoothed value to the new raw voltage.
 @Field static final double constBatteryEmaAlpha = 0.30d
 @Field static final double constBatteryBigJumpV = 0.15d
+
+// A failing battery makes the sensor restart over and over, often while its voltage still reads
+// well. The sensor counts its restarts (FF01 tag 0x05) and the driver looks at the rise per day.
+// Seen on two failing sensors: 20 to 165 a day; on healthy ones: 0, with single jumps of up to
+// 20 when a sensor is moved or re-paired, hence several days in a row.
+@Field static final int BATTERY_FAILING_RESTARTS_PER_DAY = 10
+@Field static final int BATTERY_HEALTH_DAYS = 3
+@Field static final long DAY_MS = 86400000L
 
 // checkHealth() treats the device as offline if its last message is older
 // than 2 report intervals + a 20-minute slack window (covers one missed
@@ -148,6 +157,8 @@ void initialize() {
     if (!state.lastMessageMillis) state.lastMessageMillis = new Date().time
 
     if (device.currentValue("healthStatus") != "online") sendEvent(name: "healthStatus", value: "online", isStateChange: false)
+
+    if (device.currentValue("batteryHealth") == null) sendEvent(name: "batteryHealth", value: "ok", isStateChange: false)
 
     // Schedule health checking with random jitter so multiple devices don't stampede.
     int randomSixty = RANDOM.nextInt(60)
@@ -217,6 +228,7 @@ void setBatteryReplacementDate(Date date = null) {
     String dateStr = date.format('yyyy-MM-dd')
     device.updateDataValue("batteryReplacementDate", dateStr)
     logCmd("Battery replacement date set to ${dateStr}")
+    resetBatteryHealth()
 }
 
 // ─── Health monitoring ─────────────────────────────────────────────────────
@@ -524,6 +536,7 @@ private void parseCheckin(Map map) {
                 long powerOutageCount = parseCheckinInt(dataPayload, dataType)
                 logTrace("$tagDebug (power_outage_count ${powerOutageCount})")
                 state.powerOutageCount = powerOutageCount
+                updateBatteryHealth(powerOutageCount)
                 break
             case 0x06:
                 long tag06 = parseCheckinInt(dataPayload, dataType)
@@ -916,6 +929,54 @@ private void parseBattery(String batteryVoltageHex, int batteryVoltageDivisor) {
 
     sendEvent(name: "battery", value: batteryPct, unit: "%")
     state.batteryStatus = batteryPct > 0 ? "discharging" : "exhausted"
+}
+
+// ─── Battery health ────────────────────────────────────────────────────────
+
+/** Once a day, turn the rise of the sensor's restart count into batteryHealth. */
+private void updateBatteryHealth(long count) {
+    long now = new Date().time
+    Long since = state.restartsSince as Long
+    Long base = state.restartsBase as Long
+    if (since == null || base == null || count < base) {   // first check-in, new battery, or the count started over
+        startRestartDay(now, count)
+        return
+    }
+    if (now - since < DAY_MS) return
+
+    // A silent spell makes the period longer than a day: judge its average, as one day.
+    long rise = count - base
+    long perDay = Math.round(rise * (double) DAY_MS / (now - since))
+    startRestartDay(now, count)
+    state.restartsPerDay = perDay
+    state.restartDaysHigh = perDay >= BATTERY_FAILING_RESTARTS_PER_DAY ? ((state.restartDaysHigh ?: 0) as int) + 1 : 0
+    state.restartDaysFlat = rise == 0 ? ((state.restartDaysFlat ?: 0) as int) + 1 : 0
+    logDebug("Battery health : ${perDay} restarts a day (days high ${state.restartDaysHigh}, days flat ${state.restartDaysFlat})")
+
+    boolean failing = device.currentValue("batteryHealth") == "failing"
+    if (!failing && state.restartDaysHigh >= BATTERY_HEALTH_DAYS) {
+        String desc = "battery is failing: the sensor restarts about ${perDay} times a day (battery reads ${device.currentValue("battery")}%)"
+        sendEvent(name: "batteryHealth", value: "failing", descriptionText: "${device.displayName} ${desc}")
+        logWarn("Battery health : ${desc}")
+    } else if (failing && state.restartDaysFlat >= BATTERY_HEALTH_DAYS) {
+        setBatteryHealthOk("no restart for ${BATTERY_HEALTH_DAYS} days")
+    }
+}
+
+private void startRestartDay(long now, long count) {
+    state.restartsSince = now
+    state.restartsBase = count
+}
+
+/** A new battery: start counting again at the next check-in. */
+private void resetBatteryHealth() {
+    ["restartsSince", "restartsBase", "restartsPerDay", "restartDaysHigh", "restartDaysFlat"].each { state.remove(it) }
+    if (device.currentValue("batteryHealth") == "failing") setBatteryHealthOk("battery replaced")
+}
+
+private void setBatteryHealthOk(String reason) {
+    sendEvent(name: "batteryHealth", value: "ok", descriptionText: "${device.displayName} battery is ok: ${reason}")
+    logInfo("Battery health : ok, ${reason}")
 }
 
 // ─── Zigbee command primitives ─────────────────────────────────────────────
