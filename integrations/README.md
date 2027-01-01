@@ -11,6 +11,10 @@ Parent-app + child-driver integrations for vendor cloud APIs. Each subfolder is 
 
 Hubitat integration for [Blink](https://blinkforhome.com/) home security cameras — OAuth 2.0 + PKCE + 2FA authentication, network arm/disarm, per-camera motion detection and motion-enable, battery and temperature, real recorded-clip URLs, and account-wide notification settings. See [`Blink/`](Blink/README.md) for details.
 
+## FGLair
+
+Hubitat integration for Fujitsu mini-split heat pumps on the FGLair cloud, in beta: mode, setpoints, fan speed, room and outdoor temperature, defrost and fault status, and optional heating control on room sensors. See [`FGLair/`](FGLair/README.md) for details.
+
 ## Hilo
 
 Unofficial Hubitat integration for [Hilo](https://www.hiloenergie.com/), Hydro-Québec's home energy service: hourly whole-home consumption, live power pushed by Hilo about once a minute, and the account's full hourly history kept in File Manager. See [`Hilo/`](Hilo/README.md) for details.

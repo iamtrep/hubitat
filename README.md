@@ -23,7 +23,7 @@ Zigbee, BLE, and cloud API device drivers — including families for Sinopé and
 
 ## Integrations
 
-Parent-app + child-driver integrations for vendor cloud APIs: Blink home security cameras, Hilo energy use and winter credit, and VisiblAir indoor air quality sensors. See [`integrations/`](integrations/README.md) for the full list.
+Parent-app + child-driver integrations for vendor cloud APIs: Blink home security cameras, Fujitsu mini-splits through FGLair, Hilo energy use and winter credit, and VisiblAir indoor air quality sensors. See [`integrations/`](integrations/README.md) for the full list.
 
 ## Scripts
 

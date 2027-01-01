@@ -7,6 +7,15 @@ SPDX-License-Identifier: MIT
 
 Parent/child integration for Fujitsu mini-split heat pumps that authenticate against the FGLair cloud (hosted on Ayla Networks' IoT platform). The manager app handles sign-in, token refresh, and periodic property polling. Each indoor unit is exposed as a child device implementing the standard `Thermostat` capability plus a parallel custom surface for Fujitsu-specific modes and fan speeds.
 
+> **Note:** This integration is in beta and is not affiliated with or endorsed by Fujitsu or Ayla Networks. Report problems with it on [GitHub](https://github.com/iamtrep/hubitat/issues), not to them.
+
+## Requirements
+
+- A Fujitsu mini-split with a Wi-Fi adapter that works in the FGLair app, and that account's email and password
+- Hubitat firmware 2.5.0 or later, and internet access: everything goes through the FGLair cloud
+
+What has and hasn't been tried is under [Known limits](#known-limits).
+
 ## Components
 
 | Component | Type | Description |
@@ -16,10 +25,15 @@ Parent/child integration for Fujitsu mini-split heat pumps that authenticate aga
 
 ## Installation
 
-1. Add `FGLairManager.groovy` as **Apps Code**, `FujitsuMiniSplit.groovy` as **Drivers Code** in the Hubitat UI.
-2. Add the **FGLair Manager** user app.
-3. Click **Login to FGLair**, enter your FGLair email + password, save.
-4. The integration discovers indoor units within ~5 seconds and creates one child device per unit.
+1. Add the code, either way:
+   - **Hubitat Package Manager:** the package isn't in the search list. Choose **Install**, then **From a URL**, and enter `https://raw.githubusercontent.com/hubitrep/hubitat/refs/heads/main/FGLair/packageManifest.json`
+   - **By hand:** in **Drivers Code**, then in **Apps Code**, use **Import** with
+     `https://raw.githubusercontent.com/iamtrep/hubitat/refs/heads/main/integrations/FGLair/FujitsuMiniSplit.groovy` and
+     `https://raw.githubusercontent.com/iamtrep/hubitat/refs/heads/main/integrations/FGLair/FGLairManager.groovy`
+2. In **Apps**, choose **Add User App**, then **FGLair Manager**.
+3. Under **Settings**, check the **Region**, `us` by default.
+4. Click **Login to FGLair** and enter your FGLair email and password.
+5. The integration discovers indoor units within ~5 seconds and creates one child device per unit.
 
 ## Authentication
 
@@ -139,6 +153,19 @@ The cloud reports 65535 for a value the unit doesn't have; the attribute then ke
 ## Orphans
 
 If a unit is removed from your FGLair account, the Hubitat child is flagged as orphaned on the manager page but **not auto-deleted**. Click **Remove orphaned devices** on the manager and confirm to remove them.
+
+## Removal
+
+Removing the **FGLair Manager** app also deletes its units' devices, the stored login and tokens. Nothing changes in the FGLair account or on the units, which keep their last settings. If room control was on, a unit stays at the setpoint it was last given, which can differ from the room target.
+
+## Known limits
+
+- It has run on one indoor unit, an ASUG15LZTD with an AP-WF1E Wi-Fi adapter, on a US-region account. Other models may report other properties.
+- The EU region and accounts with several units are untested.
+- Not yet seen on a real unit: `dry` and `fan_only` modes, a defrost, a refused login and its retries, a unit that stops answering.
+- The unit's compressor state isn't reported, so `thermostatOperatingState` is an estimate.
+- The room temperature scale was checked against the outdoor sensor only. If `temperature` looks off, compare `unitTemperature` with a thermometer beside the indoor unit.
+- Louver swing, economy, powerful, minimum heat and outdoor quiet modes are not supported.
 
 ## Discovered Properties (debug)
 

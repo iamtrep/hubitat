@@ -54,6 +54,7 @@
     {"id": "virtual-switch-power-source", "name": "Virtual Switch Power Source", "area": "Drivers", "paths": ["drivers/VirtualSwitchPowerSource.groovy"]},
     {"id": "zigbee-helpers", "name": "Zigbee Mesh Probe, Zigbee Responder", "area": "Drivers", "paths": ["drivers/zigbee_helpers"]},
     {"id": "blink", "name": "Blink", "area": "Integrations", "paths": ["integrations/Blink"]},
+    {"id": "fglair", "name": "FGLair (Fujitsu)", "area": "Integrations", "paths": ["integrations/FGLair"]},
     {"id": "visiblair", "name": "VisiblAir", "area": "Integrations", "paths": ["integrations/visiblair"]},
     {"id": "hilo", "name": "Hilo", "area": "Integrations", "paths": ["integrations/Hilo"]}
   ]

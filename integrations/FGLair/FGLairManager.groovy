@@ -29,11 +29,12 @@ definition(
     // Async callbacks read-modify-write shared state (tokens, queues, counters).
     singleThreaded: true,
     importUrl: "https://raw.githubusercontent.com/iamtrep/hubitat/refs/heads/main/integrations/FGLair/FGLairManager.groovy",
+    documentationLink: "https://github.com/iamtrep/hubitat/tree/main/integrations/FGLair",
     iconUrl: "",
     iconX2Url: ""
 )
 
-@Field static final String CODE_VERSION = "0.6.1"
+@Field static final String CODE_VERSION = "0.6.2"
 
 // Region-specific Ayla endpoints + app credentials, lifted from
 // ayla-iot-unofficial/src/ayla_iot_unofficial/const.py and fujitsu_consts.py.
