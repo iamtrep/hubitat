@@ -51,7 +51,7 @@ The access token is refreshed automatically 5 minutes before expiry. Refresh tok
 
 ### Blink Camera
 
-- `MotionSensor` — `motion` flips to `active` when a clip is recorded
+- `MotionSensor` — `motion` flips to `active` when a clip is recorded, except a live view session, which Blink also saves as a clip
 - `Switch` — `on` = per-camera motion detection enabled
 - `Battery` — percent, estimated from the cell voltage (battery cameras only). Linear from 1.30 V (0 %) to 1.75 V (100 %) per cell. It only goes down, except when new cells raise the voltage by 0.15 V or more, and it stays at 10 % or below while Blink reports the battery low.
 - `batteryVoltage` — cell voltage in volts, read once a day per camera (Blink leaves it out of the regular poll)

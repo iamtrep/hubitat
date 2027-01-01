@@ -1743,6 +1743,13 @@ private static boolean clipBefore(String createdAt, String sinceIso) {
     return createdAt.take(19).toString() < sinceIso.take(19).toString()
 }
 
+// Blink records a live view session as a clip too, with source and event_type "liveview" ("pir" for
+// motion). Someone watching is not motion. Any other or missing value counts as motion.
+@CompileStatic
+private static boolean liveViewClip(Map entry) {
+    return "liveview".equalsIgnoreCase((entry.get("event_type") ?: entry.get("source"))?.toString())
+}
+
 // The path of a clip's address. The list gives a full URL; the region's own host is used in its place.
 @CompileStatic
 private static String clipPath(Object media) {
@@ -1765,6 +1772,7 @@ void recentClipsResponse(resp, data) {
     boolean transientError = false
     List<Map> media = []
     Map<String, Map> latestByName = [:]
+    Map<String, String> motionByName = [:]   // start of each camera's latest clip that isn't a live view
     String errorMsg = null
 
     try {
@@ -1787,6 +1795,10 @@ void recentClipsResponse(resp, data) {
                     if (!name) return
                     String t = entry.created_at?.toString()
                     if (clipBefore(t, data?.since as String)) return
+                    if (!liveViewClip(entry)) {
+                        String m = motionByName[name]
+                        if (m == null || (t ?: "") > m) motionByName[name] = t ?: ""
+                    }
                     Map prev = latestByName[name]
                     String prevT = prev?.get("_t") as String
                     if (prev == null || (t != null && (prevT == null || t > prevT))) {
@@ -1820,16 +1832,19 @@ void recentClipsResponse(resp, data) {
         String clipTime = entry?.get("_t") as String
         String lastClipTime = child.currentValue("lastClipTime") as String
         if (clipTime && lastClipTime && clipTime <= lastClipTime) entry = null
-        String motionValue = (entry != null) ? "active" : "inactive"
-        Map update = [motion: motionValue]
-        if (entry != null) {
+        String motionTime = (entry != null) ? motionByName[blinkName] : null
+        boolean moved = motionTime != null && !(motionTime && lastClipTime && motionTime <= lastClipTime)
+        Map update = [motion: moved ? "active" : "inactive"]
+        if (moved) {
             activeNames << blinkName
             active++
+        } else {
+            inactive++
+        }
+        if (entry != null) {
             String path = clipPath(entry.media)
             if (path) update.lastClipUrl = "${base}${path}".toString()
             if (entry._t) update.lastClipTime = entry._t as String
-        } else {
-            inactive++
         }
         child.handleCameraUpdate(update)
     }

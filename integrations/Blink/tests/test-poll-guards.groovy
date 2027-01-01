@@ -28,7 +28,7 @@ String constant(String name) {
     return m.find() ? m.group(1) : ''   // a missing constant (older source) is left out
 }
 List<String> consts = ['HOMESCREEN_MIN_GAP_MS', 'HOMESCREEN_401_REFRESH_LIMIT', 'CLIP_INITIAL_WINDOW_SEC', 'CLIP_OVERLAP_SEC', 'DNI_PREFIX_CAMERA', 'HTTP_TIMEOUT'].collect { constant(it) }
-List<String> funcs = ['pollHomescreen', 'handleHomescreenResponse', 'recentClipsResponse', 'isTransientStatus', 'fetchRecentClips', 'clipBefore', 'clipPath'].collect { extract(it) }
+List<String> funcs = ['pollHomescreen', 'handleHomescreenResponse', 'recentClipsResponse', 'isTransientStatus', 'fetchRecentClips', 'clipBefore', 'clipPath', 'liveViewClip'].collect { extract(it) }
 // An older source has no pollHomescreenNow: its pollHomescreen is the immediate poll.
 funcs << (src.contains('void pollHomescreenNow(') ? extract('pollHomescreenNow') : 'void pollHomescreenNow() { pollHomescreen() }')
 if (src =~ /(?m)^(?:private\s+)?static\s+long\s+nextClipCursor\(/) funcs << extract('nextClipCursor')
@@ -206,6 +206,26 @@ t('a full clip URL moves to the region host, and names are trimmed', {
     def h = Hc.newInstance(); h.state.tier = 'u1'; h.kids = [camera('Porch ')]
     h.recentClipsResponse(new Resp(status: 200, json: [media: [[device_name: 'Porch', media: 'https://other.example/api/v4/x/contents?a=1', created_at: '2026-11-21T23:22:42+00:00']]]), [sentAt: 1_000_030L])
     assert h.kids[0].updates[0].lastClipUrl == 'https://rest-u1.example/api/v4/x/contents?a=1' : "${h.kids[0].updates}"
+})
+Closure clip = { String at, String kind -> [device_name: 'Porch', media: "/${at}.mp4".toString(), created_at: "2026-11-21T23:${at}:00+00:00".toString(), source: kind, event_type: kind] }
+Closure run = { String last, List media ->
+    def h = Hc.newInstance(); h.state.tier = 'prod'; def c = camera('Porch'); c.lastClip = last; h.kids = [c]
+    h.recentClipsResponse(new Resp(status: 200, json: [media: media]), [sentAt: 1_000_030L])
+    c.updates[0]
+}
+t('a live view clip updates the clip but is not motion', {
+    Map u = run(null, [clip('10', 'liveview')])
+    assert u.motion == 'inactive' && u.lastClipTime == '2026-11-21T23:10:00+00:00' && u.lastClipUrl : "${u}"
+})
+t('a motion clip older than a live view in the same answer is motion', {
+    Map u = run('2026-11-21T23:01:00+00:00', [clip('10', 'liveview'), clip('05', 'pir')])
+    assert u.motion == 'active' && u.lastClipTime == '2026-11-21T23:10:00+00:00' : "${u}"
+})
+t('a live view after a motion clip already reported is not motion', {
+    assert run('2026-11-21T23:05:00+00:00', [clip('10', 'liveview'), clip('05', 'pir')]).motion == 'inactive'
+})
+t('a clip with an unknown source is motion', {
+    assert run(null, [clip('10', 'button')]).motion == 'active'
 })
 t('an entry without a video is not motion', {
     def h = Hc.newInstance(); h.state.tier = 'prod'; h.kids = [camera('Porch')]
