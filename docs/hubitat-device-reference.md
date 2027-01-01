@@ -618,6 +618,11 @@ The maker lists `meteringOnlyMode` as added in 1.00.60 *(reported: [3RDP01072Z c
 
 Zigbee2MQTT lists an `overloadProtection` switch for this plug, `0xFF03`/`0x0060`, UINT8 0 or 1, and [removed the same attribute from the 3RSP02064Z as unsupported](https://github.com/Koenkk/zigbee-herdsman-converters/commit/2283fe363e8d0b7258dac97ddace08ddebb26054) *(community: [zigbee-herdsman-converters `third_reality.ts`](https://github.com/Koenkk/zigbee-herdsman-converters/blob/master/src/devices/third_reality.ts))*. The probe above did not read it *(inferred: it is not among the attributes listed there)*.
 
+- **It is one switch for the whole plug:** the maker's diagnostics of a 3RDP01072Z and a 3RWP01073Z on plug firmware 1.00.61 hold `0x0060` on endpoint 01 only, reading 1, and `meteringOnlyMode` on both, reading 0 *(reported: diagnostics in [zha-device-handlers PR 5302](https://github.com/zigpy/zha-device-handlers/pull/5302))*.
+- **Which value turns the protection on is not settled.** Zigbee2MQTT takes 1 as on, while the maker's diagnostics of the single Gen3 plugs name the attribute `disable_overload_protection` *(reported: review of [zha-device-handlers PR 5302](https://github.com/zigpy/zha-device-handlers/pull/5302))*.
+
+Endpoint 01 of the 3RDP01072Z and the 3RWP01073Z announces in clusters `0000,0003,0004,0005,0006,0702,0B04,FF03` and out cluster `0019`; endpoint 02 has the same in clusters without `0000`, and no out cluster *(reported: diagnostics in [zha-device-handlers PR 5302](https://github.com/zigpy/zha-device-handlers/pull/5302))*.
+
 The wall outlet 3RWP2073Z (PZ21) shares its Zigbee2MQTT definition with the 3RDP01072Z and 3RWP01073Z *(community: [zigbee-herdsman-converters `third_reality.ts`](https://github.com/Koenkk/zigbee-herdsman-converters/blob/master/src/devices/third_reality.ts))*.
 
 Firmware history for the 3RDP01072Z (ZP1) and 3RWP01073Z (ZW1), as the vendor's firmware page lists it:

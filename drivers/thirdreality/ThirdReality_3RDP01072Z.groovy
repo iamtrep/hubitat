@@ -151,7 +151,8 @@ metadata {
         command "updateFirmware"
 
         // 3RDP01072Z Smart Dual Plug ZP1 and its siblings, the wall outlets 3RWP01073Z (ZW1) and 3RWP2073Z (PZ21).
-        // PZ21: not tested; same definition as the other two in Zigbee2MQTT, clusters assumed the same.
+        // The maker's diagnostics show this cluster list on the first two (zha-device-handlers PR 5302). PZ21: not tested and
+        // no device data found; Zigbee2MQTT and the maker's Homey app treat it as the same device.
         fingerprint profileId: "0104", endpointId: "01", inClusters: "0000,0003,0004,0005,0006,0702,0B04,FF03", outClusters: "0019", manufacturer: "Third Reality, Inc", model: "3RDP01072Z", deviceJoinName: "Third Reality Dual Smart Plug"
         fingerprint profileId: "0104", endpointId: "01", inClusters: "0000,0003,0004,0005,0006,0702,0B04,FF03", outClusters: "0019", manufacturer: "Third Reality, Inc", model: "3RWP01073Z", deviceJoinName: "Third Reality Dual Smart Plug"
         fingerprint profileId: "0104", endpointId: "01", inClusters: "0000,0003,0004,0005,0006,0702,0B04,FF03", outClusters: "0019", manufacturer: "Third Reality, Inc", model: "3RWP2073Z", deviceJoinName: "Third Reality Dual Smart Plug"
