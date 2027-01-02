@@ -35,7 +35,7 @@ import com.hubitat.app.ChildDeviceWrapper
 //import com.hubitat.hub.domain.Capability // only available from 2.4.3.148 onward
 import com.hubitat.hub.domain.Event
 
-@Field static final String CODE_VERSION = "0.4.3"
+@Field static final String CODE_VERSION = "0.4.4"
 @Field static final Integer QUIET_FLOOR_MIN = 30
 @Field static final Integer MIN_GAPS = 5
 @Field static final Integer KEEP_GAPS = 48
@@ -72,7 +72,7 @@ Map mainPage() {
         }
         section("Aggregation") {
             input name: "aggregationMethod", type: "enum", options: ["average", "median", "min", "max"], title: "Select aggregation method", defaultValue: "average", required: true, submitOnChange: true
-            input name: "excludeAfter", type: "number", title: "Exclude a sensor after at least this many minutes without a report of its value (learned gaps can lengthen it)", defaultValue: 60, range: "0..1440", submitOnchange: true
+            input name: "excludeAfter", type: "number", title: "Exclude a sensor after at least this many minutes without a report of its value (learned gaps can lengthen it)", defaultValue: 60, range: "0..1440", submitOnChange: true
         }
         section("Operation") {
             input name: "forceUpdate", type: "button", title: "Force update aggregate value"
