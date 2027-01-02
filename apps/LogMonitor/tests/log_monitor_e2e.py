@@ -40,6 +40,7 @@ FILE = "zz-lm-e2e.csv"
 FILE_DEDUPE = "zz-lm-e2e-dedupe.csv"
 FILE_OWN = "zz-lm-e2e-own.csv"
 FILE_SIZE = "zz-lm-e2e-size.csv"
+FILE_NAMES = "zz-lm-e2e-names.csv"
 NOTIFY_LABEL = "e2e notify & it's <ok>"
 # The app saves its counts when a notification, incident or POST backoff changes, else once a minute:
 # a barrier on a count alone waits past that minute.
@@ -306,6 +307,8 @@ def main(argv):
                                        "fDedupeWindow": 120, "fRemindAfter": 60}, notify=True)
     fs = e.add_filter("e2e size", {"fLevels": ["warn"], "fDeviceIds": em, "fIncludePattern": f"LMT{RUN}-S",
                                    "fOutputLog": True, "fLogFile": FILE_SIZE})
+    fx = e.add_filter("e2e names", {"fLevels": ["warn"], "fDeviceIds": f"{em},{em2}", "fIncludePattern": f"LMT{RUN}",
+                                    "fExcludeNames": "(?i)emitter 2$", "fOutputLog": True, "fLogFile": FILE_NAMES})
     server = None
     fp = None
     if e.local and not post_url:
@@ -318,7 +321,7 @@ def main(argv):
     t.ok(f"filters made: notify {fn}, file {ff}" + (f", post {fp}" if fp else ""))
     if upgrade_from:
         swap_code(t, rig, project_root, None)
-    every = [x for x in (fn, ff, fd, fo, fi, fs, fp) if x]
+    every = [x for x in (fn, ff, fd, fo, fi, fs, fx, fp) if x]
     own0 = e.count("e.ownLine")
 
     t.section("Pipeline ready")
@@ -357,6 +360,11 @@ def main(argv):
                 t.fail("a device in both lists reached the file: the exclusion must win")
             else:
                 t.ok("a device in the include and exclude lists is excluded")
+            if e.row(tag(5), FILE_NAMES):
+                if any(r and tag(4) in r[-1] for r in e.file_rows(FILE_NAMES)):
+                    t.fail("a device whose name is excluded reached the file")
+                else:
+                    t.ok("a device whose name is excluded is dropped, though its message has no such text")
 
     t.section("Text end to end")
     text = f"{tag(6)} it's A&B <c> \"q\""

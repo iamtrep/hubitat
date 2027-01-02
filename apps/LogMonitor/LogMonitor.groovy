@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.regex.Matcher
 import java.util.regex.Pattern
 
-@Field static final String CODE_VERSION = "1.4.1"
+@Field static final String CODE_VERSION = "1.5.0"
 @Field static final int MAX_BRIDGES = 5
 @Field static final int MAX_FILTERS = 10
 @Field static final int MAX_DEDUPE_HISTORY = 100
@@ -387,6 +387,9 @@ Map filterPage(Map params) {
             input name: "fExcludePattern", type: "text",
                 title: "Exclude pattern (regex)", required: false,
                 description: "e.g., (?i)heartbeat|poll"
+            input name: "fExcludeNames", type: "text",
+                title: "Exclude device and app names (regex)", required: false,
+                description: "e.g., (?i)^test; lines whose device or app name matches are dropped, whatever the message"
         }
         section("Rate Limiting") {
             input name: "fDedupeWindow", type: "number",
@@ -781,6 +784,7 @@ private void populateSettingsFromFilter(Map filter) {
     app.updateSetting("fExcludeAppIds", [type: "text", value: filter.excludeAppIds ?: ""])
     app.updateSetting("fIncludePattern", [type: "text", value: filter.includePattern ?: ""])
     app.updateSetting("fExcludePattern", [type: "text", value: filter.excludePattern ?: ""])
+    app.updateSetting("fExcludeNames", [type: "text", value: filter.excludeNames ?: ""])
     app.updateSetting("fDedupeWindow", [type: "number", value: filter.dedupeWindow != null ? filter.dedupeWindow : 5])
     app.updateSetting("fMaxPerMinute", [type: "number", value: filter.maxPerMinute != null ? filter.maxPerMinute : 30])
     app.updateSetting("fOutputNotify", [type: "bool", value: filter.outputNotify ?: false])
@@ -819,7 +823,7 @@ private void savePendingFilter() {
     // A new filter with a refused pattern is not saved: an empty include pattern would match every line.
     boolean isNewFilter = !editing
     List<String> refused = []
-    ["includePattern": "Include", "excludePattern": "Exclude"].each { String key, String what ->
+    ["includePattern": "Include", "excludePattern": "Exclude", "excludeNames": "Exclude names"].each { String key, String what ->
         String old = isNewFilter ? "" : (filters[idx][key] ?: "")
         String err = patternError(filter[key] as String)
         // Only a changed pattern is timed: one saved before this check keeps working as it did.
@@ -883,6 +887,7 @@ private Map buildFilterFromSettings(Object filterId) {
         excludeAppIds:      settings.fExcludeAppIds ?: "",
         includePattern:     settings.fIncludePattern ?: "",
         excludePattern:     settings.fExcludePattern ?: "",
+        excludeNames:       settings.fExcludeNames ?: "",
         dedupeWindow:       settings.fDedupeWindow != null ? settings.fDedupeWindow as int : 5,
         maxPerMinute:       settings.fMaxPerMinute != null ? settings.fMaxPerMinute as int : 30,
         outputNotify:       settings.fOutputNotify ?: false,
@@ -898,7 +903,7 @@ private Map buildFilterFromSettings(Object filterId) {
 
 private void clearFilterSettings() {
     ["fLabel", "fBridgeDni", "fMonitorDev", "fMonitorApp", "fMonitorSys", "fLevels",
-     "fDeviceIds", "fAppIds", "fExcludeDeviceIds", "fExcludeAppIds", "fIncludePattern", "fExcludePattern",
+     "fDeviceIds", "fAppIds", "fExcludeDeviceIds", "fExcludeAppIds", "fIncludePattern", "fExcludePattern", "fExcludeNames",
      "fDedupeWindow", "fMaxPerMinute", "fOutputNotify", "fRemindAfter", "fCloseAfter",
      "fOutputLog", "fLogFile", "fOutputHttp", "fHttpUrl", "fHidePrivate"].each {
         app.removeSetting(it)
@@ -1016,7 +1021,7 @@ void processLogEntry(String bridgeDni, Map logEntry) {
         } catch (java.util.regex.PatternSyntaxException e) {
             // Saved before patterns were checked on save. Skip this filter, not the rest of the loop.
             if (warnDue(PATTERN_WARNED, "${app.id}:${filter.id}".toString(), now(), PATTERN_WARN_INTERVAL_MS)) {
-                logWarn "${filter.label}: include or exclude pattern is not a valid regex (${e.description}); the filter is skipped until it is edited"
+                logWarn "${filter.label}: an include or exclude pattern is not a valid regex (${e.description}); the filter is skipped until it is edited"
             }
             count(f + "patternError")
             continue
@@ -1036,7 +1041,7 @@ void processLogEntry(String bridgeDni, Map logEntry) {
             continue
         }
         long took = now() - started
-        if (slow == null && took >= SLOW_MATCH_MS && (filter.includePattern || filter.excludePattern)) {
+        if (slow == null && took >= SLOW_MATCH_MS && (filter.includePattern || filter.excludePattern || filter.excludeNames)) {
             // Matching runs on the bridge's thread: a slow pattern holds up every line behind it.
             SLOW_PATTERNS.put(key, [patterns: patternsOf(filter), ms: took, at: now(), timeouts: 0L])
             logWarn "${filter.label}: its patterns took ${took} ms on one line; from now on each line gets at most ${MATCH_LIMIT_MS} ms"
@@ -1732,9 +1737,9 @@ static Pattern compiledPattern(String text) {
     return p
 }
 
-// The include and exclude patterns together, which key a filter's slow-match record.
+// A filter's patterns together, which key a filter's slow-match record.
 static String patternsOf(Map filter) {
-    return "${filter.includePattern ?: ''}\u0000${filter.excludePattern ?: ''}".toString()
+    return "${filter.includePattern ?: ''}\u0000${filter.excludePattern ?: ''}\u0000${filter.excludeNames ?: ''}".toString()
 }
 
 // Lines that a pattern which backtracks heavily takes long on: log-like text, and the pattern's own
@@ -1746,7 +1751,7 @@ static List<String> patternTestLines(String pattern) {
     return [filler, lits + " "].collect { String unit -> (unit * (250.intdiv(unit.length()) + 1)).substring(0, 250) }
 }
 
-// chars, when given, wraps the message before each pattern searches it (a time limit); null searches it as is.
+// chars, when given, wraps the name or message before each pattern searches it (a time limit); null searches it as is.
 private static boolean matchesFilter(Map logEntry, Map filter, Closure<CharSequence> chars = null) {
     String type = logEntry.type as String
     if (type == "dev" && !(filter.monitorDev as boolean)) return false
@@ -1766,6 +1771,12 @@ private static boolean matchesFilter(Map logEntry, Map filter, Closure<CharSeque
     if (deviceIds || appIds) {
         boolean idMatch = (type == "dev" && id in deviceIds) || (type == "app" && id in appIds)
         if (!idMatch) return false
+    }
+
+    String excludeNames = filter.excludeNames as String
+    if (excludeNames && type != "sys") {
+        String name = logEntry.name as String ?: ""
+        if (compiledPattern(excludeNames).matcher(chars ? chars(name) : name).find()) return false
     }
 
     String includePattern = filter.includePattern as String

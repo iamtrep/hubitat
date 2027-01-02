@@ -35,6 +35,7 @@ The parent app (`Log Monitor`) does the filtering, deduplication, rate limiting,
 - Levels: any of `trace`, `debug`, `info`, `warn`, `error` (default `error`)
 - Device IDs and app IDs: comma-separated lists. When either list is set, a line matches only if it comes from a listed device or a listed app; lines of other types, system logs included, are dropped
 - Exclude device IDs and exclude app IDs: comma-separated lists. A line from a listed device or app never matches, even when an include list names it too. System logs are unaffected
+- Exclude device and app names: a regular expression searched for in the name the line was logged under (the device or app label). A line from a matching device or app never matches, whatever its message says; an exception's message usually doesn't contain the name. System logs are unaffected. It is checked when saved, and timed, like the patterns below
 - Include and exclude patterns: regular expressions searched for anywhere in the log message. A pattern that is not a valid regular expression is not saved, and neither is a new pattern that takes over 500 ms on a 250-character test line (repeated `.*` that can cover the same text is the usual cause). An edited filter keeps its previous pattern; a new filter is not saved, since an empty pattern would match every line. Either way the main page shows the error. Matching runs on the bridge's thread, so a filter whose patterns take 100 ms or more on a line is from then on given at most 250 ms a line; a line that takes longer is skipped, and the main page shows the filter's time and the lines skipped until the filter is saved again
 - Dedupe window (0–300 s): holds back a line identical to one already sent (same bridge, type, level, name and message) within the window
 - Rate limit (0–60 per minute, 0 for no limit): caps how many lines a filter sends each minute
@@ -179,6 +180,7 @@ The bridge device has **Connect**, **Disconnect** and **Reconnect** commands. It
 | Exclude app IDs | _(blank)_ | Comma-separated app IDs whose lines never match |
 | Include pattern | _(blank)_ | Regular expression; only matching lines are sent |
 | Exclude pattern | _(blank)_ | Regular expression; matching lines are dropped |
+| Exclude device and app names | _(blank)_ | Regular expression; lines from a device or app whose name matches are dropped |
 | Dedupe window | 5 s | 0 turns deduplication off |
 | Max events per minute | 30 | Per filter; 0 means no limit |
 | Send to notification device(s) | off | Pick one or more notification devices |

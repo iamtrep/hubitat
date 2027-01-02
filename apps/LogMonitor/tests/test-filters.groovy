@@ -53,6 +53,25 @@ t('id lists are parsed once per text; spaces and empty items are ignored') {
     assert L.idSet(' 1, ,2,,3 ').is(a)
     assert L.idSet('').isEmpty() && L.idSet(null).isEmpty()
 }
+t('an excluded name drops dev and app lines whatever the message says; the message is not searched') {
+    Map f = filt(excludeNames: '(?i)\\bzz|\\b(test|tester|probe|mock)\\b')
+    ['zz Recorder', 'ZZ kid', 'test-hfc-fan', 'Cloud Relay Probe', 'Pushover (mock)'].each { String n ->
+        assert !L.matchesFilter(entry('boom') + [name: n], f) : n
+        assert !L.matchesFilter(entry('boom', 'error', 'app') + [name: n], f) : n
+    }
+    ['Kitchen Motion', 'Latest Contest', 'Jazz Lamp'].each { String n -> assert L.matchesFilter(entry('boom') + [name: n], f) : n }
+    assert L.matchesFilter(entry('zz test failed') + [name: 'Kitchen Motion'], f)
+}
+t('a name exclusion leaves sys lines and lines without a name alone, and beats an id include list') {
+    Map f = filt(excludeNames: 'zz')
+    assert L.matchesFilter(entry('boom', 'error', 'sys') + [name: 'zz'], f)
+    assert L.matchesFilter(entry('boom'), f)
+    assert !L.matchesFilter(entry('boom') + [name: 'zz'], filt(excludeNames: 'zz', deviceIds: '12'))
+}
+t('a filter saved before name exclusion existed works, and a changed name pattern changes the slow-match key') {
+    assert L.matchesFilter(entry('boom') + [name: 'zz'], filt())
+    assert L.patternsOf(filt()) != L.patternsOf(filt(excludeNames: 'zz'))
+}
 t('include pattern matches anywhere in the message') {
     assert L.matchesFilter(entry('sensor went offline'), filt(includePattern: '(?i)OFFLINE'))
     assert !L.matchesFilter(entry('all good'), filt(includePattern: 'offline'))

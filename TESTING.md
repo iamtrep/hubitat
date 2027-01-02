@@ -61,7 +61,8 @@ A refresh procedure must be documented next to the snapshot — typically a `--s
 
 ### 1.3 Test rig hygiene
 
-- **Virtual test devices.** Create via `POST /device/save` with a stable name prefix (e.g. `test-` or `vt-`). One device per logical test input or output.
+- **Names.** Every test device and app instance starts with `test-<project>-` when the rig stays on the hub, or `zz ` when it is a throwaway. Label an app instance before configuring it: until then it logs under its type's name. Log Monitor's "Exclude device and app names" setting (e.g. `(?i)\bzz|\b(test|tester|probe|mock)\b`) then keeps their errors out of notifications.
+- **Virtual test devices.** One device per logical test input or output.
 - **Dedicated Maker API instance for tests.** Keeps test devices out of any production Maker API instance and isolates token leakage.
 - **Dedicated test app instance.** Install the app under test in a separate instance with test-friendly timing (e.g. `grace=0`, short verify delays). Never reconfigure a production instance for a test run.
 - **Stable references across runs.** Discover devices and app instances by name or label, not by hardcoded numeric ID. IDs change between hubs and after reinstall.
