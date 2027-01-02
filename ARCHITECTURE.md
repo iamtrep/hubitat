@@ -218,6 +218,18 @@ Two exceptions: Hubitat callback parameters (`evt`, `resp`, `data`) stay untyped
 **Capabilities.** Use current capabilities, not ones the [capability list](https://developer.docs2.hubitat.com/driver/capability-list) marks deprecated. Use `capability "Refresh"` for pollable devices, not `capability "Polling"`.\
 *Rule:* `current-capabilities` · SHOULD · drivers · review — Use current capabilities, not deprecated ones
 
+A driver implements every command of each capability it declares, since apps that select the device by that capability call them.\
+*Rule:* `capability-commands` · MUST · drivers · lint — A driver implements every command of each capability it declares
+
+**Names the compiler does not check.** Groovy resolves these names at run time, so a misspelled one shows only when its line runs, if at all.
+
+- **A method named in a string exists in the file**: the handler of `runIn`, `runOnce`, `schedule`, `runEvery*`, `subscribe`, `asynchttp*` and `mappings`, and the method behind `page(name: ...)`.\
+  *Rule:* `handler-exists` · MUST · apps, drivers · lint
+- **A call without a receiver is a method of the file, a hub API or a Groovy method.** The hub's API reference (`/hub/developerDocumentation` on the hub) lists the hub's, apart for apps and drivers: `subscribe()`, for one, is not there in a driver.\
+  *Rule:* `known-calls` · MUST · apps, drivers · lint
+- **Use the option keys the API reference lists** for `input`, `page`, `section`, `href`, `definition` and the like. A key it does not list gains no behaviour by being there, so a misspelled one is lost in silence.\
+  *Rule:* `documented-options` · SHOULD · apps, drivers · lint
+
 **Integer division.** `Long / Long` and `int / int` yield a `BigDecimal`, which breaks overload resolution at runtime (`Math.max(0L, ms / 1000L)` throws `Ambiguous method overloading`). Use `.intdiv()`.\
 *Rule:* `intdiv` · MUST · apps, drivers · review — Divide integers with `.intdiv()`
 
